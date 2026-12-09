@@ -67,3 +67,35 @@ def test_an_edit_agent_without_a_test_command_needs_no_opt_in(tmp_path):
     orc = Orchestrator([n], str(tmp_path / "m.db"))
     orc.store.close()
     orc.records.close()
+
+
+@pytest.mark.parametrize("cli", ["codex-cli", "gemini-cli", "opencode-cli"])
+@pytest.mark.parametrize("permission", ["edit", "full"])
+def test_an_unprobed_cli_is_refused_above_read_only(tmp_path, cli, permission):
+    """Steering's re-review: no probe evidence for a CLI's flags means it may not edit, wrapped or not,
+    until the user says so with --allow-unprobed. `--allow-full` alone is not that."""
+    from agentgraph.runners.handoff import ImplementerHandoff
+
+    for runner in (
+        HeadlessRunner(cli, permission=permission, exe=[cli]),
+        ImplementerHandoff(HeadlessRunner(cli, permission=permission, exe=[cli]), "c"),
+    ):
+        with pytest.raises(ValueError) as e:
+            Orchestrator([Node("worker", runner, "")], str(tmp_path / "m.db"), Limits(allow_full=True))
+        assert cli.removesuffix("-cli") in str(e.value) and "--allow-unprobed" in str(e.value)
+    orc = Orchestrator(
+        [Node("worker", HeadlessRunner(cli, permission=permission, exe=[cli]), "")],
+        str(tmp_path / "ok.db"),
+        Limits(allow_full=True, allow_unprobed=True),
+    )
+    orc.store.close()
+    orc.records.close()
+
+
+@pytest.mark.parametrize("cli", ["codex-cli", "gemini-cli", "opencode-cli"])
+def test_an_unprobed_cli_may_read(tmp_path, cli):
+    orc = Orchestrator(
+        [Node("reader", HeadlessRunner(cli, permission="read-only", exe=[cli]), "")], str(tmp_path / "m.db")
+    )
+    orc.store.close()
+    orc.records.close()

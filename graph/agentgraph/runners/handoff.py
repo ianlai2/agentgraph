@@ -82,6 +82,10 @@ class _Wrapper:
     def runs_agent_code(self) -> bool:
         return bool(getattr(self.inner, "runs_agent_code", False))
 
+    @property
+    def unprobed(self) -> bool:
+        return bool(getattr(self.inner, "unprobed", False))
+
     @staticmethod
     def _repo(ctx: RunContext) -> Worktrees:
         if not ctx.workdir:

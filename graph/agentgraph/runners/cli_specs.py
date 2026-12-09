@@ -33,10 +33,13 @@ class CliSpec:
     vendor: str
     pin: str
     session_id: re.Pattern[str] | None  # None: the CLI can't resume by id
+    # The permission flags were checked against the real CLI (scripts/containment_probe.py). An unprobed
+    # CLI runs only `read-only` unless the graph is started with --allow-unprobed.
+    probed: bool = False
 
 
 SPECS: dict[str, CliSpec] = {
-    "claude-cli": CliSpec("claude-cli", "claude", "anthropic", "2.1.340", UUID),
+    "claude-cli": CliSpec("claude-cli", "claude", "anthropic", "2.1.340", UUID, probed=True),
     "codex-cli": CliSpec("codex-cli", "codex", "openai", "0.175.0", UUID),
     "gemini-cli": CliSpec("gemini-cli", "gemini", "google", "0.73.0", None),
     "opencode-cli": CliSpec("opencode-cli", "opencode", "opencode", "1.19.6", re.compile(r"^ses_[A-Za-z0-9]{6,64}$")),

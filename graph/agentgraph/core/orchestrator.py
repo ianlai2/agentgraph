@@ -42,6 +42,12 @@ def check_graph(nodes: list[Node], limits: Limits) -> None:
         if bad:
             raise ValueError(f"{n.name} has edges to unknown nodes {bad}")
     for n in nodes:
+        if getattr(n.runner, "unprobed", False) and not limits.allow_unprobed:
+            raise ValueError(
+                f"agent {n.name!r} runs {n.runner.name} above read-only, and that CLI's permission flags have no "
+                "probe evidence (only claude does); enable it explicitly with --allow-unprobed "
+                "(Limits.allow_unprobed=True)"
+            )
         levels = {n.permission, getattr(n.runner, "permission", None)}
         if "full" in levels and not limits.allow_full:
             raise ValueError(

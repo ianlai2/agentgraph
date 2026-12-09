@@ -154,4 +154,5 @@ class Limits:
     stall_seconds: float = 5.0  # idle time before a run is declared stalled
     allow_same_vendor: bool = False  # vendor-gate override (design D9)
     allow_full: bool = False  # permits permission="full" nodes
+    allow_unprobed: bool = False  # permits edit/full on a CLI whose flags have no probe evidence
     clock: Callable[[], float] = time.time  # injectable for tests

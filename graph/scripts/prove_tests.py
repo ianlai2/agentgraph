@@ -975,6 +975,27 @@ MUTANTS += [
             )
         ],
     ),
+    Mutant(
+        "unprobed-cli-may-edit",
+        "tests/runners/test_permissions.py::test_an_unprobed_cli_is_refused_above_read_only",
+        [(ORC, 'if getattr(n.runner, "unprobed", False) and not limits.allow_unprobed:', "if False:")],
+    ),
+    Mutant(
+        "a-wrapper-hides-an-unprobed-cli",
+        "tests/runners/test_permissions.py::test_an_unprobed_cli_is_refused_above_read_only",
+        [(HANDOFF_, 'return bool(getattr(self.inner, "unprobed", False))', "return False")],
+    ),
+    Mutant(
+        "unprobed-cli-may-not-read",
+        "tests/runners/test_permissions.py::test_an_unprobed_cli_may_read",
+        [
+            (
+                "agentgraph/runners/headless.py",
+                'return self.permission != "read-only" and not self.spec.probed',
+                "return not self.spec.probed",
+            )
+        ],
+    ),
 ]
 
 # Test files with no mutant, and why. tests/test_prove_tests.py::test_every_test_file_has_a_mutant

@@ -210,6 +210,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--allow-full", action="store_true", help="permit agents that run agent-written code or have full permission"
     )
+    ap.add_argument(
+        "--allow-unprobed", action="store_true", help="permit edit/full on a CLI whose flags have no probe evidence"
+    )
     ap.add_argument("--max-calls", type=int, default=40, help="call budget for the run (default 40)")
     ap.add_argument("--raw-dir", help="keep each CLI invocation's raw stdout (redacted) here, for fixtures")
     ap.add_argument("--keep", action="store_true", help="keep the temporary mailbox and print its path")
@@ -230,6 +233,7 @@ def main(argv: list[str] | None = None) -> int:
         max_calls=args.max_calls,
         allow_same_vendor=args.allow_same_vendor,
         allow_full=args.allow_full,
+        allow_unprobed=args.allow_unprobed,
         lease_seconds=5 if scripted else 300,
         poll_seconds=0.05 if scripted else 1.0,
         retry_base=0.01 if scripted else 2.0,
@@ -238,6 +242,7 @@ def main(argv: list[str] | None = None) -> int:
     doc.update(
         mode=args.mode,
         allow_full=args.allow_full,
+        allow_unprobed=args.allow_unprobed,
         graph=args.graph or GRAPHS[args.mode],
         agents=[
             {"agent": n.name, "runner": getattr(n.runner, "name", "?"), "vendor": getattr(n.runner, "vendor", None)}

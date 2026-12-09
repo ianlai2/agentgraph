@@ -1,6 +1,6 @@
 ## 1. Unprobed CLIs (defect 2, risks 3 and 9)
 
-- [ ] 1.1 `CliSpec.probed`; `HeadlessRunner.unprobed`; `check_graph` refuses `edit` and `full` on an unprobed CLI without `allow_unprobed`; `--allow-unprobed` on the CLI and `verify_graph`
+- [x] 1.1 `CliSpec.probed`; `HeadlessRunner.unprobed`; `check_graph` refuses `edit` and `full` on an unprobed CLI without `allow_unprobed`; `--allow-unprobed` on the CLI and `verify_graph`
 
 ## 2. Scope check at build time (risk 13)
 
