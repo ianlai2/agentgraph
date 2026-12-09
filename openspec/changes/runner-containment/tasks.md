@@ -29,5 +29,12 @@
 
 ## 6. Finish
 
-- [ ] 6.1 AGENTS.md rule rows, the features map, Corrections; check.sh, CI green
+- [x] 6.1 AGENTS.md rule rows, the features map, Corrections; check.sh, CI green
 - [ ] 6.2 Retro with metrics; morning report on the PR; archive
+
+## 7. Fixes from the review checkpoint before reporting
+
+- [ ] 7.1 The gate runs in its own checkout, so implementer code it runs can't undo the strip or change the tree the agent reviews
+- [ ] 7.2 The console token and mailbox can't sit inside an agent's working directory; the token is redacted
+- [ ] 7.3 Risk 7 counts only verdicts from calls that were applied (`outcome='ok'`)
+- [ ] 7.4 Smaller items: `gate_env` covers every `XDG_*`; a chained probe case that writes outside; scope lint over every CLI spec; console replies go to the asking agent

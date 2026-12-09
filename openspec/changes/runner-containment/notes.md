@@ -43,3 +43,9 @@
   - 15: the version probe gets the child environment.
 - **Not done in risk 10:** reserving GPU-hours across parallel jobs. Each job still sees the run's full remaining GPU-hours, so two parallel jobs can overshoot by one job's worth. That needs a reservation table, and it belongs with backlog 5 (job-events).
 - **Risk 7 decision:** a node labelled `verifier` whose runner never states a verdict now blocks `final`. This is strict, as steering asked. One Phase 1 test, `test_override_allowed_and_recorded`, gave its verifier no verdict; it now states `pass`.
+
+## Corrections (continued, review checkpoint)
+
+| # | What went wrong | Class | Fix | Higher-layer check |
+|---|---|---|---|---|
+| C34 | `git revert ... \| tail -1; git commit --amend` hid the revert's failure. The amend then rewrote the already-pushed archive commit locally, with identical content but a wrong message. This is the second hidden-failure chain; the first was Phase 1's heredoc after a failing `cp`. | a write step's failure hidden by a pipe or `;` | Reset to the pushed commit (`git diff` empty), then redid the revert and read its output | Not mechanical. Rule for myself: never pipe a git write command, and run `git log -2` after each one. The pushed history was never touched. |
