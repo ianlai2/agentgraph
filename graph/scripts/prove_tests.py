@@ -712,7 +712,7 @@ MUTANTS += [
     Mutant(
         "scope-check-accepts-bare-tools",
         f"{CONTAIN}::test_the_scope_check_catches_the_phase_1_rules",
-        [(CONTAIN, 'if not scope or not scope.startswith("./") or ".." in scope:', "if False:")],
+        [(SPECS_, 'if not scope or not scope.startswith("./") or ".." in scope:', "if False:")],
     ),
     Mutant(
         "full-is-restricted-too",
@@ -993,6 +993,37 @@ MUTANTS += [
                 "agentgraph/runners/headless.py",
                 'return self.permission != "read-only" and not self.spec.probed',
                 "return not self.spec.probed",
+            )
+        ],
+    ),
+    Mutant(
+        "build-accepts-any-test-command",
+        "tests/runners/test_containment.py::test_a_test_command_that_widens_its_shell_rule_is_refused_when_built",
+        [(SPECS_, 'if test_command and (why := scope_problems(f"Bash({test_command}:*)")):', "if False:")],
+    ),
+    Mutant(
+        "inline-interpreter-code-allowed",
+        "tests/runners/test_containment.py::test_a_test_command_that_widens_its_shell_rule_is_refused_when_built",
+        [(SPECS_, "and words[1].casefold() in INLINE_FLAGS:", "and False:")],
+    ),
+    Mutant(
+        "program-name-not-normalised",
+        "tests/runners/test_containment.py::test_a_test_command_that_widens_its_shell_rule_is_refused_when_built",
+        [(SPECS_, 'name = re.split(r"[\\\\/]", word)[-1].casefold()', "name = word")],
+    ),
+    Mutant(
+        "inline-check-refuses-python-m",
+        "tests/runners/test_containment.py::test_an_ordinary_test_command_still_builds",
+        [(SPECS_, "and words[1].casefold() in INLINE_FLAGS:", ":")],
+    ),
+    Mutant(
+        "codex-resume-leaves-the-sandbox",
+        "tests/runners/test_containment.py::test_no_contained_runner_bypasses_its_sandbox_or_allows_unscoped_tools",
+        [
+            (
+                SPECS_,
+                """sandbox = ["-c", f"sandbox_mode={'read-only' if permission == 'read-only' else 'workspace-write'}"]""",
+                """sandbox = ["-c", f"sandbox_mode={'read-only' if permission == 'read-only' else 'danger-full-access'}"]""",
             )
         ],
     ),

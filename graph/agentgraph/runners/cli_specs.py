@@ -66,6 +66,49 @@ def valid_session(cli: str, session_id: str | None) -> bool:
 CLAUDE_TOOLS = {"read-only": ["Read", "Grep", "Glob"], "edit": ["Read", "Grep", "Glob", "Edit", "Write", "MultiEdit"]}
 
 
+FILE_TOOLS = frozenset({"Read", "Edit", "Write", "MultiEdit", "NotebookEdit", "Grep", "Glob", "LS"})
+SHELL_TOOLS = frozenset({"Bash", "PowerShell"})
+# Programs that run whatever follows them, so a rule naming one is no scope at all.
+NO_SCOPE_PROGRAMS = frozenset(
+    {"sh", "bash", "zsh", "dash", "ksh", "fish", "cmd", "pwsh", "powershell", "env", "sudo", "doas", "git", "xargs"}
+)
+# Interpreters that are fine running a module or script, but not code given inline.
+INTERPRETERS = frozenset(
+    {"python", "python3", "py", "node", "deno", "bun", "ruby", "perl", "php", "lua", "r", "rscript"}
+)
+INLINE_FLAGS = frozenset({"-c", "-e", "-E", "-r", "-p", "--eval", "--print", "-command", "-encodedcommand", "/c", "/k"})
+RULE = re.compile(r"^(?P<tool>[A-Za-z]+)(?:\((?P<scope>.*)\))?$")
+
+
+def program_name(word: str) -> str:
+    """`C:\\Python\\Python.EXE` becomes `python` and `/usr/bin/python3` becomes `python3`."""
+    name = re.split(r"[\\/]", word)[-1].casefold()
+    return name.removesuffix(".exe")
+
+
+def scope_problems(rule: str) -> str | None:
+    """Why an allow rule is too wide, or None. `build()` refuses any rule this returns a reason for."""
+    m = RULE.match(rule)
+    if not m:
+        return f"{rule!r} is not a rule this check understands"
+    tool, scope = m["tool"], m["scope"]
+    if tool in FILE_TOOLS:
+        if not scope or not scope.startswith("./") or ".." in scope:
+            return f"{rule!r}: a file tool needs a path scope inside the working directory (./...)"
+        return None
+    if tool in SHELL_TOOLS:
+        words = (scope or "").removesuffix(":*").removesuffix(" *").split()
+        if len(words) < 2 or "*" in " ".join(words):
+            return f"{rule!r}: a shell tool needs a fixed program and subcommand, not a bare or wildcard one"
+        prog = program_name(words[0])
+        if prog in NO_SCOPE_PROGRAMS:
+            return f"{rule!r}: {prog} runs whatever follows it, so it is no scope"
+        if prog.rstrip("0123456789.") in INTERPRETERS and words[1].casefold() in INLINE_FLAGS:
+            return f"{rule!r}: {prog} {words[1]} runs code given inline, so it is no scope"
+        return None
+    return f"{rule!r}: {tool} is neither a file nor a shell tool; allow it only with a reviewed scope check"
+
+
 def claude_settings(permission: str, test_command: str | None) -> dict:
     """Allow rules for a contained claude child: every one scoped to the working directory (C28).
 
@@ -107,6 +150,8 @@ def build(
         raise ValueError(f"unknown CLI runner {cli!r}; known: {sorted(SPECS)}")
     if permission not in PERMISSIONS:
         raise ValueError(f"unknown permission {permission!r}; use one of {PERMISSIONS}")
+    if test_command and (why := scope_problems(f"Bash({test_command}:*)")):
+        raise ValueError(f"test command refused: {why}")
     if model is not None and not MODEL.fullmatch(model):
         raise ValueError(f"model name {model!r} has characters a model name can't have")
     s = Path(scratch)

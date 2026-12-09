@@ -4,7 +4,7 @@
 
 ## 2. Scope check at build time (risk 13)
 
-- [ ] 2.1 `scope_problems` moves into `cli_specs`; `build()` refuses a test command whose rule fails it; names normalised; inline-code interpreters refused; the every-spec check covers resume
+- [x] 2.1 `scope_problems` moves into `cli_specs`; `build()` refuses a test command whose rule fails it; names normalised; inline-code interpreters refused; the every-spec check covers resume
 
 ## 3. `.git` (steering's question)
 
