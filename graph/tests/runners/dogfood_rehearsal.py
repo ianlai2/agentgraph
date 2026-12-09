@@ -108,6 +108,7 @@ def script(readme: str) -> dict:
 def rehearsal():
     workdir = Path(os.environ["DOGFOOD_WORKDIR"])
     readme = (workdir / "graph" / "README.md").read_text(encoding="utf-8")
+    readme = readme.split("\n## Writing your own graph", 1)[0]  # replace the section if 8.3 already wrote it
     d = Path(tempfile.mkdtemp(prefix="dogfood-rehearsal-"))
     nodes = build(replayed(script(readme), d, TEST_HINT), gate_argv(), CHANGE, TEST_HINT)
     for n in nodes:

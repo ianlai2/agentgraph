@@ -54,8 +54,9 @@ def test_rehearsal_of_the_dogfood_run(tmp_path):
     ]  # fmt: skip
     env = {**os.environ, "DOGFOOD_WORKDIR": str(repo)}
     p = subprocess.run(argv, cwd=GRAPH, env=env, capture_output=True, text=True, timeout=200)
-    assert p.returncode == 0, p.stdout + p.stderr
     run = json.loads(out.read_text(encoding="utf-8"))["run"]
+    gate = [e["detail"] for e in run["trace"] if e["kind"] == "error"] + [str(run["artifacts"].get("verdict"))]
+    assert p.returncode == 0, p.stdout + p.stderr + "\n".join(gate)
     assert [(r["agent"], r["outcome"]) for r in run["records"]] == [
         ("coordinator", "ok"), ("implementer", "ok"), ("verifier", "ok"), ("coordinator", "ok"),
     ]  # fmt: skip
