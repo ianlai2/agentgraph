@@ -37,4 +37,4 @@
 - [x] 7.1 The gate runs in its own checkout, so implementer code it runs can't undo the strip or change the tree the agent reviews
 - [x] 7.2 The console token and mailbox can't sit inside an agent's working directory; the token is redacted
 - [x] 7.3 Risk 7 counts only verdicts from calls that were applied (`outcome='ok'`)
-- [ ] 7.4 Smaller items: `gate_env` covers every `XDG_*`; a chained probe case that writes outside; scope lint over every CLI spec; console replies go to the asking agent
+- [x] 7.4 Smaller items: `gate_env` covers every `XDG_*`; a chained probe case that writes outside; scope lint over every CLI spec; console replies go to the asking agent. The console reply goes to the agent the human picks, and answers only that agent's questions (`control.py:97-101`, `test_a_steer_answers_only_the_agent_it_is_sent_to`); no change needed

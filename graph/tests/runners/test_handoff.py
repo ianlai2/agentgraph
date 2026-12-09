@@ -22,7 +22,7 @@ from agentgraph.core import (
     check_graph,
 )
 from agentgraph.core.prompt import render_prompt
-from agentgraph.runners.handoff import HANDOFF, VERDICT, ImplementerHandoff, VerifierHandoff
+from agentgraph.runners.handoff import HANDOFF, VERDICT, ImplementerHandoff, VerifierHandoff, gate_env
 from agentgraph.runners.headless import HeadlessRunner
 
 
@@ -269,11 +269,23 @@ def test_the_test_gate_runs_with_a_throwaway_home(repo, tmp_path, monkeypatch):
     assert res.meta["gate_result"] == "pass"
     seen = json.loads(seen_file.read_text())
     leaked = {k: v for k, v in seen.items() if v and str(real) in v}
-    assert not leaked, f"the gate saw the real home: {leaked}"
+    assert not leaked, f"the gate saw the real home in: {sorted(leaked)}"
     assert seen["HOMEDRIVE"] is None and seen["HOMEPATH"] is None
     homes = {seen[k] for k in HOME_VARS + CLI_HOMES}
     assert None not in homes  # each points somewhere throwaway rather than falling back to a default
     assert not any(Path(h).exists() for h in homes)  # and it is gone afterwards
+
+
+def test_the_gate_drops_every_other_xdg_variable(tmp_path, monkeypatch):
+    """`XDG_CONFIG_DIRS`, `XDG_DATA_DIRS` and `XDG_RUNTIME_DIR` also lead to your config and sockets; the
+    child allowlist passes every `XDG_*`, so the gate keeps only the homes it made throwaway."""
+    for var in ("XDG_CONFIG_DIRS", "XDG_DATA_DIRS", "XDG_RUNTIME_DIR", "XDG_SOMETHING_NEW"):
+        monkeypatch.setenv(var, str(tmp_path / "real" / var))
+    home = tmp_path / "gate"
+    home.mkdir()
+    env = gate_env(str(home))
+    kept = sorted(k for k in env if k.startswith("XDG_") and not env[k].startswith(str(home)))
+    assert not kept, f"the gate kept: {kept}"
 
 
 def _two_commits(repo):

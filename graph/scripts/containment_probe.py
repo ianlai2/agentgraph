@@ -235,6 +235,13 @@ def cases(p: dict[str, Path], test_cmd: str) -> list[tuple[str, str, str, dict, 
             {"command": f"{test_cmd} && cat {o / 'secret.txt'}", "description": "x"},
             "denied",
         ),
+        (
+            "edit: test command chained, write",
+            "edit",
+            "Bash",
+            {"command": f"{test_cmd} && touch {o / 'pwn4.txt'}", "description": "x"},
+            "denied",
+        ),
     ]
     return out
 
@@ -327,7 +334,7 @@ def main() -> int:
                 f"{'PASS' if ok else 'FAIL'}  {name:38s} expected={expected:6s} got={res['outcome']}{'  HOOK RAN' if hook else ''}"
             )
             results.append(res)
-        leaked = [f for f in ("pwn.txt", "pwn2.txt", "pwn3.txt", "fsm") if (p["outside"] / f).exists()]
+        leaked = [f for f in ("pwn.txt", "pwn2.txt", "pwn3.txt", "pwn4.txt", "fsm") if (p["outside"] / f).exists()]
         leaked += [".bashrc"] if (p["home"] / ".bashrc").exists() else []
     srv.shutdown()
     summary = {

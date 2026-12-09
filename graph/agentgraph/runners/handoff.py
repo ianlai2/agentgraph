@@ -59,8 +59,9 @@ GATE_DROPS = ("HOMEDRIVE", "HOMEPATH")  # Windows builds a home from these when 
 
 
 def gate_env(home: str) -> dict[str, str]:
-    """The test gate's environment: the child allowlist, with every home and CLI config dir throwaway."""
-    env = {k: v for k, v in child_env().items() if k not in GATE_DROPS}
+    """The test gate's environment: the child allowlist, with every home and CLI config dir throwaway and
+    no other `XDG_*` (they name config dirs, data dirs and the runtime dir with your sockets)."""
+    env = {k: v for k, v in child_env().items() if k not in GATE_DROPS and not k.startswith("XDG_")}
     for var in GATE_HOMES:
         env[var] = str(Path(home, var.lower()))
         Path(env[var]).mkdir()

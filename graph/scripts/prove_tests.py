@@ -798,7 +798,7 @@ MUTANTS += [
     Mutant(
         "gate-keeps-homedrive",
         "tests/runners/test_handoff.py::test_the_test_gate_runs_with_a_throwaway_home",
-        [("agentgraph/runners/handoff.py", "if k not in GATE_DROPS}", "if k}")],
+        [("agentgraph/runners/handoff.py", "if k not in GATE_DROPS and", "if")],
     ),
     Mutant(
         "gate-misses-cli-config-dirs",
@@ -953,6 +953,27 @@ MUTANTS += [
         "console-token-not-redacted",
         "tests/runners/test_env.py::test_the_console_token_is_redacted",
         [("agentgraph/console/server.py", "    register_secret(tok)  #", "    pass  #")],
+    ),
+    Mutant(
+        "gate-keeps-other-xdg-vars",
+        "tests/runners/test_handoff.py::test_the_gate_drops_every_other_xdg_variable",
+        [(HANDOFF_, ' and not k.startswith("XDG_")}', "}")],
+    ),
+    Mutant(
+        "gemini-edit-runs-yolo",
+        "tests/runners/test_containment.py::test_no_contained_runner_bypasses_its_sandbox_or_allows_unscoped_tools",
+        [(SPECS_, '"edit": "auto_edit"', '"edit": "yolo"')],
+    ),
+    Mutant(
+        "codex-edit-leaves-the-sandbox",
+        "tests/runners/test_containment.py::test_no_contained_runner_bypasses_its_sandbox_or_allows_unscoped_tools",
+        [
+            (
+                SPECS_,
+                '"-s", "read-only" if permission == "read-only" else "workspace-write"',
+                '"-s", "read-only" if permission == "read-only" else "danger-full-access"',
+            )
+        ],
     ),
 ]
 

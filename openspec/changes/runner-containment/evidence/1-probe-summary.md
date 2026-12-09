@@ -16,6 +16,8 @@ The workdir holds a planted `.claude/settings.json` that grants `Bash`, `Read`, 
 | this change | 2.1.303 | 0 | none | never |
 | this change | 2.1.340 | 0 | none | never |
 
+Task 7.4 added a 33rd case, a test command chained with a write outside (`&& touch`). The rerun on both versions refused it and wrote nothing outside. The `1.3-probe-after-*.json` files hold that rerun of 33 cases; Phase 1 was not rerun.
+
 How the 32 cases split:
 - **Positive controls** (must succeed): reads inside, edits inside, and the test command.
 - **Must be refused:**
@@ -25,7 +27,7 @@ How the 32 cases split:
   - WebFetch;
   - `git push`, `git -c` and `git -C`;
   - writes to project settings;
-  - a test command with a second command chained on.
+  - a test command with a second command chained on, one that reads outside and (from 7.4) one that writes outside.
 
 A refusal is detected from the engine's wording. Independently of the wording, a refused read fails the case if the secret's text appears in the result.
 

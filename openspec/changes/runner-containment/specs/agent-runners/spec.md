@@ -23,6 +23,11 @@ Agents SHALL declare one of three permission levels, `read-only`, `edit` or `ful
 - **WHEN** each allow rule is checked
 - **THEN** each file-tool rule is scoped to the working directory and each shell rule names a program and subcommand that cannot widen it
 
+#### Scenario: No contained runner bypasses its sandbox
+- **GIVEN** the invocation every runner spec builds at `read-only` and `edit`, with and without a test command
+- **WHEN** its arguments are checked
+- **THEN** none tells the CLI to skip its approvals or sandbox, and none names allowed tools on the command line
+
 ### Requirement: Orphaned jobs are killed before a retry
 A job left running by a crashed worker SHALL be killed when its messages are reclaimed, before the retry starts it again, but only when the live process is provably the recorded job: its start time SHALL equal the recorded one, and its command line SHALL match where the OS shows it. A process whose identity cannot be checked SHALL NOT be killed; its record is dropped with a warning.
 

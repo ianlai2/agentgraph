@@ -102,3 +102,49 @@ def test_full_is_not_restricted(tmp_path):
     """`full` is the explicit opt-in for no sandbox; it must still differ from the contained levels."""
     argv, settings = _claude_settings("full", None, tmp_path)
     assert "--restricted" not in argv and argv[argv.index("--permission-mode") + 1] == "bypassPermissions"
+
+
+# What makes a vendor CLI skip its own approvals or sandbox, or allow tools by name without a scope.
+BYPASS = {"bypassPermissions", "--dangerously-bypass-approvals-and-sandbox", "yolo", "--yolo", "--auto"}
+BYPASS |= {"--full-auto", "danger-full-access", "sandbox_mode=danger-full-access", "--dangerously-skip-permissions"}
+ALLOW_FLAGS = {"--allowedTools", "--allowed-tools", "--allowedtools"}
+
+
+def _allow_rules(blob) -> list[str]:
+    """Every string under an `allow` key, anywhere in a generated config file."""
+    if isinstance(blob, dict):
+        found = [r for k, v in blob.items() if k == "allow" for r in (v if isinstance(v, list) else [v])]
+        return found + [r for v in blob.values() for r in _allow_rules(v)]
+    if isinstance(blob, list):
+        return [r for v in blob for r in _allow_rules(v)]
+    return []
+
+
+@pytest.mark.parametrize("cli", sorted(cli_specs.SPECS))
+@pytest.mark.parametrize("permission", ["read-only", "edit"])
+@pytest.mark.parametrize("test_command", [None, TEST])
+def test_no_contained_runner_bypasses_its_sandbox_or_allows_unscoped_tools(tmp_path, cli, permission, test_command):
+    """The scope check over every runner spec, not just claude's: below `full`, no CLI is told to skip its
+    approvals or sandbox, names tools on the command line, or gets an allow rule without a scope."""
+    import json
+
+    inv = cli_specs.build(
+        cli, exe=[cli], scratch=str(tmp_path), workdir=str(tmp_path), permission=permission, test_command=test_command
+    )
+    assert not BYPASS & set(inv.argv), f"{cli} {permission}: {sorted(BYPASS & set(inv.argv))}"
+    assert not ALLOW_FLAGS & set(inv.argv), f"{cli} {permission}: {sorted(ALLOW_FLAGS & set(inv.argv))}"
+    rules = []
+    for content in inv.files.values():
+        try:
+            rules += _allow_rules(json.loads(content))
+        except ValueError:
+            continue
+    problems = [p for p in map(scope_problems, rules) if p]
+    assert not problems, "\n".join(problems)
+
+
+def test_full_is_what_the_bypass_check_catches(tmp_path):
+    """The check itself: each CLI's `full` level is caught."""
+    for cli in cli_specs.SPECS:
+        argv = cli_specs.build(cli, exe=[cli], scratch=str(tmp_path), workdir=str(tmp_path), permission="full").argv
+        assert BYPASS & set(argv), cli

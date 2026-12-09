@@ -49,3 +49,16 @@
 | # | What went wrong | Class | Fix | Higher-layer check |
 |---|---|---|---|---|
 | C34 | `git revert ... \| tail -1; git commit --amend` hid the revert's failure. The amend then rewrote the already-pushed archive commit locally, with identical content but a wrong message. This is the second hidden-failure chain; the first was Phase 1's heredoc after a failing `cp`. | a write step's failure hidden by a pipe or `;` | Reset to the pushed commit (`git diff` empty), then redid the revert and read its output | Not mechanical. Rule for myself: never pipe a git write command, and run `git log -2` after each one. The pushed history was never touched. |
+
+## 2026-12-09 10:40 UTC — section 7 (review checkpoint) done
+- **Done:**
+  - 7.1: the gate runs in its own checkout.
+  - 7.2: the mailbox and console token stay outside every workdir, and the token is redacted.
+  - 7.3: the final gate counts only verdicts from applied calls.
+  - 7.4:
+    - The gate drops every other `XDG_*`.
+    - The probe adds a chained-write case. Rerun on 2.1.303 and 2.1.340: 0 of 33 fail, nothing written outside. This ran during the suspension (stand-in API, no real login), as D-away-17.
+    - A bypass and allow-flag check now covers every runner spec.
+    - The console reply recipient was confirmed correct.
+- **Watch out:** the 7.4 XDG edit orphaned the `gate-keeps-homedrive` anchor. The anchor test from C33 caught it in the ordinary suite before any mutant run. That is the check working, not a new correction.
+- **D-away-18:** steering's re-review (of `c2d1bbc`) asks for a follow-up change, `containment-followup`. Its items 3 (rejected-call verdicts) and part of 6 (cover every runner spec) were already in this section as 7.3 and 7.4, and so was the token redaction in item 7. I finished section 7 here, kept this change's scope, and re-archive it. The rest of the list goes to `containment-followup`: the strip after the gate, opencode and codex edit, gate `None` and a reserved `gate`, instruction files, wider shell-scope cases, the job pidfile and image, a required `change_id`, and refusing unprobed CLIs. Conservative choice: no item is dropped, and nothing already reviewed is rewritten.
