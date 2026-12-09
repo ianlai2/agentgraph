@@ -3,7 +3,7 @@
 - [x] 1.1 Containment probe (`graph/scripts/containment_probe.py`) with baseline evidence on 2.1.340 and 2.1.303: defects seen failing in the real engine
 - [x] 1.2 Scope-lint test: no file or shell allow rule without a path or subcommand scope, for every CLI at every level (mutant: Phase 1's line 64)
 - [x] 1.3 Claude: `--restricted`, `dontAsk`, cwd-scoped rules, no git; probe evidence after the fix on both versions
-- [ ] 1.4 Verifier checkouts lose agent-tool configuration; HEAD stays the SHA; removed paths recorded
+- [x] 1.4 Verifier checkouts lose agent-tool configuration; HEAD stays the SHA; removed paths recorded
 
 ## 2. Defect 3 (agent-written code)
 

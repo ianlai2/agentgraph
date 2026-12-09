@@ -142,5 +142,6 @@ class VerifierHandoff(_Wrapper):
                 "sha": seen,
                 "verdict": word if word in ("pass", "fail") else "unclear",
                 "gate_result": gate,
+                "stripped": Worktrees.stripped(path),
             },
         )

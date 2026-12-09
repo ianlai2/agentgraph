@@ -692,6 +692,33 @@ MUTANTS += [
             )
         ],
     ),
+    Mutant(
+        "verifier-keeps-agent-config",
+        "tests/runners/test_handoff.py::test_a_verifier_checkout_has_no_agent_tool_configuration",
+        [
+            (
+                WT,
+                "        _strip_agent_config(path)\n        _set_writable(path, False)",
+                "        _set_writable(path, False)",
+            )
+        ],
+    ),
+    Mutant(
+        "strip-only-at-the-top",
+        "tests/runners/test_handoff.py::test_a_verifier_checkout_has_no_agent_tool_configuration",
+        [
+            (
+                WT,
+                "                Path(dirpath, name).unlink()",
+                "                Path(dirpath, name).unlink()\n        dirnames[:] = []",
+            )
+        ],
+    ),
+    Mutant(
+        "stripped-paths-not-recorded",
+        "tests/runners/test_handoff.py::test_a_verifier_checkout_has_no_agent_tool_configuration",
+        [("agentgraph/runners/handoff.py", '"stripped": Worktrees.stripped(path),', '"stripped": [],')],
+    ),
 ]
 
 # Test files with no mutant, and why. tests/test_prove_tests.py::test_every_test_file_has_a_mutant

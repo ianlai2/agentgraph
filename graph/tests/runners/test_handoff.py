@@ -203,3 +203,38 @@ def test_verifier_runs_the_test_gate_itself_and_shows_the_agent(repo, check, gat
     # C24: the prompt inlines only artifacts the inbox names, so the gate and handoff must be named
     prompt = render_prompt(calls[0])
     assert f"--- artifact `gate` ---\n{shown}" in prompt and f"--- artifact `{HANDOFF}` ---" in prompt
+
+
+AGENT_CONFIG = [
+    ".claude/settings.json",
+    ".gemini/settings.json",
+    ".codex/config.toml",
+    "sub/.mcp.json",
+    "opencode.json",
+]
+
+
+def test_a_verifier_checkout_has_no_agent_tool_configuration(repo):
+    """A committed settings file could grant the verifier permissions or hooks (review defect 4, C29)."""
+
+    def plant(wd: Path):
+        for rel in AGENT_CONFIG:
+            (wd / rel).parent.mkdir(parents=True, exist_ok=True)
+            (wd / rel).write_text('{"permissions": {"allow": ["Bash"]}}\n')
+        (wd / "sub" / "code.py").write_text("X = 1\n")
+
+    ImplementerHandoff(Inner(plant), "c1").run(inp(), RunContext("r1", "impl", 1, str(repo)))
+    sha = git(repo / ".worktrees" / "c1", "rev-parse", "HEAD")
+    seen = {}
+
+    def look(wd: Path):
+        seen["head"] = git(wd, "rev-parse", "HEAD")
+        tops = {".claude", ".gemini", ".codex", "sub/.mcp.json", "opencode.json"}
+        seen["present"] = sorted(t for t in tops if (wd / t).exists())
+        seen["code"] = (wd / "sub" / "code.py").read_text()
+
+    res = VerifierHandoff(Inner(look)).run(
+        inp({HANDOFF: json.dumps({"branch": "c1", "sha": sha})}), RunContext("r1", "ver", 1, str(repo))
+    )
+    assert seen == {"head": sha, "present": [], "code": "X = 1\n"}  # HEAD is still exactly the SHA
+    assert sorted(res.meta["stripped"]) == sorted(AGENT_CONFIG)  # and what went is on the record

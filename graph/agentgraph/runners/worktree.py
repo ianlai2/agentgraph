@@ -13,12 +13,16 @@ import json
 import os
 import re
 import secrets
+import shutil
 import stat
 import subprocess
 from pathlib import Path
 
 CHANGE_ID = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 SHA = re.compile(r"^[0-9a-f]{7,40}$")
+# Agent-tool configuration a CLI may load from its working directory: permission grants, hooks, MCP
+# servers. A verifier's checkout is a commit an agent wrote, so these are removed before it runs (C29).
+AGENT_CONFIG = frozenset({".claude", ".gemini", ".codex", ".opencode", ".mcp.json", "opencode.json", "opencode.jsonc"})
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -35,6 +39,17 @@ def _set_writable(root: Path, writable: bool) -> None:
             p = Path(dirpath, name)
             mode = p.stat().st_mode
             p.chmod(mode | stat.S_IWUSR if writable else mode & ~(stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH))
+
+
+def _strip_agent_config(root: Path) -> None:
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d != ".git"]
+        for name in [d for d in dirnames if d in AGENT_CONFIG]:
+            shutil.rmtree(Path(dirpath, name))
+            dirnames.remove(name)
+        for name in filenames:
+            if name in AGENT_CONFIG:
+                Path(dirpath, name).unlink()
 
 
 class Worktrees:
@@ -89,8 +104,15 @@ class Worktrees:
         self.base.mkdir(exist_ok=True)
         _git(self.repo, "worktree", "add", "--detach", str(path), full)
         self._remember(path)
+        _strip_agent_config(path)
         _set_writable(path, False)
         return path
+
+    @staticmethod
+    def stripped(checkout: str | Path) -> list[str]:
+        """The committed files a verifier checkout lacks: the agent-tool configuration removed from it."""
+        out = _git(Path(checkout), "ls-files", "--deleted")
+        return [line for line in out.splitlines() if line]
 
     def cleanup(self) -> list[str]:
         """Remove only the worktrees and checkouts this graph created. Returns what was removed."""
