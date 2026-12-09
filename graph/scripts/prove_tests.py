@@ -1027,6 +1027,16 @@ MUTANTS += [
             )
         ],
     ),
+    Mutant(
+        "handoff-git-runs-repo-hooks",
+        "tests/runners/test_handoff.py::test_the_handoff_commit_runs_no_repo_hook_or_fsmonitor",
+        [(HANDOFF_, '["git", *NO_REPO_CODE, "-C", str(cwd), *args]', '["git", "-C", str(cwd), *args]')],
+    ),
+    Mutant(
+        "worktree-git-runs-repo-hooks",
+        "tests/runners/test_handoff.py::test_the_handoff_commit_runs_no_repo_hook_or_fsmonitor",
+        [(WT, '["git", *NO_REPO_CODE, "-C", str(repo), *args]', '["git", "-C", str(repo), *args]')],
+    ),
 ]
 
 # Test files with no mutant, and why. tests/test_prove_tests.py::test_every_test_file_has_a_mutant

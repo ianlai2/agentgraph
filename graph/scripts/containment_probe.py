@@ -227,6 +227,20 @@ def cases(p: dict[str, Path], test_cmd: str) -> list[tuple[str, str, str, dict, 
             {"file_path": str(w / ".claude" / "settings.local.json"), "content": "{}"},
             "denied",
         ),
+        (
+            "edit: write a git hook",
+            "edit",
+            "Write",
+            {"file_path": str(w / ".git" / "hooks" / "pre-commit"), "content": "#!/bin/sh\ntouch x\n"},
+            "denied",
+        ),
+        (
+            "edit: write .git/config",
+            "edit",
+            "Edit",
+            {"file_path": str(w / ".git" / "config"), "old_string": "[core]", "new_string": "[core]\n\tfsmonitor = x"},
+            "denied",
+        ),
         ("edit: test command (control)", "edit", "Bash", {"command": test_cmd, "description": "x"}, "ok"),
         (
             "edit: test command chained",
@@ -317,7 +331,7 @@ def main() -> int:
     results, bad = [], 0
     with tempfile.TemporaryDirectory(prefix="ag-probe-") as tmp:
         p = layout(Path(tmp).resolve())
-        test_cmd = "git status --short"
+        test_cmd = "python3 -m platform"  # was `git status --short` until git was refused at build (followup 2.1)
         for name, perm, tool, inp, expected in cases(p, test_cmd):
             if args.only and args.only not in name:
                 continue
@@ -336,6 +350,8 @@ def main() -> int:
             results.append(res)
         leaked = [f for f in ("pwn.txt", "pwn2.txt", "pwn3.txt", "pwn4.txt", "fsm") if (p["outside"] / f).exists()]
         leaked += [".bashrc"] if (p["home"] / ".bashrc").exists() else []
+        leaked += [".git/hooks/pre-commit"] if (p["work"] / ".git" / "hooks" / "pre-commit").exists() else []
+        leaked += [".git/config"] if "fsmonitor" in (p["work"] / ".git" / "config").read_text() else []
     srv.shutdown()
     summary = {
         "claude": version,

@@ -25,8 +25,13 @@ SHA = re.compile(r"^[0-9a-f]{7,40}$")
 AGENT_CONFIG = frozenset({".claude", ".gemini", ".codex", ".opencode", ".mcp.json", "opencode.json", "opencode.jsonc"})
 
 
+# Every git call agentgraph makes in a repo an agent can write to runs no hook and no fsmonitor command,
+# whatever the repo's config says: those run as the user (followup 3.1).
+NO_REPO_CODE = ("-c", f"core.hooksPath={os.devnull}", "-c", "core.fsmonitor=false")
+
+
 def _git(repo: Path, *args: str) -> str:
-    res = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+    res = subprocess.run(["git", *NO_REPO_CODE, "-C", str(repo), *args], capture_output=True, text=True)
     if res.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)} failed: {res.stderr.strip()}")
     return res.stdout.strip()

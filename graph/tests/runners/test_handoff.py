@@ -363,3 +363,20 @@ def test_the_gate_cannot_change_what_the_agent_reviews(repo):
     )
     assert res.meta["gate_result"] == "pass"
     assert seen == {"gemini": False, "model": "W = 1\n", "dirty": ""}
+
+
+def test_the_handoff_commit_runs_no_repo_hook_or_fsmonitor(repo, tmp_path):
+    """Steering's `.git` question (followup 3.1). The probe shows claude refuses writes under `.git`, but
+    an unprobed CLI allowed with --allow-unprobed might not. `--no-verify` skips only pre-commit and
+    commit-msg, and `git add` and `status` still run `core.fsmonitor`. So the handoff's own git calls
+    disable hooks and fsmonitor whatever the repo's config says."""
+    canary = tmp_path / "ran"
+    for name in ("post-commit", "post-checkout"):  # post-checkout runs on `git worktree add`
+        hook = repo / ".git" / "hooks" / name
+        hook.write_text(f"#!/bin/sh\necho {name} >> '{canary.as_posix()}'\n")
+        hook.chmod(0o755)
+    git(repo, "config", "core.fsmonitor", f"echo fsmonitor >> '{canary.as_posix()}'; false")
+    edit = Inner(lambda wd: (wd / "model.py").write_text("W = 2\n"))
+    res = ImplementerHandoff(edit, "hooks").run(inp(), RunContext("r1", "impl", 1, str(repo)))
+    assert json.loads(next(a["content"] for a in res.action["artifacts"] if a["key"] == HANDOFF))["sha"]
+    assert not canary.exists(), canary.read_text()

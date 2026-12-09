@@ -32,7 +32,7 @@ from agentgraph.core.types import AgentInput, InvalidAction, PreconditionMissing
 
 from .env import child_env, redact
 from .procs import run_tree
-from .worktree import CHANGE_ID, SHA, Worktrees
+from .worktree import CHANGE_ID, NO_REPO_CODE, SHA, Worktrees
 
 HANDOFF = "handoff"
 VERDICT = "verdict"
@@ -42,7 +42,7 @@ _GIT_IDENTITY_ENV = ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME"
 
 
 def _git(cwd: Path, *args: str, env: dict[str, str] | None = None) -> str:
-    res = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, env=env)
+    res = subprocess.run(["git", *NO_REPO_CODE, "-C", str(cwd), *args], capture_output=True, text=True, env=env)
     if res.returncode != 0:
         raise RunnerError(f"git {' '.join(args)} failed: {res.stderr.strip()[:300]}")
     return res.stdout.strip()

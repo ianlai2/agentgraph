@@ -8,7 +8,7 @@
 
 ## 3. `.git` (steering's question)
 
-- [ ] 3.1 Probe case: an `edit` agent writes `./.git/hooks/pre-commit`; deny it if allowed; the handoff commits with hooks disabled
+- [x] 3.1 Probe case: an `edit` agent writes `./.git/hooks/pre-commit`; deny it if allowed; the handoff commits with hooks disabled
 
 ## 4. Verifier inputs (risks 5, 6, 7, 8)
 

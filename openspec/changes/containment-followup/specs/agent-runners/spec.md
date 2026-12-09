@@ -15,3 +15,11 @@ The runner SHALL refuse to build an invocation whose test command is a shell, `e
 - **GIVEN** a test command `python -c "..."`, `/bin/sh -c ...` or `CMD.EXE /c ...`
 - **WHEN** the invocation is built
 - **THEN** it is refused, and `python -m pytest -q` is still accepted
+
+### Requirement: Nothing under `.git` runs as the user
+A contained `edit` agent SHALL be refused writes under the working directory's `.git`. Every git command agentgraph runs in a repo an agent can write SHALL run no hook and no `core.fsmonitor` command.
+
+#### Scenario: A planted hook and fsmonitor never run
+- **GIVEN** a repo whose config sets `core.fsmonitor` and whose hooks include `post-commit` and `post-checkout`
+- **WHEN** the implementer handoff checks out, stages and commits
+- **THEN** none of them runs
