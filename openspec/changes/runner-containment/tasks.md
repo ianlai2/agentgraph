@@ -12,8 +12,8 @@
 
 ## 3. Defect 6 (handoff)
 
-- [ ] 3.1 Reserved artifacts: only a runner that declares `produces` may write the key
-- [ ] 3.2 The verifier checks the branch is the change's branch and the SHA is its head
+- [x] 3.1 Reserved artifacts: only a runner that declares `produces` may write the key
+- [x] 3.2 The verifier checks the branch is the change's branch and the SHA is its head
 
 ## 4. Defect 5 (orphan kill)
 

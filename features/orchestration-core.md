@@ -14,3 +14,4 @@
 | One run record per invocation, in a separate `runs.db` | `graph/agentgraph/core/records.py` | `graph/tests/core/test_run_records.py` | Every runner invocation is recorded |
 | Same-vendor verifier refused unless overridden | `graph/agentgraph/core/orchestrator.py` | `graph/tests/core/test_vendor_gate.py` | Verifiers use a different vendor from implementers |
 | Phone notifications for questions and run outcomes | `graph/agentgraph/notify.py` | `graph/tests/test_notify.py` | Humans can steer a run |
+| Only the runner that produces an artifact may write it (`produces`) | `graph/agentgraph/core/orchestrator.py`, `graph/agentgraph/runners/handoff.py` | `graph/tests/core/test_reserved_artifacts.py` | Only the producer may write a reserved artifact |

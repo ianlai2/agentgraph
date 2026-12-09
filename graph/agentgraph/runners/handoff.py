@@ -32,7 +32,7 @@ from agentgraph.core.types import AgentInput, InvalidAction, PreconditionMissing
 
 from .env import child_env, redact
 from .procs import run_tree
-from .worktree import SHA, Worktrees
+from .worktree import CHANGE_ID, SHA, Worktrees
 
 HANDOFF = "handoff"
 VERDICT = "verdict"
@@ -89,6 +89,8 @@ class _Wrapper:
 
 
 class ImplementerHandoff(_Wrapper):
+    produces: frozenset[str] = frozenset({HANDOFF})  # only this wrapper writes the handoff (defect 6)
+
     def __init__(self, inner: Any, change_id: str):
         super().__init__(inner)
         self.change_id = change_id
@@ -114,10 +116,18 @@ class ImplementerHandoff(_Wrapper):
 class VerifierHandoff(_Wrapper):
     # Read by the orchestrator: no send to this agent, and no call of it, without a handoff (C23).
     requires: dict[str, list[str]] = {HANDOFF: ["branch", "sha"]}  # noqa: RUF012 - read-only class data
+    produces: frozenset[str] = frozenset({VERDICT})
 
-    def __init__(self, inner: Any, test_command: list[str] | None = None, test_timeout: float = 300.0):
+    def __init__(
+        self,
+        inner: Any,
+        test_command: list[str] | None = None,
+        test_timeout: float = 300.0,
+        change_id: str | None = None,
+    ):
         super().__init__(inner)
         self.test_command, self.test_timeout = test_command, test_timeout
+        self.change_id = change_id  # when set, the handoff must name this change's branch
 
     @property
     def runs_agent_code(self) -> bool:
@@ -141,6 +151,30 @@ class VerifierHandoff(_Wrapper):
         report = f"$ {' '.join(self.test_command)}\nexit {code}\n{redact(tail, os.environ)}"
         return ("pass" if r.returncode == 0 and not r.timed_out else "fail"), report
 
+    def _check_branch_head(self, repo: Worktrees, handoff: dict, sha: str) -> None:
+        """The SHA must be the head of the change's branch (defect 6). Not retried: a stale handoff
+        stays stale, and a forged one names a commit nobody handed off."""
+        branch = handoff.get("branch")
+        if not isinstance(branch, str) or not CHANGE_ID.fullmatch(branch):
+            raise InvalidAction(f"the {HANDOFF!r} artifact names no valid branch (got {str(branch)[:40]!r})")
+        if self.change_id and branch != self.change_id:
+            raise PreconditionMissing(
+                f"the handoff names branch {branch!r}, not this change's branch {self.change_id!r}"
+            )
+        res = subprocess.run(
+            ["git", "-C", str(repo.repo), "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"],
+            capture_output=True,
+            text=True,
+        )
+        head = res.stdout.strip()
+        if res.returncode != 0 or not head:
+            raise PreconditionMissing(f"the handoff names branch {branch!r}, which does not exist")
+        if not head.startswith(sha):
+            raise PreconditionMissing(
+                f"the handoff names {sha[:12]} but the head of branch {branch!r} is {head[:12]}; "
+                "only the branch head is verified"
+            )
+
     def run(self, inp: AgentInput, ctx: RunContext) -> RunResult:
         raw = inp.artifacts.get(HANDOFF)
         if raw is None:
@@ -152,7 +186,9 @@ class VerifierHandoff(_Wrapper):
         sha = handoff.get("sha") if isinstance(handoff, dict) else None
         if not isinstance(sha, str) or not SHA.fullmatch(sha):
             raise InvalidAction(f"no valid {HANDOFF!r} artifact to verify (got {str(raw)[:80]!r})")
-        path = self._repo(ctx).verifier(sha)
+        repo = self._repo(ctx)
+        self._check_branch_head(repo, handoff, sha)
+        path = repo.verifier(sha)
         gate = None
         if self.test_command:
             gate, report = self._gate(path, ctx)

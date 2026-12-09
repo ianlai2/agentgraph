@@ -274,3 +274,39 @@ def test_the_test_gate_runs_with_a_throwaway_home(repo, tmp_path, monkeypatch):
     homes = {seen[k] for k in HOME_VARS + CLI_HOMES}
     assert None not in homes  # each points somewhere throwaway rather than falling back to a default
     assert not any(Path(h).exists() for h in homes)  # and it is gone afterwards
+
+
+def _two_commits(repo):
+    impl = ImplementerHandoff(Inner(lambda wd: (wd / "model.py").write_text("W = 2\n")), "c1")
+    first = impl.run(inp(), RunContext("r1", "impl", 1, str(repo))).meta["sha"]
+    impl.inner = Inner(lambda wd: (wd / "model.py").write_text("W = 3\n"))
+    head = impl.run(inp(), RunContext("r1", "impl", 2, str(repo))).meta["sha"]
+    return first, head
+
+
+@pytest.mark.parametrize("case", ["stale-sha", "other-branch", "sha-on-no-branch"])
+def test_the_verifier_checks_the_handoff_against_the_branch_head(repo, case):
+    """Review defect 6: the SHA must be the head of the change's branch, or the verifier would review
+    whatever commit the artifact names. Not retried: a stale handoff stays stale."""
+    first, head = _two_commits(repo)
+    git(repo, "branch", "elsewhere", first)
+    handoff = {
+        "stale-sha": {"branch": "c1", "sha": first},
+        "other-branch": {"branch": "elsewhere", "sha": first},
+        "sha-on-no-branch": {"branch": "no-such-branch", "sha": head},
+    }[case]
+    inner = Inner()
+    with pytest.raises(PreconditionMissing, match="head|branch"):
+        VerifierHandoff(inner, change_id="c1").run(
+            inp({HANDOFF: json.dumps(handoff)}), RunContext("r1", "ver", 1, str(repo))
+        )
+    assert inner.seen == []  # nothing was checked out or run
+    assert not list((repo / ".worktrees").glob("verify-*"))
+
+
+def test_the_verifier_accepts_the_branch_head(repo):
+    _, head = _two_commits(repo)
+    res = VerifierHandoff(Inner(), change_id="c1").run(
+        inp({HANDOFF: json.dumps({"branch": "c1", "sha": head})}), RunContext("r1", "ver", 1, str(repo))
+    )
+    assert res.meta["sha"] == head

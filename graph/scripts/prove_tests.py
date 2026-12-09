@@ -730,8 +730,8 @@ MUTANTS += [
         [
             (
                 HEADLESS,
-                'return self.permission == "full" or (self.permission == "edit" and bool(self.test_command))',
-                'return self.permission == "full"',
+                'return self.permission == "edit" and bool(self.test_command)',
+                "return False",
             )
         ],
     ),
@@ -752,8 +752,8 @@ MUTANTS += [
         [
             (
                 HEADLESS,
-                'return self.permission == "full" or (self.permission == "edit" and bool(self.test_command))',
-                'return self.permission in ("full", "edit")',
+                'return self.permission == "edit" and bool(self.test_command)',
+                'return self.permission == "edit"',
             )
         ],
     ),
@@ -777,6 +777,36 @@ MUTANTS += [
                 "",
             )
         ],
+    ),
+    Mutant(
+        "anyone-may-write-the-handoff",
+        "tests/core/test_reserved_artifacts.py::test_only_the_producer_may_write_a_reserved_artifact",
+        [(ORC, "if owners and node.name not in owners:", "if False:")],
+    ),
+    Mutant(
+        "every-key-is-reserved",
+        "tests/core/test_reserved_artifacts.py::test_a_key_nobody_produces_stays_open",
+        [(ORC, "if owners and node.name not in owners:", "if node.name not in (owners or []):")],
+    ),
+    Mutant(
+        "implementer-does-not-produce-the-handoff",
+        "tests/core/test_reserved_artifacts.py::test_only_the_producer_may_write_a_reserved_artifact",
+        [(ORC, 'for key in sorted(getattr(n.runner, "produces", None) or ()):', "for key in ():")],
+    ),
+    Mutant(
+        "verifier-ignores-the-branch-head",
+        "tests/runners/test_handoff.py::test_the_verifier_checks_the_handoff_against_the_branch_head",
+        [("agentgraph/runners/handoff.py", "        self._check_branch_head(repo, handoff, sha)\n", "")],
+    ),
+    Mutant(
+        "verifier-accepts-any-branch",
+        "tests/runners/test_handoff.py::test_the_verifier_checks_the_handoff_against_the_branch_head",
+        [("agentgraph/runners/handoff.py", "if self.change_id and branch != self.change_id:", "if False:")],
+    ),
+    Mutant(
+        "verifier-accepts-a-stale-sha",
+        "tests/runners/test_handoff.py::test_the_verifier_checks_the_handoff_against_the_branch_head",
+        [("agentgraph/runners/handoff.py", "if not head.startswith(sha):", "if False:")],
     ),
 ]
 

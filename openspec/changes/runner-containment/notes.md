@@ -25,3 +25,4 @@
 | # | What went wrong | Class | Fix | Higher-layer check |
 |---|---|---|---|---|
 | C31 | I pushed `2c01139` after `check.sh` alone. The repo-level tests (`tests/repo`) were not run, and CI failed on a requirement with no feature row. | ran half the suite before a push | Map the requirement | `scripts/check-all.sh` runs both suites; use it before every push |
+| C32 | My new `runs_agent_code` check also counted `full`. That second refusal hid the original `full` check from its test, and Phase 1's `full-without-opt-in` mutant survived (check-all at `d057da7`, before any push). | a new guard overlapping an old one masks the old one's mutant | One check per concern: `runs_agent_code` means only agent-written code | The existing mutant run caught it; nothing new needed |

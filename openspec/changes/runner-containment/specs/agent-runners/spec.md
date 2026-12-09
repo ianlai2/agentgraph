@@ -40,3 +40,11 @@ A verifier's test gate SHALL run with every home and CLI configuration variable 
 - **GIVEN** a verifier whose test command reports its environment
 - **WHEN** the gate runs
 - **THEN** no home or CLI configuration variable points at the real one, and the throwaway directory is gone afterwards
+
+### Requirement: The verifier checks the handoff against the branch head
+Before checking anything out, a verifier SHALL confirm that the handoff names a valid branch (the change's branch when the verifier is given one) and that the SHA is that branch's head. Otherwise it SHALL fail with a missing precondition, which is not retried, and nothing SHALL be checked out or run.
+
+#### Scenario: A stale or forged handoff is not verified
+- **GIVEN** a handoff whose SHA is an older commit, names another branch, or names a branch that does not exist
+- **WHEN** the verifier is invoked
+- **THEN** it raises a missing precondition naming the branch and head, and its agent is not run

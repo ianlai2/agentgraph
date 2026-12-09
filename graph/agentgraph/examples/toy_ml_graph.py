@@ -81,7 +81,7 @@ def build(
         ),
         Node(
             "verifier",
-            VerifierHandoff(make("verifier", "read-only"), test_command=test_argv),
+            VerifierHandoff(make("verifier", "read-only"), test_command=test_argv, change_id=change),
             VERIFIER_.replace("{test}", test_hint),
             ["coordinator"],
             role="verifier",

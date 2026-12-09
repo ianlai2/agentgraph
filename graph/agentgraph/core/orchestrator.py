@@ -106,6 +106,12 @@ class Orchestrator:
         self.limits = limits
         check_graph(nodes, limits)
         self.nodes = {n.name: n for n in nodes}
+        # Reserved artifact keys and the nodes allowed to write each (review defect 6): a runner
+        # declares `produces`, just as it declares `requires`; no other node may write those keys.
+        self.producers: dict[str, list[str]] = {}
+        for n in nodes:
+            for key in sorted(getattr(n.runner, "produces", None) or ()):
+                self.producers.setdefault(key, []).append(n.name)
         self.clock = limits.clock
         self.store = Store(db_path, self.clock)
         runs_db = runs_db or os.path.join(os.path.dirname(os.path.abspath(db_path)), "runs.db")
@@ -413,6 +419,10 @@ class Orchestrator:
                 raise EdgeViolation(f"{node.name} may not message {s['to']!r}; allowed: {node.can_message}")
         if action.get("final") and not node.can_finish:
             raise EdgeViolation(f"{node.name} is not allowed to finish the run")
+        for a in action.get("artifacts", []):
+            owners = self.producers.get(a["key"])
+            if owners and node.name not in owners:
+                raise InvalidAction(f"{node.name} may not write artifact {a['key']!r}: only {owners} produce it")
         board = None
         for s in action.get("send", []):
             target = self.nodes.get(s["to"])
