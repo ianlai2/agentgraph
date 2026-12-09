@@ -36,6 +36,7 @@ from .worktree import CHANGE_ID, NO_REPO_CODE, SHA, Worktrees
 
 HANDOFF = "handoff"
 VERDICT = "verdict"
+GATE = "gate"  # the test gate's report, shown to the verifier; reserved like the others (followup 4.2)
 IDENTITY = ["-c", "user.name=agentgraph", "-c", "user.email=agentgraph@localhost"]
 # Variables that would override the identity above; dropped for the commit only.
 _GIT_IDENTITY_ENV = ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL")
@@ -122,7 +123,7 @@ class ImplementerHandoff(_Wrapper):
 class VerifierHandoff(_Wrapper):
     # Read by the orchestrator: no send to this agent, and no call of it, without a handoff (C23).
     requires: dict[str, list[str]] = {HANDOFF: ["branch", "sha"]}  # noqa: RUF012 - read-only class data
-    produces: frozenset[str] = frozenset({VERDICT})
+    produces: frozenset[str] = frozenset({VERDICT, GATE})
     role = "verifier"
 
     def __init__(
@@ -195,13 +196,15 @@ class VerifierHandoff(_Wrapper):
             raise InvalidAction(f"no valid {HANDOFF!r} artifact to verify (got {str(raw)[:80]!r})")
         repo = self._repo(ctx)
         self._check_branch_head(repo, handoff, sha)
-        gate = None
+        gate = "none"  # stated, not left NULL: `final` accepts a verdict with no gate only when it says so
+        shown = {k: v for k, v in inp.artifacts.items() if k != GATE}  # only this run's gate is ever shown
         if self.test_command:  # in its own checkout: the code it runs can't touch what the agent reviews (7.1)
             gate, report = self._gate(repo.verifier(sha, strip=False), ctx)
-            inp = dataclasses.replace(inp, artifacts={**inp.artifacts, "gate": report})
+            shown[GATE] = report
+        inp = dataclasses.replace(inp, artifacts=shown)
         path = repo.verifier(sha)
         # The prompt inlines only artifacts the inbox names as `key` (C24: run 2's verifier saw one line of it).
-        named = f"`{HANDOFF}`" + (" (the test gate's output is in `gate`)" if gate else "")
+        named = f"`{HANDOFF}`" + (f" (the test gate's output is in `{GATE}`)" if GATE in shown else "")
         note = {"from": "orchestrator", "content": f"Verify the commit in {named}, checked out in your workdir."}
         inp = dataclasses.replace(inp, inbox=[note, *inp.inbox])
         res = self.inner.run(inp, dataclasses.replace(ctx, workdir=str(path)))

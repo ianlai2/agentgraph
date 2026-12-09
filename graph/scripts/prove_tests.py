@@ -880,7 +880,13 @@ MUTANTS += [
     Mutant(
         "final-needs-no-verdict",
         "tests/core/test_final_gate.py::test_final_before_any_verdict_is_rejected",
-        [(ORC, 'if action.get("final") and (why := self._unverified(node, run_id, meta or {})):', "if False:")],
+        [
+            (
+                ORC,
+                '            if why:\n                raise InvalidAction(f"{node.name} may not finish the run yet: {why}")',
+                "            if False:\n                pass",
+            )
+        ],
     ),
     Mutant(
         "a-fail-verdict-may-finish",
@@ -890,7 +896,7 @@ MUTANTS += [
     Mutant(
         "a-failed-gate-may-finish",
         "tests/core/test_final_gate.py::test_a_failing_verdict_or_gate_blocks_final",
-        [(ORC, """if got["gate_result"] not in (None, "pass"):""", "if False:")],
+        [(ORC, """if got["gate_result"] not in ("pass", "none"):""", "if False:")],
     ),
     Mutant(
         "an-old-verdict-counts",
@@ -905,7 +911,7 @@ MUTANTS += [
     Mutant(
         "every-graph-needs-a-verdict",
         "tests/core/test_final_gate.py::test_a_graph_without_a_verifier_finishes_freely",
-        [(ORC, """        if not verifiers:\n            return ""\n""", "")],
+        [(ORC, """        if not verifiers:\n            return "", None\n""", "")],
     ),
     Mutant(
         "budget-checked-only-after-success",
@@ -924,8 +930,8 @@ MUTANTS += [
         [
             (
                 "agentgraph/runners/handoff.py",
-                "        gate = None\n        if self.test_command:",
-                "        gate = None\n        path = repo.verifier(sha)\n        if self.test_command:",
+                "        if self.test_command:  # in its own checkout",
+                "        path = repo.verifier(sha)\n        if self.test_command:  # in its own checkout",
             ),
             (
                 "agentgraph/runners/handoff.py",
@@ -934,8 +940,8 @@ MUTANTS += [
             ),
             (
                 "agentgraph/runners/handoff.py",
-                '            inp = dataclasses.replace(inp, artifacts={**inp.artifacts, "gate": report})\n        path = repo.verifier(sha)\n',
-                '            inp = dataclasses.replace(inp, artifacts={**inp.artifacts, "gate": report})\n',
+                "        inp = dataclasses.replace(inp, artifacts=shown)\n        path = repo.verifier(sha)\n",
+                "        inp = dataclasses.replace(inp, artifacts=shown)\n",
             ),
         ],
     ),
@@ -1056,6 +1062,37 @@ MUTANTS += [
         "the-gate-loses-agents-md",
         "tests/runners/test_handoff.py::test_instruction_files_are_stripped_for_the_agent_but_not_the_gate",
         [(HANDOFF_, "self._gate(repo.verifier(sha, strip=False), ctx)", "self._gate(repo.verifier(sha), ctx)")],
+    ),
+    Mutant(
+        "a-null-gate-may-finish",
+        "tests/core/test_final_gate.py::test_a_verdict_that_does_not_say_whether_a_gate_ran_blocks_final",
+        [
+            (
+                ORC,
+                """if got["gate_result"] not in ("pass", "none"):""",
+                """if got["gate_result"] not in ("pass", "none", None):""",
+            )
+        ],
+    ),
+    Mutant(
+        "no-gate-finish-not-logged",
+        "tests/core/test_final_gate.py::test_a_run_may_end_without_a_test_gate_and_says_so",
+        [(ORC, "            if action.get(NO_GATE):\n", "            if False:\n")],
+    ),
+    Mutant(
+        "verifier-shown-a-forged-gate",
+        "tests/runners/test_handoff.py::test_without_a_test_command_the_verifier_sees_no_gate_and_records_none",
+        [(HANDOFF_, "shown = {k: v for k, v in inp.artifacts.items() if k != GATE}", "shown = dict(inp.artifacts)")],
+    ),
+    Mutant(
+        "no-gate-left-null",
+        "tests/runners/test_handoff.py::test_without_a_test_command_the_verifier_sees_no_gate_and_records_none",
+        [(HANDOFF_, '        gate = "none"  # stated', "        gate = None  # stated")],
+    ),
+    Mutant(
+        "gate-not-reserved",
+        "tests/runners/test_handoff.py::test_without_a_test_command_the_verifier_sees_no_gate_and_records_none",
+        [(HANDOFF_, "frozenset({VERDICT, GATE})", "frozenset({VERDICT})")],
     ),
 ]
 

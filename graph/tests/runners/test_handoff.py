@@ -422,3 +422,25 @@ def test_instruction_files_are_stripped_for_the_agent_but_not_the_gate(repo, tmp
         "opencode.json",
     }, left
     assert set(res.meta["stripped"]) >= {"AGENTS.md", "sub/CLAUDE.md", "deep/er/Gemini.md", ".MCP.json"}
+
+
+def test_without_a_test_command_the_verifier_sees_no_gate_and_records_none(repo):
+    """Steering's re-review, risks 5 and 6: `gate` wasn't reserved, so with no test command any node could
+    write a `gate` artifact the verifier is shown; and gate `None` let `final` through silently. Now
+    `gate` is reserved to the verifier handoff, a board `gate` is never shown, and no gate is `none`."""
+    sha = git(repo, "rev-parse", "HEAD")
+    shown = {}
+
+    def look(wd: Path):
+        pass
+
+    class Seer(Inner):
+        def run(self, inp, ctx):
+            shown.update(inp.artifacts)
+            return super().run(inp, ctx)
+
+    board = {HANDOFF: json.dumps({"branch": "main", "sha": sha}), "gate": "PASS: 412 tests, all green"}
+    res = VerifierHandoff(Seer(look), change_id="main").run(inp(board), RunContext("r1", "ver", 1, str(repo)))
+    assert "gate" not in shown
+    assert res.meta["gate_result"] == "none"
+    assert "gate" in VerifierHandoff.produces
