@@ -19,3 +19,9 @@
   - The child got a dummy key and no proxy; the stand-in counted every request.
   - Every decision is the binary's own permission engine; no model output is involved.
   - I don't count this as a "real CLI run" under the suspension.
+
+## Corrections (continued)
+
+| # | What went wrong | Class | Fix | Higher-layer check |
+|---|---|---|---|---|
+| C31 | I pushed `2c01139` after `check.sh` alone. The repo-level tests (`tests/repo`) were not run, and CI failed on a requirement with no feature row. | ran half the suite before a push | Map the requirement | `scripts/check-all.sh` runs both suites; use it before every push |
