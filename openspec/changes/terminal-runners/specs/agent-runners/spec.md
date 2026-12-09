@@ -28,7 +28,7 @@ It SHALL NOT import any LLM provider SDK.
 #### Scenario: Claude command line
 - **GIVEN** an agent configured as `claude-cli:sonnet` with `edit` permission
 - **WHEN** the command is built
-- **THEN** it is `claude -p --output-format json --permission-mode acceptEdits --setting-sources project --strict-mcp-config --model sonnet`, plus the session flags, and the prompt is not in the argv
+- **THEN** it is `claude -p --output-format json --setting-sources project --strict-mcp-config --settings <scratch>/claude-settings.json --permission-mode acceptEdits --model sonnet`, plus the session flags; the allowed tools are in the settings file, and the prompt is not in the argv
 
 #### Scenario: Valid output becomes an Action
 - **GIVEN** a fake `codex` that prints recorded `--json` events whose final message is a valid Action

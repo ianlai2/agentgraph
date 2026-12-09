@@ -28,6 +28,13 @@ GRAPH = Path(__file__).resolve().parents[1]
 ORC = "agentgraph/core/orchestrator.py"
 CTL = "agentgraph/core/control.py"
 TYPES = "agentgraph/core/types.py"
+PROCS = "agentgraph/runners/procs.py"
+ENV = "agentgraph/runners/env.py"
+HEADLESS = "agentgraph/runners/headless.py"
+SPECS_ = "agentgraph/runners/cli_specs.py"
+RSPECS = "agentgraph/runners/specs.py"
+JOB = "agentgraph/runners/job.py"
+WT = "agentgraph/runners/worktree.py"
 
 
 @dataclass
@@ -35,6 +42,7 @@ class Mutant:
     name: str
     test: str  # pytest node id, relative to graph/
     edits: list[tuple[str, str, str]] = field(default_factory=list)  # (file, target, replacement)
+    platform: str | None = None  # "posix" or "win32": only meaningful (and only run) there
 
 
 MUTANTS = [
@@ -191,6 +199,99 @@ MUTANTS = [
     ),
 ]
 
+MUTANTS += [
+    Mutant(
+        "no-process-group",
+        "tests/runners/test_procs.py::test_timeout_kills_the_tree",
+        [(PROCS, 'kwargs["start_new_session"] = True', 'kwargs["start_new_session"] = False')],
+        platform="posix",
+    ),
+    Mutant(
+        "no-job-object",
+        "tests/runners/test_procs.py::test_timeout_kills_the_tree",
+        [
+            (PROCS, "info.BasicLimitInformation.LimitFlags = 0x2000", "info.BasicLimitInformation.LimitFlags = 0"),
+            (PROCS, "                self.job.terminate()", "                pass"),
+        ],
+        platform="win32",
+    ),
+    Mutant(
+        "no-output-cap",
+        "tests/runners/test_procs.py::test_output_is_capped_and_decoded",
+        [(PROCS, "if size <= cap:", "if True:")],
+    ),
+    Mutant(
+        "secrets-inherited",
+        "tests/runners/test_env.py::test_secrets_are_not_inherited_even_when_allowlisted",
+        [(ENV, "        if k in DENY:\n            continue\n", "")],
+    ),
+    Mutant(
+        "no-redaction",
+        "tests/runners/test_env.py::test_redaction_of_token_shapes_and_secret_values",
+        [(ENV, 'out = _TOKEN_SHAPES.sub("[redacted]", out)', "out = out")],
+    ),
+    Mutant(
+        "prompt-not-on-stdin",
+        "tests/runners/test_headless.py::test_hostile_goal_goes_on_stdin_only",
+        [(HEADLESS, "stdin_path=inv.stdin_path,", "stdin_path=None,")],
+    ),
+    Mutant(
+        "auth-not-classified",
+        "tests/runners/test_headless.py::test_auth_failures_are_classified",
+        [(HEADLESS, "if AUTH.search(blob):", "if False:")],
+    ),
+    Mutant(
+        "rate-limit-not-classified",
+        "tests/runners/test_headless.py::test_rate_limits_are_classified",
+        [(HEADLESS, "if RATE.search(blob):", "if False:")],
+    ),
+    Mutant(
+        "sessions-not-kept",
+        "tests/runners/test_resume.py::test_second_claude_invocation_resumes",
+        [(HEADLESS, "self._sessions[(ctx.run_id, ctx.agent)] = p.session_id", "pass")],
+    ),
+    Mutant(
+        "session-ids-not-validated",
+        "tests/runners/test_cli_specs.py::test_malformed_session_id_starts_fresh",
+        [(SPECS_, "resume = valid_session(cli, session_id)", "resume = bool(session_id)")],
+    ),
+    Mutant(
+        "full-without-opt-in",
+        "tests/runners/test_permissions.py::test_full_without_opt_in_is_refused",
+        [(ORC, 'if "full" in levels and not limits.allow_full:', "if False:")],
+    ),
+    Mutant(
+        "missing-cli-not-caught",
+        "tests/runners/test_specs.py::test_missing_cli_fails_naming_agent_and_cli",
+        [(RSPECS, "if not exe:", "if False:")],
+    ),
+    Mutant(
+        "gpu-budget-only-after-the-job",
+        "tests/runners/test_job.py::test_gpu_budget_reached_mid_job_kills_it",
+        [(JOB, "if ctx.gpu_hours_remaining is not None and self.gpus and gpu_hours() >= ctx.gpu_hours_remaining:", "if False:")],
+    ),
+    Mutant(
+        "orphans-left-running",
+        "tests/runners/test_job.py::test_orphan_is_killed_before_the_retry_starts",
+        [(JOB, "if kill_orphan(ctx.workdir):", "if False:")],
+    ),
+    Mutant(
+        "verifier-checkout-writable",
+        "tests/runners/test_worktree.py::test_verifier_sees_exactly_the_handed_off_sha",
+        [(WT, "_set_writable(path, False)", "pass")],
+    ),
+    Mutant(
+        "verifier-gets-wrong-sha",
+        "tests/runners/test_worktree.py::test_verifier_sees_exactly_the_handed_off_sha",
+        [(WT, '_git(self.repo, "worktree", "add", "--detach", str(path), full)', '_git(self.repo, "worktree", "add", "--detach", str(path), "HEAD")')],
+    ),
+    Mutant(
+        "cleanup-removes-everything",
+        "tests/runners/test_worktree.py::test_cleanup_removes_only_what_the_graph_created",
+        [(WT, "for p in self._created():", 'for p in [ln.split()[0] for ln in _git(self.repo, "worktree", "list").splitlines()[1:]]:')],
+    ),
+]
+
 IGNORE = shutil.ignore_patterns(".venv", "__pycache__", ".pytest_cache", ".ruff_cache", "*.db", "*.db-*")
 
 
@@ -278,7 +379,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--only", nargs="*", help="run only these mutant names")
     ap.add_argument("--jobs", type=int, default=4)
     args = ap.parse_args(argv)
-    chosen = [m for m in MUTANTS if not args.only or m.name in args.only]
+    here = "win32" if sys.platform == "win32" else "posix"
+    chosen = [m for m in MUTANTS if (not args.only or m.name in args.only) and m.platform in (None, here)]
     code, results = prove(chosen, GRAPH, args.jobs)
     for r in results:
         print(f"{r.status:9} {r.name:32} {r.detail}")

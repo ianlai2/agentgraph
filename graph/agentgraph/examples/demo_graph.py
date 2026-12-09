@@ -75,16 +75,17 @@ def scripted_graph():
 
 # Which model runs each agent in live mode. Override any of them with
 # AGENTGRAPH_MODELS="planner=claude:claude-opus-5-5@high,coder=openai:<model>,researcher=gemini:<model>"
-LIVE_DEFAULTS = {
-    "planner": "claude:claude-opus-5-5@high",
-    "researcher": "claude:claude-opus-5-5",
-    "coder": "claude:claude-opus-5-5",
-    "reviewer": "claude:claude-opus-5-5",
+LIVE_DEFAULTS = {  # runner specs; each drives a terminal agent you're logged in to (no API keys)
+    "planner": "claude-cli:opus",
+    "researcher": "claude-cli:sonnet",
+    "coder": "claude-cli:sonnet",
+    "reviewer": "claude-cli:sonnet",
 }
+LIVE_PERMISSIONS = {"planner": "read-only", "researcher": "read-only", "coder": "edit", "reviewer": "read-only"}
 
 
 def live_graph():
-    from agentgraph.legacy_providers import provider_from_spec
+    from agentgraph.runners.specs import make_runner
 
     specs = dict(LIVE_DEFAULTS)
     for pair in filter(None, os.environ.get("AGENTGRAPH_MODELS", "").split(",")):
@@ -92,8 +93,11 @@ def live_graph():
         if name not in specs:
             raise SystemExit(f"AGENTGRAPH_MODELS: unknown agent {name!r}; expected one of {list(specs)}")
         specs[name] = spec.strip()
-    p = {name: provider_from_spec(spec) for name, spec in specs.items()}
-    print("live models: " + ", ".join(f"{k}={v}" for k, v in specs.items()))
+    warnings: list[str] = []
+    p = {name: make_runner(name, spec, LIVE_PERMISSIONS[name], warnings=warnings) for name, spec in specs.items()}
+    for w in warnings:
+        print(f"warning: {w}")
+    print("live runners: " + ", ".join(f"{k}={v}" for k, v in specs.items()))
     return [
         Node(
             "planner",
@@ -110,6 +114,7 @@ def live_graph():
             p["coder"],
             "You write code into the `code` artifact and ask the reviewer to check it.",
             ["reviewer", "planner"],
+            permission="edit",
         ),
         Node(
             "reviewer",

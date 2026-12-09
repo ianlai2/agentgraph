@@ -1,0 +1,15 @@
+{
+ "session_id": "5bad44d9-92e9-4cc3-a762-b1308bc145b0",
+ "response": "{\"notes\": \"planned\", \"send\": [{\"to\": \"coder\", \"content\": \"write it\"}], \"artifacts\": [], \"final\": \"\"}",
+ "stats": {
+  "models": {
+   "gemini-2.5-pro": {
+    "tokens": {
+     "prompt": 900,
+     "candidates": 50,
+     "total": 950
+    }
+   }
+  }
+ }
+}

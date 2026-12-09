@@ -85,19 +85,22 @@ This avoids Windows command-line limits, `.cmd` shim re-parsing through
 
 | Runner | Pin | Non-interactive command (prompt on stdin unless noted) | Containment | Output used | Resume |
 |---|---|---|---|---|---|
-| `claude-cli` | 2.1.340 | `claude -p --output-format json [--model M] [--resume <uuid>]` | `--setting-sources project --strict-mcp-config` | JSON object: `result` (or `structured_output` with `--json-schema`), `session_id`, `usage`, `is_error` | `--resume <uuid>` |
-| `codex-cli` | 0.175.0 | `codex exec --json -C <dir> [-m M] -o <file> -` | `--ignore-user-config --ignore-rules` | final message from the `-o` file; JSONL events for usage and thread id | `codex exec resume <uuid> -` |
-| `gemini-cli` | 0.73.0 | `gemini -p "Follow the instructions on stdin." -o json [-m M]` (stdin is prepended to `-p`) | `-e none --allowed-mcp-server-names none` | JSON object `response`, `stats` | none: `-r` takes only `latest` or an index, so each call is fresh |
-| `opencode-cli` | 1.19.6 | `opencode run --format json --dir <dir> [-m p/m] -f <prompt-file> "Follow the instructions in the attached file."` | `--pure` | JSON events; last text part | `-s <id>` |
+| `claude-cli` | 2.1.340 | `claude -p --output-format json --settings <scratch>/claude-settings.json --permission-mode <mode> [--model M] [--resume <uuid>]` | `--setting-sources project --strict-mcp-config` | JSON object: `result` (or `structured_output` with `--json-schema`), `session_id`, `usage`, `is_error` | `--resume <uuid>` |
+| `codex-cli` | 0.175.0 | `codex exec --json --skip-git-repo-check -o <file> --output-schema <file> -C <dir> [-m M] -` | `--ignore-user-config --ignore-rules` | final message from the `-o` file; JSONL events for usage and thread id | `codex exec resume ... -c sandbox_mode=<mode> <uuid> -` (`resume` has no `-s` or `-C`) |
+| `gemini-cli` | 0.73.0 | `gemini -p "Follow the instructions on stdin." -o json [-m M]` (stdin is prepended to `-p`) | `-e none --allowed-mcp-server-names none --skip-trust` (without it, an untrusted folder silently resets the approval mode to `default`) | JSON object `response`, `stats` | none: `-r` takes only `latest` or an index, so each call is fresh |
+| `opencode-cli` | 1.19.6 | `opencode run --format json --dir <dir> [-m p/m] -f <prompt-file> -- "Follow the instructions in the attached file."` (without `--`, `-f` swallows the message as a second file) | `--pure` | JSON events; last text part | `-s <id>` |
 
 Permissions (each level maps to distinct flags):
 
 | Runner | read-only | edit | full (needs `--allow-full`) |
 |---|---|---|---|
-| `claude-cli` | `--permission-mode dontAsk --allowedTools Read,Grep,Glob` | `--permission-mode acceptEdits --allowedTools Read,Grep,Glob,Edit,Write,Bash(git *),Bash(<test command>)` | `--permission-mode bypassPermissions` |
+| `claude-cli` | `--permission-mode dontAsk`, settings allow `Read,Grep,Glob` | `--permission-mode acceptEdits`, settings also allow `Edit,Write,MultiEdit,Bash(git:*),Bash(<test command>:*)` | `--permission-mode bypassPermissions` |
 | `codex-cli` | `-s read-only` | `-s workspace-write` | `--dangerously-bypass-approvals-and-sandbox` |
 | `gemini-cli` | `--approval-mode plan` | `--approval-mode auto_edit` | `--approval-mode yolo` |
 | `opencode-cli` | `--agent plan` | `--agent build` | `--agent build --auto` |
+
+- opencode ignored SIGTERM in the unauthenticated probe and needed SIGKILL, so
+  the tree kill always escalates to SIGKILL after a 2-second grace period.
 
 - `claude --bare` is rejected for containment: it reads only
   `ANTHROPIC_API_KEY` and never OAuth, so it would break login auth and move
@@ -112,8 +115,14 @@ Permissions (each level maps to distinct flags):
   which also confirms that OAuth login still works with the containment
   flags. The other three CLIs' containment and permission flags are taken
   from `--help` and stay marked "documented, not live verified".
+- Allowed tools for claude go in a generated settings file passed with
+  `--settings`, not on the argv: node-supplied text with spaces, parentheses
+  and `*` would reintroduce the `cmd.exe` shim hazard. The real probe
+  confirmed `--settings` parses and OAuth login still works with a clean
+  environment and the containment flags.
 - The structured reply is requested in the prompt, and also passed natively
-  where supported: claude `--json-schema` and codex `--output-schema`. The
+  where it can go in a file: codex `--output-schema <file>`. claude's
+  `--json-schema` takes the schema on the argv, so it is not used. The
   runner reads the CLI's structured field first, and falls back to the first
   JSON object in the final text only when there is none.
 - A version mismatch at load time is a warning that marks the agent

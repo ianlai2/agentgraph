@@ -181,7 +181,7 @@ a new `MONITOR_TOKEN`, or delete `console_token` and restart.
 | File | What |
 |---|---|
 | `agentgraph/core/` | Orchestrator, durable mailbox, `Control` (steering), prompt rendering (stdlib only) |
-| `agentgraph/legacy_providers.py` | SDK provider adapters, removed by the `terminal-runners` change (task 4.8) |
+| `agentgraph/runners/` | Runners: headless terminal agents (claude, codex, gemini, opencode), local jobs, scripted stubs |
 | `agentgraph/serve.py` | Deployment entry point: workers + console + notifications |
 | `agentgraph/console/server.py` | Phone-friendly web console and API |
 | `agentgraph/notify.py` | ntfy push notifications |

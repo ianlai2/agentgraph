@@ -1,0 +1,106 @@
+"""Handoff by branch and SHA (design D11).
+
+- An implementer works in `.worktrees/<change-id>` on branch `<change-id>`, created when absent.
+- Agents pass `(branch, sha)`, not file contents.
+- A verifier gets a fresh, detached checkout of exactly that SHA, with its files read-only.
+- Everything created is listed in `.worktrees/.agentgraph-created.json`; cleanup removes only those
+  worktrees and checkouts. Branches are never deleted.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import secrets
+import stat
+import subprocess
+from pathlib import Path
+
+CHANGE_ID = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+SHA = re.compile(r"^[0-9a-f]{7,40}$")
+
+
+def _git(repo: Path, *args: str) -> str:
+    res = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+    if res.returncode != 0:
+        raise RuntimeError(f"git {' '.join(args)} failed: {res.stderr.strip()}")
+    return res.stdout.strip()
+
+
+def _set_writable(root: Path, writable: bool) -> None:
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d != ".git"]
+        for name in filenames:
+            p = Path(dirpath, name)
+            mode = p.stat().st_mode
+            p.chmod(mode | stat.S_IWUSR if writable else mode & ~(stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH))
+
+
+class Worktrees:
+    def __init__(self, repo: str | Path):
+        self.repo = Path(_git(Path(repo), "rev-parse", "--show-toplevel"))
+        self.base = self.repo / ".worktrees"
+        self.registry = self.base / ".agentgraph-created.json"
+
+    def _created(self) -> list[str]:
+        return json.loads(self.registry.read_text()) if self.registry.exists() else []
+
+    def _remember(self, path: Path) -> None:
+        self.base.mkdir(exist_ok=True)
+        created = self._created()
+        created.append(str(path))
+        self.registry.write_text(json.dumps(created, indent=1))
+
+    def implementer(self, change_id: str) -> Path:
+        """The implementer's worktree for a change, created (with its branch if needed) when absent."""
+        if not CHANGE_ID.fullmatch(change_id):
+            raise ValueError(f"bad change id {change_id!r}")
+        path = self.base / change_id
+        if path.exists():
+            return path
+        self.base.mkdir(exist_ok=True)
+        has_branch = (
+            subprocess.run(
+                ["git", "-C", str(self.repo), "rev-parse", "--verify", "--quiet", f"refs/heads/{change_id}"],
+                capture_output=True,
+            ).returncode
+            == 0
+        )
+        if has_branch:
+            _git(self.repo, "worktree", "add", str(path), change_id)
+        else:
+            _git(self.repo, "worktree", "add", "-b", change_id, str(path))
+        self._remember(path)
+        return path
+
+    @staticmethod
+    def handoff(worktree: str | Path) -> tuple[str, str]:
+        """(branch, head SHA) of a worktree: what one agent passes to the next."""
+        wt = Path(worktree)
+        return _git(wt, "rev-parse", "--abbrev-ref", "HEAD"), _git(wt, "rev-parse", "HEAD")
+
+    def verifier(self, sha: str) -> Path:
+        """A fresh, detached, read-only checkout of exactly `sha`."""
+        if not SHA.fullmatch(sha):
+            raise ValueError(f"bad sha {sha!r}")
+        full = _git(self.repo, "rev-parse", "--verify", f"{sha}^{{commit}}")
+        path = self.base / f"verify-{full[:12]}-{secrets.token_hex(3)}"
+        self.base.mkdir(exist_ok=True)
+        _git(self.repo, "worktree", "add", "--detach", str(path), full)
+        self._remember(path)
+        _set_writable(path, False)
+        return path
+
+    def cleanup(self) -> list[str]:
+        """Remove only the worktrees and checkouts this graph created. Returns what was removed."""
+        removed = []
+        for p in self._created():
+            path = Path(p)
+            if path.exists():
+                _set_writable(path, True)
+                _git(self.repo, "worktree", "remove", "--force", str(path))
+            removed.append(p)
+        _git(self.repo, "worktree", "prune")
+        self.registry.unlink(missing_ok=True)
+        return removed

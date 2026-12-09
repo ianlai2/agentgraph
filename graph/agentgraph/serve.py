@@ -2,15 +2,14 @@
 One process for deployment: agent workers + phone console + push notifications.
 
 Environment:
-  AGENTGRAPH_MODE    scripted (default; no API keys needed) | live
-  AGENTGRAPH_MODELS  live mode only; see LIVE_DEFAULTS in demo.py
+  AGENTGRAPH_MODE    scripted (default) | live (terminal-agent runners; no API keys)
+  AGENTGRAPH_MODELS  live mode only; runner specs, see LIVE_DEFAULTS in examples/demo_graph.py
   AGENTGRAPH_DB      default ./data/agentgraph.db (Docker / Fly: /data/agentgraph.db)
   HOST, PORT         default 127.0.0.1:8765 (Docker sets 0.0.0.0:8080)
   MONITOR_TOKEN      console access token; if unset, one is generated and kept
                      in <db dir>/console_token
   PUBLIC_URL         where you open the console (used for notification links)
   NTFY_TOPIC, NTFY_SERVER, NTFY_TOKEN   see notify.py
-  ANTHROPIC_API_KEY / OPENAI_API_KEY / GEMINI_API_KEY   live mode, per provider used
 """
 
 import asyncio

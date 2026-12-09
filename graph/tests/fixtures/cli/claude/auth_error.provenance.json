@@ -1,0 +1,6 @@
+{
+ "provenance": "derived-from-real",
+ "cli": "claude",
+ "source": "ok.json",
+ "result": "is_error with a login error; exit 1"
+}

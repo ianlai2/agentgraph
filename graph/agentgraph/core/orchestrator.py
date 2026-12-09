@@ -30,6 +30,13 @@ def check_graph(nodes: list[Node], limits: Limits) -> None:
         bad = [t for t in n.can_message if t not in names and t != HUMAN]
         if bad:
             raise ValueError(f"{n.name} has edges to unknown nodes {bad}")
+    for n in nodes:
+        levels = {n.permission, getattr(n.runner, "permission", None)}
+        if "full" in levels and not limits.allow_full:
+            raise ValueError(
+                f"agent {n.name!r} asks for full permission (no sandbox, no approvals); "
+                "enable it explicitly with --allow-full (Limits.allow_full=True)"
+            )
     if limits.allow_same_vendor:
         return
     vendor = {n.name: getattr(n.runner, "vendor", None) for n in nodes}

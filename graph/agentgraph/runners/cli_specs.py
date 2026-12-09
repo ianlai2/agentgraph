@@ -1,0 +1,142 @@
+"""Command builders for the headless CLIs (design D3).
+
+Rules every builder follows:
+- The prompt never appears in the argv. It goes on stdin, or (opencode) in an attached file next
+  to a fixed message. Builders don't even take the prompt as a parameter.
+- Everything on the argv is a constant, a path the runner created, a model name, or a session id
+  that has been validated against the CLI's id format.
+- Node-supplied permission details (allowed tools, test command) go in a generated settings file,
+  not on the argv.
+- Each permission level maps to different flags.
+
+Flags pinned from `--help` and probes on 2026-12-09; see tests/fixtures/cli/*/*.provenance.json.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+
+PERMISSIONS = ("read-only", "edit", "full")
+UUID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+MODEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/\-\[\]]{0,99}$")
+STDIN_MESSAGE = "Follow the instructions on stdin."
+FILE_MESSAGE = "Follow the instructions in the attached file."
+
+
+@dataclass(frozen=True)
+class CliSpec:
+    runner: str  # spec prefix, e.g. "claude-cli"
+    exe: str  # executable name on PATH
+    vendor: str
+    pin: str
+    session_id: re.Pattern[str] | None  # None: the CLI can't resume by id
+
+
+SPECS: dict[str, CliSpec] = {
+    "claude-cli": CliSpec("claude-cli", "claude", "anthropic", "2.1.340", UUID),
+    "codex-cli": CliSpec("codex-cli", "codex", "openai", "0.175.0", UUID),
+    "gemini-cli": CliSpec("gemini-cli", "gemini", "google", "0.73.0", None),
+    "opencode-cli": CliSpec("opencode-cli", "opencode", "opencode", "1.19.6", re.compile(r"^ses_[A-Za-z0-9]{6,64}$")),
+}
+
+
+@dataclass
+class Invocation:
+    argv: list[str]
+    stdin_path: str | None  # prompt file fed on stdin, or None when the prompt is attached as a file
+    files: dict[str, str] = field(default_factory=dict)  # generated files to write before running
+    output_path: str | None = None  # codex writes its final message here
+    resumed: bool = False
+    rejected_session: str | None = None  # a session id that failed validation (logged, then fresh)
+
+
+def valid_session(cli: str, session_id: str | None) -> bool:
+    pat = SPECS[cli].session_id
+    return bool(session_id and pat and pat.fullmatch(session_id))
+
+
+def claude_settings(permission: str, test_command: str | None) -> dict:
+    allow = ["Read", "Grep", "Glob"]
+    if permission == "edit":
+        allow += ["Edit", "Write", "MultiEdit", "Bash(git:*)"]
+        if test_command:
+            allow.append(f"Bash({test_command}:*)")
+    if permission == "full":
+        return {"permissions": {}}
+    return {"permissions": {"allow": allow}}
+
+
+def build(
+    cli: str,
+    *,
+    exe: list[str],
+    scratch: str,
+    workdir: str,
+    permission: str = "read-only",
+    model: str | None = None,
+    session_id: str | None = None,
+    test_command: str | None = None,
+    action_schema: dict | None = None,
+) -> Invocation:
+    """Build the argv and generated files for one invocation. `scratch` is a private temp dir."""
+    if cli not in SPECS:
+        raise ValueError(f"unknown CLI runner {cli!r}; known: {sorted(SPECS)}")
+    if permission not in PERMISSIONS:
+        raise ValueError(f"unknown permission {permission!r}; use one of {PERMISSIONS}")
+    if model is not None and not MODEL.fullmatch(model):
+        raise ValueError(f"model name {model!r} has characters a model name can't have")
+    s = Path(scratch)
+    prompt = str(s / "prompt.md")
+    resume = valid_session(cli, session_id)
+    rejected = session_id if (session_id and not resume and SPECS[cli].session_id is not None) else None
+    m = ["--model", model] if model else []
+
+    if cli == "claude-cli":
+        settings = str(s / "claude-settings.json")
+        mode = {"read-only": "dontAsk", "edit": "acceptEdits", "full": "bypassPermissions"}[permission]
+        argv = [*exe, "-p", "--output-format", "json", "--setting-sources", "project", "--strict-mcp-config"]
+        argv += ["--settings", settings, "--permission-mode", mode, *m]
+        if resume:
+            argv += ["--resume", str(session_id)]
+        files = {settings: json.dumps(claude_settings(permission, test_command), indent=1)}
+        return Invocation(argv, prompt, files, None, resume, rejected)
+
+    if cli == "codex-cli":
+        out = str(s / "last-message.txt")
+        schema = str(s / "action-schema.json")
+        common = ["--json", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check", "-o", out]
+        common += ["--output-schema", schema]
+        if permission == "full":
+            sandbox = ["--dangerously-bypass-approvals-and-sandbox"]
+        elif resume:  # `exec resume` has no -s; its -c override takes a literal string
+            sandbox = ["-c", f"sandbox_mode={'read-only' if permission == 'read-only' else 'workspace-write'}"]
+        else:
+            sandbox = ["-s", "read-only" if permission == "read-only" else "workspace-write"]
+        mm = ["-m", model] if model else []
+        if resume:
+            argv = [*exe, "exec", "resume", *common, *sandbox, *mm, str(session_id), "-"]
+        else:
+            argv = [*exe, "exec", *common, "-C", workdir, *sandbox, *mm, "-"]
+        files = {schema: json.dumps(action_schema or {}, indent=1)}
+        return Invocation(argv, prompt, files, out, resume, rejected)
+
+    if cli == "gemini-cli":
+        mode = {"read-only": "plan", "edit": "auto_edit", "full": "yolo"}[permission]
+        mm = ["-m", model] if model else []
+        argv = [*exe, "-p", STDIN_MESSAGE, "-o", "json", "-e", "none", "--allowed-mcp-server-names", "none"]
+        argv += ["--skip-trust", "--approval-mode", mode, *mm]
+        return Invocation(argv, prompt, {}, None, False, None)
+
+    # opencode-cli: no stdin support; the prompt is an attached file, after a fixed message.
+    agent = ["--agent", "plan"] if permission == "read-only" else ["--agent", "build"]
+    if permission == "full":
+        agent.append("--auto")
+    mm = ["-m", model] if model else []
+    argv = [*exe, "run", "--pure", "--format", "json", "--dir", workdir, *agent, *mm]
+    if resume:
+        argv += ["-s", str(session_id)]
+    argv += ["-f", prompt, "--", FILE_MESSAGE]
+    return Invocation(argv, None, {}, None, resume, rejected)

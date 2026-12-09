@@ -29,7 +29,7 @@ def test_sdk_import_banned(tmp_path):
 def test_sdk_ban_proven_on_real_case(tmp_path):
     """The real legacy provider module fails the ban once its ignore is removed."""
     legacy = GRAPH / "agentgraph" / "legacy_providers.py"
-    if not legacy.exists():  # task 4.8 deleted it; the ignore list must then be empty
+    if not legacy.exists():  # task 4.11 deleted it; the ignore list must then be empty
         text = (GRAPH / "pyproject.toml").read_text()
         assert "legacy_providers" not in text
         return
@@ -51,7 +51,7 @@ def test_core_layering(tmp_path):
     shutil.copytree(GRAPH, work, ignore=shutil.ignore_patterns(".venv", "__pycache__", ".*_cache"))
     ok = subprocess.run([str(BIN / "lint-imports")], cwd=work, capture_output=True, text=True)
     assert ok.returncode == 0, ok.stdout + ok.stderr
-    for target in ("runners", "console", "cli", "notify", "serve"):
+    for target in ("runners", "console", "cli", "notify", "serve", "examples"):
         mod = work / "agentgraph" / "core" / "_tmp_violation.py"
         mod.write_text(f"import agentgraph.{target}\n")
         r = subprocess.run([str(BIN / "lint-imports")], cwd=work, capture_output=True, text=True)

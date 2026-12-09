@@ -1,0 +1,6 @@
+{
+ "provenance": "documented",
+ "cli": "opencode",
+ "captured": "2026-12-09",
+ "result": "run --format json event stream, shape from opencode docs; not live verified (opencode not authenticated)"
+}

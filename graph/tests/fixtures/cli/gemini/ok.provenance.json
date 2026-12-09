@@ -1,0 +1,6 @@
+{
+ "provenance": "documented",
+ "cli": "gemini",
+ "captured": "2026-12-09",
+ "result": "-o json output shape from Gemini CLI docs; not live verified (gemini not authenticated)"
+}

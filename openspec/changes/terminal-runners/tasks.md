@@ -34,17 +34,17 @@ Evidence for sections 8 and 9 goes in `openspec/changes/terminal-runners/evidenc
 
 ## 4. Runners
 
-- [ ] 4.1 Runner contract (design D2), with typed errors and the scripted runner ported to it. Test: `tests/runners/test_contract.py::test_scripted_and_headless_interchangeable`, which uses a fake CLI.
+- [x] 4.1 Runner contract (design D2), with typed errors and the scripted runner ported to it. Test: `tests/runners/test_contract.py::test_scripted_and_headless_interchangeable`, which uses a fake CLI.
 - [x] 4.2 Process trees (design D10): process group or job object, kill on timeout and cancel, output cap, UTF-8 decoding. Test: `tests/runners/test_procs.py`: grandchild killed, unrelated process survives, 5 MiB with invalid UTF-8 capped.
 - [x] 4.3 Child environment allowlist, deny list and redaction (D10). Test: `tests/runners/test_env.py`: secrets not inherited even when allowlisted; redaction of token shapes and deny-listed values.
-- [ ] 4.4 CLI command builders for the four CLIs (D3): prompt never in argv, containment flags, distinct permission levels, session-id validation. Test: `tests/runners/test_cli_specs.py` asserts the exact argv for each CLI × permission × resume combination, the hostile-goal case, and the malformed session id.
-- [ ] 4.5 Headless runner: run via 4.2 with the 4.3 environment, structured-field extraction, Action parsing, error classes. Test: `tests/runners/test_headless.py`, run against fake CLI scripts that replay `tests/fixtures/cli/*` (each with a provenance file: real or documented shape). It covers valid, invalid, auth-error, rate-limit and timeout.
-- [ ] 4.6 Session resume per (run, agent), with gemini starting fresh. Test: `tests/runners/test_resume.py`.
-- [ ] 4.7 Permission mapping, and refusing `full` without opt-in. Test: `tests/runners/test_permissions.py`.
-- [ ] 4.8 Runner spec validation (unknown runner, missing CLI, version pin). Test: `tests/runners/test_specs.py`, which controls `PATH` for the missing-CLI case.
-- [ ] 4.9 `JobRunner` with `LocalBackend`: timeout, live GPU-hour enforcement, orphan kill on reclaim. Test: `tests/runners/test_job.py`, covering success with `metrics.json`, failure on exit 1, the GPU budget reached mid-job, and an orphan killed before the retry.
-- [ ] 4.10 Worktree handoff by branch and SHA (D11). Test: `tests/runners/test_worktree.py`: verifier checkout at exactly the SHA and read-only; cleanup removes only what was created.
-- [ ] 4.11 **BREAKING:** delete the SDK providers. Old `AGENTGRAPH_MODELS` specs fail with a message naming the new form. Remove the temporary ignore from 2.1, and the API-key lines from `deploy/agentgraph.env.example` (`requirements.txt` with the SDK lines was already deleted in 1.2). Test: `tests/test_migration.py`, plus `test_sdk_ban_proven_on_real_case` passing with no legacy module and no ignore.
+- [x] 4.4 CLI command builders for the four CLIs (D3): prompt never in argv, containment flags, distinct permission levels, session-id validation. Test: `tests/runners/test_cli_specs.py` asserts the exact argv for each CLI × permission × resume combination, the hostile-goal case, and the malformed session id.
+- [x] 4.5 Headless runner: run via 4.2 with the 4.3 environment, structured-field extraction, Action parsing, error classes. Test: `tests/runners/test_headless.py`, run against fake CLI scripts that replay `tests/fixtures/cli/*` (each with a provenance file: real or documented shape). It covers valid, invalid, auth-error, rate-limit and timeout.
+- [x] 4.6 Session resume per (run, agent), with gemini starting fresh. Test: `tests/runners/test_resume.py`.
+- [x] 4.7 Permission mapping, and refusing `full` without opt-in. Test: `tests/runners/test_permissions.py`.
+- [x] 4.8 Runner spec validation (unknown runner, missing CLI, version pin). Test: `tests/runners/test_specs.py`, which controls `PATH` for the missing-CLI case.
+- [x] 4.9 `JobRunner` with `LocalBackend`: timeout, live GPU-hour enforcement, orphan kill on reclaim. Test: `tests/runners/test_job.py`, covering success with `metrics.json`, failure on exit 1, the GPU budget reached mid-job, and an orphan killed before the retry.
+- [x] 4.10 Worktree handoff by branch and SHA (D11). Test: `tests/runners/test_worktree.py`: verifier checkout at exactly the SHA and read-only; cleanup removes only what was created.
+- [x] 4.11 **BREAKING:** delete the SDK providers. Old `AGENTGRAPH_MODELS` specs fail with a message naming the new form. Remove the temporary ignore from 2.1, and the API-key lines from `deploy/agentgraph.env.example` (`requirements.txt` with the SDK lines was already deleted in 1.2). Test: `tests/test_migration.py`, plus `test_sdk_ban_proven_on_real_case` passing with no legacy module and no ignore.
 
 ## 5. `graph` CLI
 
