@@ -31,9 +31,35 @@ target-version = "py311"
 select = ["E", "F", "W", "I", "B", "UP", "SIM", "TID"]
 ignore = ["E501", "SIM115", "SIM105"]
 
+[tool.ruff.lint.per-file-ignores]
+"agentgraph/legacy_providers.py" = ["TID251"]  # temporary: the one exception, removed in task 4.8
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"anthropic".msg = "agentgraph never calls LLM APIs; add a runner in agentgraph/runners/ that drives the vendor's CLI"
+"openai".msg = "agentgraph never calls LLM APIs; add a runner in agentgraph/runners/ that drives the vendor's CLI"
+"google.genai".msg = "agentgraph never calls LLM APIs; add a runner in agentgraph/runners/ that drives the vendor's CLI"
+"google.generativeai".msg = "agentgraph never calls LLM APIs; add a runner in agentgraph/runners/ that drives the vendor's CLI"
+
 [tool.pyright]
 include = ["agentgraph", "tests"]
 exclude = ["agentgraph/legacy_providers.py"]  # temporary: deleted in task 4.8
 pythonVersion = "3.11"
 typeCheckingMode = "basic"
 reportMissingImports = "warning"
+
+[tool.importlinter]
+root_package = "agentgraph"
+
+[[tool.importlinter.contracts]]
+name = "core is stdlib-only and knows nothing of runners, console, cli, notify or serve"
+type = "forbidden"
+source_modules = ["agentgraph.core"]
+forbidden_modules = [
+    "agentgraph.runners",
+    "agentgraph.console",
+    "agentgraph.cli",
+    "agentgraph.notify",
+    "agentgraph.serve",
+    "agentgraph.legacy_providers",
+    "agentgraph.examples",
+]

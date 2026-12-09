@@ -11,8 +11,8 @@ stays green after each task. Tick a task only when its test passes.
 
 ## 2. Guardrails (lint first, to stop spread)
 
-- [ ] 2.1 Add the ruff `TID251` ban on `anthropic`, `openai`, `google.genai` and `google.generativeai`, with a message naming the fix. The legacy provider module is the one temporary per-file ignore, removed in 4.8. Test: `tests/test_guardrails.py::test_sdk_import_banned` runs ruff on a temporary file that imports `anthropic`, and asserts it fails with the message. It is proven on the real case: the current provider module fails without the ignore.
-- [ ] 2.2 Add the import-linter contract: `agentgraph.core` must not import runners, console, cli, notify or serve. Test: `tests/test_guardrails.py::test_core_layering` adds a temporary violating import and asserts that `lint-imports` fails.
+- [x] 2.1 Add the ruff `TID251` ban on `anthropic`, `openai`, `google.genai` and `google.generativeai`, with a message naming the fix. The legacy provider module is the one temporary per-file ignore, removed in 4.8. Test: `tests/test_guardrails.py::test_sdk_import_banned` runs ruff on a temporary file that imports `anthropic`, and asserts it fails with the message. It is proven on the real case: the current provider module fails without the ignore.
+- [x] 2.2 Add the import-linter contract: `agentgraph.core` must not import runners, console, cli, notify or serve. Test: `tests/test_guardrails.py::test_core_layering` adds a temporary violating import and asserts that `lint-imports` fails.
 
 ## 3. Core tests, each with a named mutant
 
