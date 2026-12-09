@@ -260,3 +260,48 @@ leverage is to give agents tools through a code-execution sandbox (`search` +
 - Polling → `LISTEN/NOTIFY` or stream subscriptions for instant wake-ups.
 - Console polling → Server-Sent Events (SSE).
 - Add per-run cost tracking from the CLIs' usage fields to the `runs` row.
+
+## Writing your own graph
+
+A graph is a set of agents wired together by who may message whom. Each agent
+is backed by a runner; `ScriptedRunner` answers with canned replies, so you can
+run a whole graph with no CLI and no network. `Orchestrator` drives the run
+until it is done.
+
+```python
+import asyncio
+import os
+import tempfile
+
+from agentgraph.core import AgentInput, Node, Orchestrator
+from agentgraph.runners.scripted import ScriptedRunner
+
+
+def ask(inp: AgentInput) -> dict:
+    return {"notes": "asked", "send": [{"to": "worker", "content": "say hello"}]}
+
+
+def answer(inp: AgentInput) -> dict:
+    return {"notes": "answered", "final": "hello from worker"}
+
+
+nodes = [
+    Node("boss", ScriptedRunner(ask, latency=(0, 0)), "Delegate.", can_message=["worker"]),
+    Node("worker", ScriptedRunner(answer, latency=(0, 0)), "Answer.", can_finish=True),
+]
+
+
+async def main():
+    db = os.path.join(tempfile.mkdtemp(), "graph.db")
+    orch = Orchestrator(nodes, db_path=db)
+    orch.start()
+    try:
+        run_id = orch.start_run("greet", entry="boss")
+        return await orch.wait(run_id, timeout=30)
+    finally:
+        await orch.stop()
+
+
+result = asyncio.run(main())
+print(result["status"], result["result"])
+```
