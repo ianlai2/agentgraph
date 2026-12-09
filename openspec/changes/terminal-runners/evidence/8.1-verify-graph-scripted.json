@@ -1,0 +1,402 @@
+{
+ "schema": 1,
+ "created": "2026-12-09T07:39:30Z",
+ "git_sha": "7ee34e1c8e2d5b98b1d43c754c21ae9e200104b3",
+ "git_dirty": false,
+ "python": "3.13.18",
+ "platform": "Linux 6.18.44-fc-v1422 x86_64",
+ "clis": [
+  {
+   "cli": "claude-cli",
+   "exe": "/opt/node22/bin/claude",
+   "version": "2.1.340",
+   "pinned": "2.1.340",
+   "matches_pin": true
+  },
+  {
+   "cli": "codex-cli",
+   "exe": "/opt/node22/bin/codex",
+   "version": "0.175.0",
+   "pinned": "0.175.0",
+   "matches_pin": true
+  },
+  {
+   "cli": "gemini-cli",
+   "exe": "/opt/node22/bin/gemini",
+   "version": "0.73.0",
+   "pinned": "0.73.0",
+   "matches_pin": true
+  },
+  {
+   "cli": "opencode-cli",
+   "exe": "/opt/node22/bin/opencode",
+   "version": "1.19.6",
+   "pinned": "1.19.6",
+   "matches_pin": true
+  }
+ ],
+ "mode": "scripted",
+ "graph": "agentgraph.examples.demo_graph:scripted_graph",
+ "agents": [
+  {
+   "agent": "planner",
+   "runner": "scripted",
+   "vendor": "scripted"
+  },
+  {
+   "agent": "researcher",
+   "runner": "scripted",
+   "vendor": "scripted"
+  },
+  {
+   "agent": "coder",
+   "runner": "scripted",
+   "vendor": "scripted"
+  },
+  {
+   "agent": "reviewer",
+   "runner": "scripted",
+   "vendor": "scripted"
+  }
+ ],
+ "entry": "planner",
+ "run": {
+  "id": "18cf11db1b41",
+  "goal": "Build a rate limiter",
+  "outcome": "done",
+  "status": "done",
+  "result": "Shipped. Code:\nclass RateLimiter:  # v2\n    ...\n    # handles burst",
+  "hops": 8,
+  "calls": 8,
+  "tokens": 0,
+  "gpu_hours": 0.0,
+  "seconds": 1.4,
+  "asks": [],
+  "trace": [
+   {
+    "ts": 1796801973.6154923,
+    "agent": "user",
+    "kind": "start",
+    "detail": "-> planner: Build a rate limiter"
+   },
+   {
+    "ts": 1796801973.617109,
+    "agent": "planner",
+    "kind": "invoke",
+    "detail": "[\"user\"]"
+   },
+   {
+    "ts": 1796801973.7192235,
+    "agent": "planner",
+    "kind": "act",
+    "detail": "{\"notes\": \"split work\", \"send\": [\"researcher\", \"coder\"], \"artifacts\": []}"
+   },
+   {
+    "ts": 1796801973.7211683,
+    "agent": "coder",
+    "kind": "invoke",
+    "detail": "[\"planner\"]"
+   },
+   {
+    "ts": 1796801973.7231524,
+    "agent": "researcher",
+    "kind": "invoke",
+    "detail": "[\"planner\"]"
+   },
+   {
+    "ts": 1796801973.8841205,
+    "agent": "researcher",
+    "kind": "act",
+    "detail": "{\"notes\": \"researched\", \"send\": [\"coder\"], \"artifacts\": [\"research\"]}"
+   },
+   {
+    "ts": 1796801973.9282317,
+    "agent": "coder",
+    "kind": "act",
+    "detail": "{\"notes\": \"need research first\", \"send\": [], \"artifacts\": []}"
+   },
+   {
+    "ts": 1796801973.929819,
+    "agent": "coder",
+    "kind": "invoke",
+    "detail": "[\"researcher\"]"
+   },
+   {
+    "ts": 1796801974.1709497,
+    "agent": "coder",
+    "kind": "act",
+    "detail": "{\"notes\": \"wrote v1\", \"send\": [\"reviewer\"], \"artifacts\": [\"code\", \"code_version\"]}"
+   },
+   {
+    "ts": 1796801974.17269,
+    "agent": "reviewer",
+    "kind": "invoke",
+    "detail": "[\"coder\"]"
+   },
+   {
+    "ts": 1796801974.4317324,
+    "agent": "reviewer",
+    "kind": "act",
+    "detail": "{\"notes\": \"requested changes\", \"send\": [\"coder\"], \"artifacts\": []}"
+   },
+   {
+    "ts": 1796801974.433502,
+    "agent": "coder",
+    "kind": "invoke",
+    "detail": "[\"reviewer\"]"
+   },
+   {
+    "ts": 1796801974.5465343,
+    "agent": "coder",
+    "kind": "act",
+    "detail": "{\"notes\": \"wrote v2\", \"send\": [\"reviewer\"], \"artifacts\": [\"code\", \"code_version\"]}"
+   },
+   {
+    "ts": 1796801974.5481346,
+    "agent": "reviewer",
+    "kind": "invoke",
+    "detail": "[\"coder\"]"
+   },
+   {
+    "ts": 1796801974.6771388,
+    "agent": "reviewer",
+    "kind": "act",
+    "detail": "{\"notes\": \"approved\", \"send\": [\"planner\"], \"artifacts\": []}"
+   },
+   {
+    "ts": 1796801974.6789465,
+    "agent": "planner",
+    "kind": "invoke",
+    "detail": "[\"reviewer\"]"
+   },
+   {
+    "ts": 1796801974.9583313,
+    "agent": "planner",
+    "kind": "act",
+    "detail": "{\"notes\": \"done\", \"send\": [], \"artifacts\": []}"
+   },
+   {
+    "ts": 1796801974.9594297,
+    "agent": "orchestrator",
+    "kind": "done",
+    "detail": "Shipped. Code:\nclass RateLimiter:  # v2\n    ...\n    # handles burst"
+   }
+  ],
+  "records": [
+   {
+    "id": 1,
+    "run_id": "18cf11db1b41",
+    "agent": "planner",
+    "attempt": 1,
+    "ts": 1796801973.7184947,
+    "runner": "scripted",
+    "vendor": "scripted",
+    "model": "scripted",
+    "cli_version": null,
+    "session_id": null,
+    "sha": null,
+    "tokens_in": null,
+    "tokens_out": null,
+    "gpu_hours": null,
+    "wall_seconds": 0.1,
+    "outcome": "ok",
+    "detail": "",
+    "same_vendor_override": 0,
+    "gate_result": null,
+    "verdict": null,
+    "correction_class": null
+   },
+   {
+    "id": 2,
+    "run_id": "18cf11db1b41",
+    "agent": "researcher",
+    "attempt": 1,
+    "ts": 1796801973.8833263,
+    "runner": "scripted",
+    "vendor": "scripted",
+    "model": "scripted",
+    "cli_version": null,
+    "session_id": null,
+    "sha": null,
+    "tokens_in": null,
+    "tokens_out": null,
+    "gpu_hours": null,
+    "wall_seconds": 0.159,
+    "outcome": "ok",
+    "detail": "",
+    "same_vendor_override": 0,
+    "gate_result": null,
+    "verdict": null,
+    "correction_class": null
+   },
+   {
+    "id": 3,
+    "run_id": "18cf11db1b41",
+    "agent": "coder",
+    "attempt": 1,
+    "ts": 1796801973.9276166,
+    "runner": "scripted",
+    "vendor": "scripted",
+    "model": "scripted",
+    "cli_version": null,
+    "session_id": null,
+    "sha": null,
+    "tokens_in": null,
+    "tokens_out": null,
+    "gpu_hours": null,
+    "wall_seconds": 0.205,
+    "outcome": "ok",
+    "detail": "",
+    "same_vendor_override": 0,
+    "gate_result": null,
+    "verdict": null,
+    "correction_class": null
+   },
+   {
+    "id": 4,
+    "run_id": "18cf11db1b41",
+    "agent": "coder",
+    "attempt": 1,
+    "ts": 1796801974.170244,
+    "runner": "scripted",
+    "vendor": "scripted",
+    "model": "scripted",
+    "cli_version": null,
+    "session_id": null,
+    "sha": null,
+    "tokens_in": null,
+    "tokens_out": null,
+    "gpu_hours": null,
+    "wall_seconds": 0.239,
+    "outcome": "ok",
+    "detail": "",
+    "same_vendor_override": 0,
+    "gate_result": null,
+    "verdict": null,
+    "correction_class": null
+   },
+   {
+    "id": 5,
+    "run_id": "18cf11db1b41",
+    "agent": "reviewer",
+    "attempt": 1,
+    "ts": 1796801974.4308426,
+    "runner": "scripted",
+    "vendor": "scripted",
+    "model": "scripted",
+    "cli_version": null,
+    "session_id": null,
+    "sha": null,
+    "tokens_in": null,
+    "tokens_out": null,
+    "gpu_hours": null,
+    "wall_seconds": 0.257,
+    "outcome": "ok",
+    "detail": "",
+    "same_vendor_override": 0,
+    "gate_result": null,
+    "verdict": null,
+    "correction_class": null
+   },
+   {
+    "id": 6,
+    "run_id": "18cf11db1b41",
+    "agent": "coder",
+    "attempt": 1,
+    "ts": 1796801974.5460534,
+    "runner": "scripted",
+    "vendor": "scripted",
+    "model": "scripted",
+    "cli_version": null,
+    "session_id": null,
+    "sha": null,
+    "tokens_in": null,
+    "tokens_out": null,
+    "gpu_hours": null,
+    "wall_seconds": 0.111,
+    "outcome": "ok",
+    "detail": "",
+    "same_vendor_override": 0,
+    "gate_result": null,
+    "verdict": null,
+    "correction_class": null
+   },
+   {
+    "id": 7,
+    "run_id": "18cf11db1b41",
+    "agent": "reviewer",
+    "attempt": 1,
+    "ts": 1796801974.6765194,
+    "runner": "scripted",
+    "vendor": "scripted",
+    "model": "scripted",
+    "cli_version": null,
+    "session_id": null,
+    "sha": null,
+    "tokens_in": null,
+    "tokens_out": null,
+    "gpu_hours": null,
+    "wall_seconds": 0.127,
+    "outcome": "ok",
+    "detail": "",
+    "same_vendor_override": 0,
+    "gate_result": null,
+    "verdict": null,
+    "correction_class": null
+   },
+   {
+    "id": 8,
+    "run_id": "18cf11db1b41",
+    "agent": "planner",
+    "attempt": 1,
+    "ts": 1796801974.957414,
+    "runner": "scripted",
+    "vendor": "scripted",
+    "model": "scripted",
+    "cli_version": null,
+    "session_id": null,
+    "sha": null,
+    "tokens_in": null,
+    "tokens_out": null,
+    "gpu_hours": null,
+    "wall_seconds": 0.277,
+    "outcome": "ok",
+    "detail": "",
+    "same_vendor_override": 0,
+    "gate_result": null,
+    "verdict": null,
+    "correction_class": null
+   }
+  ]
+ },
+ "tests": {
+  "command": "uv run pytest -p no:cacheprovider",
+  "exit_code": 0,
+  "passed": 176,
+  "failed": 0,
+  "summary": "176 passed in 61.42s (0:01:01)",
+  "seconds": 61.7
+ },
+ "checks": [
+  {
+   "name": "run_done",
+   "ok": true,
+   "detail": "done"
+  },
+  {
+   "name": "one_record_per_call",
+   "ok": true,
+   "detail": "8 records, 8 calls"
+  },
+  {
+   "name": "nobody_answered_for_the_human",
+   "ok": true,
+   "detail": "0 human messages"
+  },
+  {
+   "name": "tests_pass",
+   "ok": true,
+   "detail": "176 passed in 61.42s (0:01:01)"
+  }
+ ]
+}

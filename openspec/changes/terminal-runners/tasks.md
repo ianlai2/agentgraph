@@ -67,7 +67,7 @@ Evidence for sections 8 and 9 goes in `openspec/changes/terminal-runners/evidenc
 
 ## 8. End to end
 
-- [ ] 8.1 Run `verify-graph` end to end in scripted mode. Evidence: `evidence/8.1-verify-graph-scripted.json`. Pass: run status `done`, every check in the evidence `ok`, SHA equals the PR head at the time.
+- [x] 8.1 Run `verify-graph` end to end in scripted mode. Evidence: `evidence/8.1-verify-graph-scripted.json`. Pass: run status `done`, every check in the evidence `ok`, SHA equals the PR head at the time.
 - [ ] 8.2 One real `claude-cli` run on a toy ML repo (`graph/agentgraph/examples/toy_ml/`, copied to a temp directory outside this repo): coordinator → implementer → verifier, with `--allow-same-vendor` (documented, because only `claude` is authenticated here) and the containment flags. Exactly one graph run, hard timeout. Evidence: `evidence/8.2-claude-real-run.json` (run records, events, CLI version, nested-auth result) and the refreshed `tests/fixtures/cli/claude/*` with provenance `real`. Pass: either the run ends `done` with the verifier's verdict recorded and the handoff SHA matching, or the nested-auth failure is recorded verbatim. Mark codex, gemini and opencode as untested live.
 - [ ] 8.3 Dogfood: run one remaining task of this change (a docs task) through the graph, with steering plus the user as the human gate; questions are relayed to steering, never answered by me. Evidence: `evidence/8.3-dogfood.json` with the run records and who answered each human question. Pass: the run ends `done` or its failure class is recorded, and the task's own test passes.
 
