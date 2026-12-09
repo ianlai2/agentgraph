@@ -48,6 +48,7 @@ class Inner:
     """A runner that records what it saw and does `fn` in its working directory."""
 
     name, vendor, permission = "inner-cli", "acme", "edit"
+    unprobed = runs_agent_code = False
 
     def __init__(self, fn=None, action=None):
         self.fn, self.action, self.seen = fn, action or {"notes": "ok"}, []

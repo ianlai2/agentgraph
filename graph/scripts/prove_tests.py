@@ -755,7 +755,7 @@ MUTANTS += [
     Mutant(
         "agent-code-needs-no-opt-in",
         "tests/runners/test_permissions.py::test_running_agent_written_code_needs_the_opt_in",
-        [(ORC, 'if getattr(n.runner, "runs_agent_code", False) and not limits.allow_full:', "if False:")],
+        [(ORC, 'if getattr(n.runner, "runs_agent_code", True) and not limits.allow_full:', "if False:")],
     ),
     Mutant(
         "edit-with-tests-is-not-agent-code",
@@ -984,12 +984,12 @@ MUTANTS += [
     Mutant(
         "unprobed-cli-may-edit",
         "tests/runners/test_permissions.py::test_an_unprobed_cli_is_refused_above_read_only",
-        [(ORC, 'if getattr(n.runner, "unprobed", False) and not limits.allow_unprobed:', "if False:")],
+        [(ORC, 'if getattr(n.runner, "unprobed", True) and not limits.allow_unprobed:', "if False:")],
     ),
     Mutant(
         "a-wrapper-hides-an-unprobed-cli",
         "tests/runners/test_permissions.py::test_an_unprobed_cli_is_refused_above_read_only",
-        [(HANDOFF_, 'return bool(getattr(self.inner, "unprobed", False))', "return False")],
+        [(HANDOFF_, 'return bool(getattr(self.inner, "unprobed", True))', "return False")],
     ),
     Mutant(
         "unprobed-cli-may-not-read",
@@ -1135,6 +1135,27 @@ MUTANTS += [
         "pointer-check-accepts-any-target",
         "tests/runners/test_handoff.py::test_the_handoff_refuses_a_repointed_git_file",
         [(WT, "return None if target == d.resolve() else", "return None if True else")],
+    ),
+    Mutant(
+        "undeclared-runner-is-probed",
+        "tests/runners/test_permissions.py::test_a_runner_that_declares_nothing_gets_the_unsafe_answer",
+        [(ORC, 'getattr(n.runner, "unprobed", True)', 'getattr(n.runner, "unprobed", False)')],
+    ),
+    Mutant(
+        "undeclared-runner-runs-no-agent-code",
+        "tests/runners/test_permissions.py::test_a_runner_that_declares_nothing_gets_the_unsafe_answer",
+        [(ORC, 'getattr(n.runner, "runs_agent_code", True)', 'getattr(n.runner, "runs_agent_code", False)')],
+    ),
+    Mutant(
+        "wrapper-trusts-an-undeclared-inner",
+        "tests/runners/test_permissions.py::test_a_runner_that_declares_nothing_gets_the_unsafe_answer",
+        [
+            (
+                HANDOFF_,
+                'return bool(getattr(self.inner, "runs_agent_code", True))',
+                'return bool(getattr(self.inner, "runs_agent_code", False))',
+            )
+        ],
     ),
 ]
 

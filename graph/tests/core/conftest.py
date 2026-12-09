@@ -43,6 +43,8 @@ class FnRunner:
     fn: Callable[[AgentInput, RunContext], Any]
     vendor: str = "test"
     name: str = "fn"
+    unprobed: bool = False  # declared: core treats an undeclared runner as unsafe
+    runs_agent_code: bool = False
     calls: list[AgentInput] = field(default_factory=list)
     meta: dict = field(default_factory=dict)
     lock: threading.Lock = field(default_factory=threading.Lock)

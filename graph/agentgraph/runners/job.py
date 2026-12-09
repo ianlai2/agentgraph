@@ -154,6 +154,10 @@ class LocalBackend:
 
 class JobRunner:
     vendor = "local"
+    unprobed = False  # no agent CLI, so no permission flags to probe
+    # It runs the operator's configured command, unchanged from before item 2. If that command runs code an
+    # agent edited, that is the operator's choice; listed for the user in the containment-followup notes.
+    runs_agent_code = False
 
     def __init__(
         self,

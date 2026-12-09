@@ -45,10 +45,11 @@ def check_graph(nodes: list[Node], limits: Limits) -> None:
         if bad:
             raise ValueError(f"{n.name} has edges to unknown nodes {bad}")
     for n in nodes:
-        if getattr(n.runner, "unprobed", False) and not limits.allow_unprobed:
+        # A runner that does not declare these gets the unsafe answer (verification of 67c5697, item 2).
+        if getattr(n.runner, "unprobed", True) and not limits.allow_unprobed:
             raise ValueError(
                 f"agent {n.name!r} runs {n.runner.name} above read-only, and that CLI's permission flags have no "
-                "probe evidence (only claude does); enable it explicitly with --allow-unprobed "
+                "probe evidence (only claude does), or it does not declare `unprobed`; enable it explicitly with --allow-unprobed "
                 "(Limits.allow_unprobed=True)"
             )
         levels = {n.permission, getattr(n.runner, "permission", None)}
@@ -57,10 +58,10 @@ def check_graph(nodes: list[Node], limits: Limits) -> None:
                 f"agent {n.name!r} asks for full permission (no sandbox, no approvals); "
                 "enable it explicitly with --allow-full (Limits.allow_full=True)"
             )
-        if getattr(n.runner, "runs_agent_code", False) and not limits.allow_full:
+        if getattr(n.runner, "runs_agent_code", True) and not limits.allow_full:
             raise ValueError(
                 f"agent {n.name!r} runs code an agent wrote (a test command or test gate), as you and with "
-                "no sandbox, so it counts as full permission; enable it explicitly with --allow-full "
+                "no sandbox, or it does not declare `runs_agent_code`, so it counts as full permission; enable it explicitly with --allow-full "
                 "(Limits.allow_full=True)"
             )
     if limits.allow_same_vendor:

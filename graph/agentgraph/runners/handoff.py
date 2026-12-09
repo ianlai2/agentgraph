@@ -81,11 +81,11 @@ class _Wrapper:
 
     @property
     def runs_agent_code(self) -> bool:
-        return bool(getattr(self.inner, "runs_agent_code", False))
+        return bool(getattr(self.inner, "runs_agent_code", True))  # undeclared: unsafe
 
     @property
     def unprobed(self) -> bool:
-        return bool(getattr(self.inner, "unprobed", False))
+        return bool(getattr(self.inner, "unprobed", True))  # undeclared: unsafe
 
     @staticmethod
     def _repo(ctx: RunContext) -> Worktrees:

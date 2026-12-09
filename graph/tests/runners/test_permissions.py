@@ -101,3 +101,36 @@ def test_an_unprobed_cli_may_read(tmp_path, cli):
     )
     orc.store.close()
     orc.records.close()
+
+
+class _DuckRunner:
+    """A runner that declares nothing about its safety: a third-party or hand-written runner."""
+
+    name, vendor = "duck", "duck"
+
+    def run(self, inp, ctx):  # pragma: no cover - never called
+        raise AssertionError
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+@pytest.mark.parametrize(
+    ("limits", "missing"),
+    [
+        (Limits(), "--allow-unprobed"),
+        (Limits(allow_unprobed=True), "--allow-full"),
+    ],
+)
+def test_a_runner_that_declares_nothing_gets_the_unsafe_answer(tmp_path, wrapped, limits, missing):
+    """Steering's verification of `67c5697`, item 2: the gate read `unprobed` and `runs_agent_code` with a
+    default of False, so a duck-typed runner, or a wrapper around one, passed both. Undeclared now means
+    unprobed and running agent code: it needs both opt-ins."""
+    from agentgraph.runners.handoff import ImplementerHandoff
+
+    runner = ImplementerHandoff(_DuckRunner(), "c") if wrapped else _DuckRunner()
+    with pytest.raises(ValueError, match=missing):
+        Orchestrator([Node("worker", runner, "")], str(tmp_path / "m.db"), limits)
+    orc = Orchestrator(
+        [Node("worker", runner, "")], str(tmp_path / "ok.db"), Limits(allow_full=True, allow_unprobed=True)
+    )
+    orc.store.close()
+    orc.records.close()

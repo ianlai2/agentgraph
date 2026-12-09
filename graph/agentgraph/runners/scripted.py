@@ -11,6 +11,8 @@ from agentgraph.core.types import AgentInput, RunContext, RunnerTimeout, RunResu
 
 class ScriptedRunner:
     name = "scripted"
+    unprobed = False  # no CLI and no permission flags: it runs only `fn`
+    runs_agent_code = False
 
     def __init__(
         self,
