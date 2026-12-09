@@ -12,3 +12,5 @@
 
 | # | What went wrong | Class | Fix | Higher-layer check |
 |---|---|---|---|---|
+| C35 | 7.1's test failed on Windows CI at `9f814f6`. Its gate script deleted a file in the read-only checkout; POSIX allows that because the directory is writable, Windows doesn't. Fixed on `runner-containment` (`0065377`). | a test that relies on POSIX file semantics, run first on Linux | `os.chmod` before `os.remove` in the gate script | Windows CI caught it, which is the check. No new layer. |
+| C36 | `pytest ... \| tail -1 && git commit` committed 1.1 with `test_features_map` red. `tail`'s exit code hid pytest's, which is the third hidden-failure chain (C34 was the second). Caught before any push, and the commit was amended locally. | a check's failure hidden by a pipe | Checks now write to a log file and print `exit=$?` before anything acts on them | Not mechanical in this repo. `scripts/check-all.sh` runs with `set -e` without pipes, so a push gated on it is safe. The hole is ad-hoc commands, and the rule is: never pipe a check whose exit decides a write. |
