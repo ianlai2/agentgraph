@@ -15,6 +15,10 @@ def posix(x):
     return x.replace("\\", "/") if isinstance(x, str) else x
 
 
+def files(inv) -> dict[str, str]:
+    return {posix(k): v for k, v in inv.files.items()}
+
+
 def argv(cli, **kw):
     return [posix(a) for a in build(cli, exe=[SPECS[cli].exe], scratch=S, workdir=W, **kw).argv]
 
@@ -104,10 +108,10 @@ def test_malformed_session_id_starts_fresh(cli):
 
 def test_claude_permissions_live_in_the_settings_file():
     inv = build("claude-cli", exe=["claude"], scratch=S, workdir=W, permission="edit", test_command="uv run pytest -q")
-    settings = json.loads({posix(k): v for k, v in inv.files.items()}["/s/claude-settings.json"])
+    settings = json.loads(files(inv)["/s/claude-settings.json"])
     assert "Bash(uv run pytest -q:*)" in settings["permissions"]["allow"]
     assert not any("pytest" in a for a in inv.argv)
-    ro = json.loads(build("claude-cli", exe=["c"], scratch=S, workdir=W).files["/s/claude-settings.json"])
+    ro = json.loads(files(build("claude-cli", exe=["c"], scratch=S, workdir=W))["/s/claude-settings.json"])
     assert ro["permissions"]["allow"] == ["Read", "Grep", "Glob"]
 
 
