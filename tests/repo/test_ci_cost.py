@@ -1,58 +1,75 @@
-"""C48: CI stopped when the account's Actions minutes ran out. These keep the cost rules in ci.yml."""
+"""C48 and the user's order B: the CI rules in .github/workflows/ci.yml, read from the parsed YAML.
 
-from pathlib import Path
-
-ROOT = Path(__file__).resolve().parents[2]
-CI = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-
-# The workflow before the cost change: every branch push and every PR ran every job.
-OLD = """on:
-  push:
-    branches: [main, terminal-runners]
-  pull_request:
-jobs:
-  graph:
-    strategy:
-      matrix:
-        os: [ubuntu-latest, windows-latest]
+C48: Actions stopped when the minutes ran out, so superseded runs are cancelled and push runs only for
+`main`. Order B: every PR push runs every job, the Windows leg among them, drafts included (the repo is
+public, so standard runners cost nothing), so a Windows-only failure shows on the push that made it
+(C46, C50). Each rule has a mutant below: the workflow with that rule broken must fail it.
 """
 
+from __future__ import annotations
 
-def without_comments(text: str) -> str:
-    """YAML comments (a `#` at the start or after a space, outside quotes) removed, so prose never satisfies a rule."""
-    lines = []
-    for line in text.splitlines():
-        quote = None
-        for i, ch in enumerate(line):
-            if quote:
-                quote = None if ch == quote else quote
-            elif ch in "'\"":
-                quote = ch
-            elif ch == "#" and (i == 0 or line[i - 1].isspace()):
-                line = line[:i]
-                break
-        lines.append(line.rstrip())
-    return "\n".join(lines) + "\n"
+import copy
+from collections.abc import Callable
+
+import pytest
+import yaml
+
+from conftest import ROOT
+
+CI = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+CODE_JOBS = ("graph", "vendored", "docker")
+EVERY_JOB = (*CODE_JOBS, "changes", "openspec", "report")
+DOCS_ONLY = "openspec/*|*.md) ;;"  # the changes job's case arm: a docs-only file leaves code=false
 
 
-def problems(text: str) -> list[str]:
-    text, out = without_comments(text), []
-    if "cancel-in-progress: true" not in text or "github.ref" not in text.split("concurrency:", 1)[-1][:400]:
-        out.append("a newer push must cancel the older run (concurrency on workflow and ref, cancel-in-progress)")
-    push = text.split("push:", 1)[-1].split("pull_request:", 1)[0]
-    if "branches: [main]" not in push:
+def _on(wf: dict) -> dict:
+    return wf.get("on", wf.get(True)) or {}  # YAML 1.1 reads the key `on` as True
+
+
+def _runs(job: dict) -> str:
+    return "\n".join(str(s.get("run", "")) for s in (job or {}).get("steps") or [])
+
+
+def problems(wf: dict) -> list[str]:
+    out = []
+    on, jobs = _on(wf), wf.get("jobs") or {}
+    if (on.get("push") or {}).get("branches") != ["main"]:
         out.append("push must run for main only")
-    if "github.event.pull_request.draft" not in text or "full-ci" not in text:
-        out.append("a draft PR must run the fast jobs only, unless labelled full-ci")
-    if "os: [ubuntu-latest, windows-latest]" in text:
-        out.append("the Windows leg must not run on every event")
-    for gate in ("ready_for_review", "labeled"):
-        if gate not in text:
-            out.append(f"pull_request must trigger on {gate}")
-    jobs = text.split("\njobs:\n", 1)[-1]
-    n_jobs = sum(1 for line in jobs.splitlines() if line.startswith("  ") and not line.startswith("   ") and line.endswith(":"))
-    if jobs.count("timeout-minutes:") < n_jobs:
-        out.append("every job needs timeout-minutes")
+    types = set((on.get("pull_request") or {}).get("types") or [])
+    if not {"opened", "synchronize", "reopened"} <= types:
+        out.append("every PR push must run (pull_request types opened, synchronize, reopened)")
+    if "edited" not in types:
+        out.append("an edit of the PR text must rerun the report check (pull_request type edited)")
+    conc = wf.get("concurrency") or {}
+    group = str(conc.get("group", ""))
+    if conc.get("cancel-in-progress") is not True or "github.workflow" not in group or "github.ref" not in group:
+        out.append("a newer push must cancel the older run (concurrency on workflow and ref, cancel-in-progress)")
+    if "edited" not in group or "run_id" not in group:
+        out.append("an edit must get its own concurrency group, so it never cancels a code check")
+    if "edited" not in str((jobs.get("changes") or {}).get("if", "")):
+        out.append("an edit must not rerun the code jobs (the changes job skips it)")
+    matrix = ((jobs.get("graph") or {}).get("strategy") or {}).get("matrix") or {}
+    if matrix.get("os") != ["ubuntu-latest", "windows-latest"]:
+        out.append("the graph job must run on Linux and Windows on every event (a fixed matrix)")
+    for name in CODE_JOBS:
+        cond = str((jobs.get(name) or {}).get("if", "")).strip()
+        if cond != "needs.changes.outputs.code == 'true'":
+            out.append(f"{name} must run on every code push, gated only by the docs-only check (got if: {cond!r})")
+    text = yaml.safe_dump(wf)
+    for word in ("draft", "full-ci", "labeled"):
+        if word in text:
+            out.append(f"nothing may depend on {word!r}: every PR push runs every job")
+    if DOCS_ONLY not in _runs(jobs.get("changes")):
+        out.append("a docs-only push must skip the code jobs (the changes job's case on openspec/* and *.md)")
+    if (jobs.get("openspec") or {}).get("if"):
+        out.append("openspec must run on every push, docs-only included")
+    if "scripts/check_report.py --online" not in _runs(jobs.get("report")):
+        out.append("the report job must check the PR report online")
+    for name in EVERY_JOB:
+        if name not in jobs:
+            out.append(f"job {name} is missing")
+        elif "timeout-minutes" not in jobs[name]:
+            out.append(f"job {name} needs timeout-minutes")
     return out
 
 
@@ -60,12 +77,72 @@ def test_ci_keeps_its_cost_rules():
     assert problems(CI) == []
 
 
+_DELETE = object()
+
+
+def _set(path: list, value) -> Callable[[dict], None]:
+    def mutate(wf: dict) -> None:
+        node = wf
+        for key in path[:-1]:
+            node = node[key]
+        if value is _DELETE:
+            del node[path[-1]]
+        else:
+            node[path[-1]] = value
+
+    return mutate
+
+
+def _edit_runs(job: str, old: str, new: str) -> Callable[[dict], None]:
+    def mutate(wf: dict) -> None:
+        for step in wf["jobs"][job]["steps"]:
+            if "run" in step:
+                step["run"] = step["run"].replace(old, new)
+
+    return mutate
+
+
+ON = True  # PyYAML's key for `on`
+MUTANTS: dict[str, Callable[[dict], None]] = {
+    "push-for-every-branch": _set([ON, "push", "branches"], ["main", "feature"]),
+    "no-synchronize": _set([ON, "pull_request", "types"], ["opened", "reopened", "edited"]),
+    "no-edited": _set([ON, "pull_request", "types"], ["opened", "synchronize", "reopened"]),
+    "no-cancel": _set(["concurrency", "cancel-in-progress"], False),
+    "group-without-ref": _set(["concurrency", "group"], "${{ github.workflow }}"),
+    "edit-shares-the-group": _set(["concurrency", "group"], "${{ github.workflow }}-${{ github.ref }}"),
+    "edit-runs-the-code-jobs": _set(["jobs", "changes", "if"], _DELETE),
+    "windows-only-sometimes": _set(["jobs", "graph", "strategy", "matrix", "os"], "${{ fromJSON(needs.changes.outputs.os) }}"),
+    "linux-only": _set(["jobs", "graph", "strategy", "matrix", "os"], ["ubuntu-latest"]),
+    "vendored-gated-on-full": _set(
+        ["jobs", "vendored", "if"], "needs.changes.outputs.code == 'true' && needs.changes.outputs.full == 'true'"
+    ),
+    "docker-on-docs-only-pushes": _set(["jobs", "docker", "if"], _DELETE),
+    "draft-gate-back": _set(["jobs", "graph", "if"], "needs.changes.outputs.code == 'true' && !github.event.pull_request.draft"),
+    "label-gate-back": _set([ON, "pull_request", "types"], ["opened", "synchronize", "reopened", "edited", "labeled"]),
+    "docs-only-runs-the-code-jobs": _edit_runs("changes", DOCS_ONLY, ""),
+    "openspec-skipped-on-docs": _set(["jobs", "openspec", "if"], "needs.changes.outputs.code == 'true'"),
+    "report-offline": _edit_runs("report", " --online", ""),
+    "report-job-gone": _set(["jobs", "report"], _DELETE),
+    "no-timeout": _set(["jobs", "docker", "timeout-minutes"], _DELETE),
+}
+
+
+@pytest.mark.parametrize("name", sorted(MUTANTS))
+def test_each_rule_fails_on_its_mutant(name):
+    wf = copy.deepcopy(CI)
+    MUTANTS[name](wf)
+    assert problems(wf), f"mutant {name!r} broke a rule and the check still passed"
+
+
 def test_the_rules_catch_the_workflow_that_ran_out_of_minutes():
-    assert len(problems(OLD)) >= 4
+    old = yaml.safe_load(
+        "on:\n  push:\n    branches: [main, terminal-runners]\n  pull_request:\n"
+        "jobs:\n  graph:\n    strategy:\n      matrix:\n        os: [ubuntu-latest, windows-latest]\n"
+    )
+    assert len(problems(old)) >= 4
 
 
-def test_rules_in_comments_do_not_count():
-    # C49's class: a check that matches its text anywhere passes on prose. The old workflow with every
-    # rule mentioned only in comments is still the old workflow.
-    commented = OLD.replace("jobs:\n", "jobs:\n  # concurrency: cancel-in-progress: true github.ref\n  # github.event.pull_request.draft full-ci ready_for_review labeled\n", 1)
-    assert len(problems(commented)) >= 4
+def test_empty_or_unparseable_workflows_fail():
+    assert problems({})  # an empty workflow keeps no rule
+    with pytest.raises(yaml.YAMLError):
+        yaml.safe_load("on: [unclosed")

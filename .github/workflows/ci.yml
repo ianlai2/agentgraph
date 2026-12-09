@@ -1,22 +1,20 @@
 name: ci
-# Cost rules (steering, to save Actions minutes):
+# Cost rules (steering; the user's order B):
 # - push runs only for main; pull requests run once per push, and a newer push cancels the older run.
-# - A draft PR runs the fast Linux jobs only. The full set (the Windows leg, vendored, docker) runs on main,
-#   on a PR marked ready for review, and on a PR labelled `full-ci`.
+# - Every job runs on every PR push, drafts included, the Windows leg among them: the repo is public, so
+#   standard runners cost nothing, and a Windows-only failure must show on the push that made it (C46, C50).
 # - A push that changes only documentation (`openspec/**`, `*.md` outside graph/, features/ and the
 #   instruction and skill files the repo tests read) skips the code jobs; openspec and the repo tests still run.
 on:
   push:
     branches: [main]
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review, labeled, edited]
+    types: [opened, synchronize, reopened, edited]
 concurrency:
-  # An edit, or a label other than full-ci, gets its own group: it runs only the report check and never
-  # cancels a running code check.
+  # An edit of the PR text gets its own group: it runs only the report check and never cancels a code check.
   group: >-
     ${{ github.workflow }}-${{ github.ref }}${{
-    (github.event.action == 'edited' || (github.event.action == 'labeled' && github.event.label.name != 'full-ci'))
-    && format('-{0}', github.run_id) || '' }}
+    github.event.action == 'edited' && format('-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 permissions:
   contents: read
@@ -25,25 +23,18 @@ defaults:
     shell: bash
 jobs:
   changes:
-    # Decides what runs. Skipped (and so is everything after it) for an edit or a label other than full-ci.
-    if: >-
-      github.event.action != 'edited'
-      && (github.event.action != 'labeled' || github.event.label.name == 'full-ci')
+    # Decides whether code changed. Skipped (and so is everything after it) for an edit of the PR text.
+    if: github.event.action != 'edited'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       code: ${{ steps.decide.outputs.code }}
-      full: ${{ steps.decide.outputs.full }}
-      os: ${{ steps.decide.outputs.os }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
       - id: decide
         env:
-          FULL: >-
-            ${{ github.event_name == 'push' || !github.event.pull_request.draft
-            || contains(github.event.pull_request.labels.*.name, 'full-ci') }}
           EVENT: ${{ github.event_name }}
           ACTION: ${{ github.event.action }}
           PUSH_BEFORE: ${{ github.event.before }}
@@ -51,8 +42,7 @@ jobs:
           PR_BEFORE: ${{ github.event.before }}
           HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
-          # What changed in this push: the pushed range, or the whole PR when it is opened, reopened,
-          # marked ready or labelled.
+          # What changed in this push: the pushed range, or the whole PR when it is opened or reopened.
           if [ "$EVENT" = push ]; then base="$PUSH_BEFORE"
           elif [ "$ACTION" = synchronize ]; then base="$PR_BEFORE"
           else base="$PR_BASE"; fi
@@ -71,9 +61,8 @@ jobs:
               esac
             done <<< "$files"
           fi
-          if [ "$FULL" = true ]; then os='["ubuntu-latest","windows-latest"]'; else os='["ubuntu-latest"]'; fi
-          echo "code=$code full=$FULL os=$os"
-          { echo "code=$code"; echo "full=$FULL"; echo "os=$os"; } >> "$GITHUB_OUTPUT"
+          echo "code=$code"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
 
   graph:
     needs: changes
@@ -81,7 +70,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(needs.changes.outputs.os) }}
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
@@ -100,7 +89,7 @@ jobs:
   vendored:
     # Proves the vendoring claim: graph/ copied alone into an empty directory passes its own checks.
     needs: changes
-    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.full == 'true'
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -126,7 +115,7 @@ jobs:
   docker:
     # Task 6.3: the deploy image builds, answers /healthz, has the graph CLI, and stops cleanly.
     needs: changes
-    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.full == 'true'
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -161,10 +150,10 @@ jobs:
       - name: repo-level tests (AGENTS.md, features/, skills)
         env:
           WAIT_BUDGET_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: if [ -d tests/repo ]; then uv run --project graph pytest tests/repo; else echo "no repo tests yet"; fi
+        run: if [ -d tests/repo ]; then uv run --project graph --with pyyaml==6.0.2 pytest tests/repo; else echo "no repo tests yet"; fi
 
   report:
-    # A PR report may say "Ready to merge: yes" only beside a green full CI run of the PR's head (C46).
+    # A PR report may say "Ready to merge: yes" only beside a green CI run of the PR's head, all five jobs (C46).
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -173,7 +162,7 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
-      - name: check the report against its full CI run
+      - name: check the report against its CI run
         env:
           PR_BODY: ${{ github.event.pull_request.body }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}

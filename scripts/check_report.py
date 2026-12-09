@@ -1,10 +1,12 @@
-"""A PR report may say "Ready to merge: yes" only beside a green full CI run of the PR's head (C46).
+"""A PR report may say "Ready to merge: yes" only beside a green CI run of the PR's head, every job in it (C46).
 
-The report names the run on a line `Full CI: run <id> ...`. In CI (the `report` job) this script reads
-the PR body from the event, then asks the GitHub API for that run and its jobs: it must be for the PR's
-head commit, have concluded `success`, and include every full job, the Windows leg among them. A
-report that says "ready" without such a run fails the check. Without a token (locally) it checks only
-that the line is there.
+Every PR push runs all five jobs, the Windows leg among them (the user's order B); a run missing any of
+them (cancelled, skipped after a docs-only push, or from before the change) does not count. The report
+names the run on a line `Full CI: run <id> ...`. In CI (the `report` job) this script reads the PR body
+from the event, then asks the GitHub API for that run and its jobs: it must be for the PR's head commit,
+have concluded `success`, and have every job in FULL_JOBS green. A report that says "ready" without such
+a run fails the check. Without a token (locally) it checks only that the line is there. Only the PR body
+is checked: a "ready" in a comment is not.
 
     python scripts/check_report.py body.md            # offline: the line is there
     (CI) python scripts/check_report.py --online      # PR_BODY, HEAD_SHA, GITHUB_REPOSITORY and
