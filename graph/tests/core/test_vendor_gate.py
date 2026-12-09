@@ -9,7 +9,8 @@ from .conftest import FnRunner, act, drive, records
 
 def nodes():
     impl = FnRunner(lambda i, c: act(send=[("verifier", "check sha")]), vendor="anthropic")
-    ver = FnRunner(lambda i, c: act(final="verified"), vendor="anthropic")
+    # A verifier states a verdict: in a graph with a verifier, a run ends only on `pass` (risk 7).
+    ver = FnRunner(lambda i, c: act(final="verified"), vendor="anthropic", meta={"verdict": "pass"})
     return [
         Node("impl", impl, "", ["verifier"], role="implementer"),
         Node("verifier", ver, "", can_finish=True, role="verifier"),

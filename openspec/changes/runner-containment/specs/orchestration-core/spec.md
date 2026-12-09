@@ -40,3 +40,16 @@ A steer (`graph ping` or the console) SHALL be refused, naming what is missing, 
 - **GIVEN** open questions to the human from agents `a` and `b`
 - **WHEN** the operator pings `a`
 - **THEN** only `a`'s question is marked answered
+
+### Requirement: A run with a verifier ends only on a passing verdict
+In a graph with a verifier, a `final` action SHALL be rejected unless the latest verifier verdict is `pass`, its test gate did not fail, and its SHA is the one the verifier's required input currently names. A graph with no verifier SHALL finish as before.
+
+#### Scenario: Final before any verdict is rejected
+- **GIVEN** a coordinator that sends `final` before the verifier has run
+- **WHEN** the action is validated
+- **THEN** it is rejected naming the missing verdict, and the run ends only after a passing verdict
+
+#### Scenario: A failing or stale verdict blocks final
+- **GIVEN** a latest verdict of `fail`, a failed gate, or a verdict on an older handoff SHA
+- **WHEN** the coordinator sends `final`
+- **THEN** the action is rejected and the run does not end

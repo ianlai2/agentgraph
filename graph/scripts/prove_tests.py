@@ -877,6 +877,31 @@ MUTANTS += [
         "tests/runners/test_handoff.py::test_the_vendor_gate_takes_the_role_from_the_runner",
         [(ORC, 'return str(getattr(node.runner, "role", None) or node.role or "")', 'return str(node.role or "")')],
     ),
+    Mutant(
+        "final-needs-no-verdict",
+        "tests/core/test_final_gate.py::test_final_before_any_verdict_is_rejected",
+        [(ORC, 'if action.get("final") and (why := self._unverified(node, run_id, meta or {})):', "if False:")],
+    ),
+    Mutant(
+        "a-fail-verdict-may-finish",
+        "tests/core/test_final_gate.py::test_a_failing_verdict_or_gate_blocks_final",
+        [(ORC, """if got["verdict"] != "pass":""", "if False:")],
+    ),
+    Mutant(
+        "a-failed-gate-may-finish",
+        "tests/core/test_final_gate.py::test_a_failing_verdict_or_gate_blocks_final",
+        [(ORC, """if got["gate_result"] not in (None, "pass"):""", "if False:")],
+    ),
+    Mutant(
+        "an-old-verdict-counts",
+        "tests/core/test_final_gate.py::test_a_verdict_on_an_older_handoff_does_not_count",
+        [(ORC, "if want and not (have and (have.startswith(want) or want.startswith(have))):", "if False:")],
+    ),
+    Mutant(
+        "every-graph-needs-a-verdict",
+        "tests/core/test_final_gate.py::test_a_graph_without_a_verifier_finishes_freely",
+        [(ORC, """        if not verifiers:\n            return ""\n""", "")],
+    ),
 ]
 
 # Test files with no mutant, and why. tests/test_prove_tests.py::test_every_test_file_has_a_mutant

@@ -259,7 +259,7 @@ class Orchestrator:
             if not isinstance(res, RunResult):
                 raise InvalidAction(f"runner returned {type(res).__name__}, not a RunResult")
             meta = dict(res.meta or {})
-            action = self._validate(node, res.action, run_id)
+            action = self._validate(node, res.action, run_id, meta)
             outcome = "ok"
         except RunnerFailure as e:
             outcome, err = e.outcome, f"{type(e).__name__}: {e}"
@@ -389,7 +389,41 @@ class Orchestrator:
         rows = self.store.db.execute("SELECT key, content FROM artifacts WHERE run_id=?", (run_id,))
         return {r["key"]: r["content"] for r in rows}
 
-    def _validate(self, node: Node, action, run_id: str) -> dict:
+    def _unverified(self, node: Node, run_id: str, meta: dict) -> str:
+        """Why a `final` must wait (review risk 7), or "" when it may go: in a graph with a verifier,
+        the latest verdict must be `pass`, its gate not failed, and its SHA the current handoff's."""
+        verifiers = [n for n in self.nodes.values() if _role(n) == "verifier"]
+        if not verifiers:
+            return ""
+        if node in verifiers and meta.get("verdict"):  # a verifier finishing on its own verdict
+            got = {k: meta.get(k) for k in ("verdict", "gate_result", "sha")}
+        else:
+            names = [v.name for v in verifiers]
+            row = self.records.db.execute(
+                f"SELECT verdict, gate_result, sha FROM run_records WHERE run_id=? AND verdict IS NOT NULL "
+                f"AND agent IN ({','.join('?' * len(names))}) ORDER BY rowid DESC LIMIT 1",
+                (run_id, *names),
+            ).fetchone()
+            if row is None:
+                return "no verifier verdict yet"
+            got = dict(row)
+        if got["verdict"] != "pass":
+            return f"the latest verdict is {got['verdict']!r}, not 'pass'"
+        if got["gate_result"] not in (None, "pass"):
+            return f"the latest verdict's test gate is {got['gate_result']!r}"
+        board = self._artifacts(run_id)
+        for v in verifiers:
+            for key in _requires(v):
+                try:
+                    want = json.loads(board.get(key, "")).get("sha")
+                except (ValueError, AttributeError):
+                    want = None
+                have = got["sha"] or ""
+                if want and not (have and (have.startswith(want) or want.startswith(have))):
+                    return f"the latest verdict is for {have[:12] or 'no commit'}, but {key!r} now names {want[:12]}"
+        return ""
+
+    def _validate(self, node: Node, action, run_id: str, meta: dict | None = None) -> dict:
         if not isinstance(action, dict):
             raise InvalidAction(f"action is a {type(action).__name__}, not an object")
         for key, kind in (("send", list), ("artifacts", list)):
@@ -408,6 +442,8 @@ class Orchestrator:
                 raise EdgeViolation(f"{node.name} may not message {s['to']!r}; allowed: {node.can_message}")
         if action.get("final") and not node.can_finish:
             raise EdgeViolation(f"{node.name} is not allowed to finish the run")
+        if action.get("final") and (why := self._unverified(node, run_id, meta or {})):
+            raise InvalidAction(f"{node.name} may not finish the run yet: {why}")
         for a in action.get("artifacts", []):
             owners = self.producers.get(a["key"])
             if owners and node.name not in owners:
