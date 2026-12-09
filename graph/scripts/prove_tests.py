@@ -607,6 +607,11 @@ MUTANTS += [
         ],
     ),
     Mutant(
+        "readme-example-drops-the-result",
+        "tests/test_readme_graph.py::test_readme_example_runs_and_ends_done",
+        [("README.md", 'print(result["status"], result["result"])', 'print(result["status"])')],
+    ),
+    Mutant(
         "coordinator-can-wake-the-verifier",
         "tests/runners/test_toy_graph.py::test_only_the_implementer_can_wake_the_verifier",
         [

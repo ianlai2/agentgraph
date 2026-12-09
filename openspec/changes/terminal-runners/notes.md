@@ -97,6 +97,13 @@ user did not confirm that delegation in this session. So:
   message to an agent no worker serves, once a graph has registered its nodes
   (C14). The check is skipped on a database no graph has opened yet, so
   `graph start` against a fresh database still works.
+- **D-away-13:** Steering offered to let me answer the graph's human questions with "the most
+  conservative option" after 10 minutes. I declined: the user's standing instruction (and AGENTS.md's
+  Never-do list) is that only a human answers them. Questions are relayed to steering; an unanswered
+  one ends the run as waiting, recorded with class `human-unanswered`. No real run has asked one yet.
+- **D-away-14:** 8.3's docs change was written by the graph (author `agentgraph`, commit 956c465 in
+  the temp clone) and cherry-picked onto this branch unchanged after I reviewed the diff, because the
+  task is "run one task of this change through the graph"; the cherry-pick keeps that visible in history.
 ## 2026-12-09 — Claude (agentgraph cloud session)
 
 - Done (all pushed, CI green on ubuntu, windows and the vendored copy):
