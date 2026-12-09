@@ -475,7 +475,11 @@ def test_the_handoff_refuses_a_repointed_git_file(repo, tmp_path):
 
     def repoint(wd: Path):
         (wd / "model.py").write_text("W = 3\n")
-        (wd / ".git").write_text(f"gitdir: {(evil / '.git').as_posix()}\n")
+        # In place, as an agent can: git for Windows marks `.git` hidden, and Windows refuses to recreate
+        # (truncate-on-open) a hidden file, but not to rewrite it (C46).
+        with open(wd / ".git", "r+b") as f:
+            f.write(f"gitdir: {(evil / '.git').as_posix()}\n".encode())
+            f.truncate()
 
     with pytest.raises(RunnerError, match=r"\.git"):
         ImplementerHandoff(Inner(repoint), "repoint").run(inp(), RunContext("r1", "impl", 1, str(repo)))
