@@ -78,3 +78,17 @@ def test_every_mutant_target_occurs_exactly_once():
                 break
             texts[rel] = texts[rel].replace(target, repl)
     assert not problems, "\n".join(problems)
+
+
+def test_the_windows_leg_proves_its_own_mutants_and_linux_every_other():
+    """C54: all mutants on Windows ran past CI's 20-minute limit. Windows runs the win32 ones; Linux runs
+    the rest; together they cover every mutant."""
+    import pytest
+
+    MUTANTS, choose = prove_tests.MUTANTS, prove_tests.choose
+    win, linux = choose(MUTANTS, "win32", platform_only=True), choose(MUTANTS, "posix")
+    assert win and all(m.platform == "win32" for m in win)
+    assert {m.name for m in win} | {m.name for m in linux} == {m.name for m in MUTANTS}
+    assert len(choose(MUTANTS, "win32")) > len(win)  # without the flag, the portable ones run too
+    with pytest.raises(SystemExit):
+        choose(MUTANTS, "posix", only=["no-such-mutant"])  # a selection that matches nothing is an error

@@ -19,7 +19,13 @@ from conftest import ROOT
 CI = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
 CODE_JOBS = ("graph", "vendored", "docker")
 EVERY_JOB = (*CODE_JOBS, "changes", "openspec", "report")
-DOCS_ONLY = "openspec/*|*.md) ;;"  # the changes job's case arm: a docs-only file leaves code=false
+DOCS_ONLY = "openspec/*|*.md) ;;"
+# Measured job durations in minutes (C54: the Windows leg ran past its limit once the mutants grew).
+# Run 48393203305: ubuntu 6.0, vendored 6.1, Windows 5.1 up to the mutant step (then all 225 mutants,
+# cancelled at 20). Each job's timeout must leave at least twice its measured time; update these numbers
+# when a run measures longer.
+MEASURED = {"graph": 6.1, "vendored": 6.1, "docker": 0.2, "openspec": 0.2, "changes": 0.1, "report": 0.1}
+MARGIN = 2  # the changes job's case arm: a docs-only file leaves code=false
 
 
 def _on(wf: dict) -> dict:
@@ -70,6 +76,8 @@ def problems(wf: dict) -> list[str]:
             out.append(f"job {name} is missing")
         elif "timeout-minutes" not in jobs[name]:
             out.append(f"job {name} needs timeout-minutes")
+        elif jobs[name]["timeout-minutes"] < MARGIN * MEASURED.get(name, 0):
+            out.append(f"job {name}: timeout {jobs[name]['timeout-minutes']} min is under {MARGIN}x its measured {MEASURED[name]} min")
     return out
 
 
@@ -124,6 +132,7 @@ MUTANTS: dict[str, Callable[[dict], None]] = {
     "report-offline": _edit_runs("report", " --online", ""),
     "report-job-gone": _set(["jobs", "report"], _DELETE),
     "no-timeout": _set(["jobs", "docker", "timeout-minutes"], _DELETE),
+    "timeout-under-the-measured-time": _set(["jobs", "graph", "timeout-minutes"], 10),
 }
 
 

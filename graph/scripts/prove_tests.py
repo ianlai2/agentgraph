@@ -1727,13 +1727,29 @@ def prove(mutants: list[Mutant], src: Path = GRAPH, jobs: int = 4) -> tuple[int,
     return (1 if bad else 0), results
 
 
+def choose(
+    mutants: list[Mutant], here: str, only: list[str] | None = None, platform_only: bool = False
+) -> list[Mutant]:
+    """The mutants to run on platform `here`: those for any platform and those for `here`, or with
+    `platform_only` just the latter. A name in `only` that matches no mutant is an error, not an empty run."""
+    if only and (unknown := set(only) - {m.name for m in mutants}):
+        raise SystemExit(f"no mutant named {', '.join(sorted(unknown))}")
+    allowed = (here,) if platform_only else (None, here)
+    return [m for m in mutants if (not only or m.name in only) and m.platform in allowed]
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--only", nargs="*", help="run only these mutant names")
     ap.add_argument("--jobs", type=int, default=4)
+    ap.add_argument(
+        "--platform-only",
+        action="store_true",
+        help="only the mutants for this platform's own code paths (the Windows CI leg; Linux proves the rest, C54)",
+    )
     args = ap.parse_args(argv)
     here = "win32" if sys.platform == "win32" else "posix"
-    chosen = [m for m in MUTANTS if (not args.only or m.name in args.only) and m.platform in (None, here)]
+    chosen = choose(MUTANTS, here, args.only, args.platform_only)
     code, results = prove(chosen, GRAPH, args.jobs)
     for r in results:
         print(f"{r.status:9} {r.name:32} {r.detail}")

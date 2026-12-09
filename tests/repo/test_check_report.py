@@ -63,3 +63,13 @@ def test_ci_refuses_a_ready_report_it_cannot_check(monkeypatch, capsys):
 def test_ci_checks_reports_online():
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert "run: python3 scripts/check_report.py --online" in ci
+
+
+def test_a_cancelled_or_timed_out_job_is_never_green():
+    """C54: the Windows job hit its time limit and the run ended "cancelled". Only "success" counts."""
+    body = "Full CI: run 123, green.\n\nReady to merge: yes."
+    run = {"head_sha": HEAD, "conclusion": "success", "path": ".github/workflows/ci.yml"}
+    for bad in ("cancelled", "timed_out", "skipped", "neutral", None):
+        jobs = [{**j, "conclusion": bad} if j["name"] == "graph (windows-latest)" else j for j in JOBS]
+        assert "windows" in " ".join(check_report.problems(body, run, jobs, HEAD)), bad
+    assert check_report.problems(body, {**run, "conclusion": "cancelled"}, JOBS, HEAD)
