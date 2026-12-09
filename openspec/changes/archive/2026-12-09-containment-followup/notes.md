@@ -36,3 +36,16 @@
 - **Partial:**
   - Risk 9 is only half covered. Gemini at `edit` and `full` is refused without `--allow-unprobed`, but `read-only` gemini still gets `--skip-trust` and so may load a workdir's `.gemini/` settings.
   - The test-command check reads only the program and the first argument. A prefix such as `python -u`, `uv run` or `npm run` still lets arguments appended at the `:*` supply code. This doesn't block, because a node with a test command already needs `--allow-full`.
+
+## 2026-12-09 12:30 UTC — steering's verification of `67c5697` (on PR #4)
+- Fixed, each with a test seen failing first and new mutants (163 of 163 locally):
+  - Item 1 (`f74ea80`'s parent `2cfba67`): the host checks the worktree's `.git` pointer by reading files before any git call. On the old code a repointed `.git` made the host's `git add -A` run a planted `filter.x.clean` command; a test shows it.
+  - Item 2 (`4238c28`): a runner that declares nothing counts as unprobed and as running agent code; wrappers do the same for their inner runner.
+  - Item 3 (`f74ea80`): a claude version outside the probed set {2.1.303, 2.1.340}, or one that cannot be read, is unprobed above read-only. The refusal names the reason.
+- D-away-22: `JobRunner` declares `runs_agent_code = False`, unchanged behaviour. It runs the operator's configured command, which may run code an agent edited in that workdir. Left as the user's call rather than forcing `--allow-full` on every job graph.
+- Not done (steering's "if time allows"), now known defects:
+  - `cli_specs.py` `scope_problems`: reads only the second word, so `Bash(python -u -c x:*)`, `Bash(uv run python -c x:*)` and `Bash(npx node -e x:*)` pass.
+  - `handoff.py` (verifier prompt, gate output): implementer-controlled text reaches the verifier unlabelled.
+  - `worktree.py` `cleanup`: the gate can rewrite `.worktrees/.agentgraph-created.json`, and cleanup then makes every listed path writable.
+  - `worktree.py` `AGENT_INSTRUCTIONS`: `AGENTS.override.md` is not stripped.
+- CI: GitHub Actions stopped starting jobs at `f74ea80` (account payments or spending limit). Last CI-verified head: `67c5697`. Everything after it is verified locally only, on Linux: `evidence/check-all-local-f74ea80.log`.
