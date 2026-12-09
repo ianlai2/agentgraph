@@ -7,7 +7,7 @@ import os
 import sqlite3
 import time
 
-from .control import HUMAN, Control, _enqueue
+from .control import HUMAN, Control, _enqueue, missing_inputs
 from .records import RunRecords
 from .store import Store
 from .types import (
@@ -73,23 +73,7 @@ def _requires(node: Node) -> dict[str, list[str]]:
 
 def _missing(node: Node, board: dict[str, str]) -> str:
     """Describe what `node` needs that the board lacks; empty when nothing is missing."""
-    problems = []
-    for key, fields in _requires(node).items():
-        if key not in board:
-            problems.append(f"artifact {key!r} is missing")
-            continue
-        try:
-            doc = json.loads(board[key])
-        except ValueError:
-            doc = None
-        if not isinstance(doc, dict):
-            problems.append(f"artifact {key!r} is not a JSON object with fields {fields}")
-            continue
-        if absent := [f for f in fields if not (isinstance(doc.get(f), str) and doc[f])]:
-            problems.append(f"artifact {key!r} lacks {', '.join(map(repr, absent))}")
-    if not problems:
-        return ""
-    return f"{node.name} needs {'; '.join(problems)}"
+    return missing_inputs(node.name, _requires(node), board)
 
 
 class Orchestrator:
@@ -120,8 +104,8 @@ class Orchestrator:
         with self.store.tx() as db:
             for n in nodes:
                 db.execute(
-                    "INSERT OR REPLACE INTO nodes VALUES(?,?,?,?)",
-                    (n.name, json.dumps(n.can_message), int(n.can_finish), self.clock()),
+                    "INSERT OR REPLACE INTO nodes(name,can_message,can_finish,updated,requires) VALUES(?,?,?,?,?)",
+                    (n.name, json.dumps(n.can_message), int(n.can_finish), self.clock(), json.dumps(_requires(n))),
                 )
         self._wake = {name: asyncio.Event() for name in self.nodes}
         self._done: dict[str, asyncio.Event] = {}

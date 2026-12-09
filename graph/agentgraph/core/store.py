@@ -24,7 +24,10 @@ CREATE TABLE IF NOT EXISTS events(
 """
 
 # Columns added after the first release; ALTERed into older databases on open.
-_ADDED_COLUMNS = {"runs": {"tokens": "INT DEFAULT 0", "gpu_hours": "REAL DEFAULT 0"}}
+_ADDED_COLUMNS = {
+    "runs": {"tokens": "INT DEFAULT 0", "gpu_hours": "REAL DEFAULT 0"},
+    "nodes": {"requires": "TEXT DEFAULT '{}'"},  # the inputs a node declares, for steers from any process
+}
 
 
 def connect(path: str) -> sqlite3.Connection:

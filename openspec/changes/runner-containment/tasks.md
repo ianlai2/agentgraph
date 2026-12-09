@@ -22,7 +22,7 @@
 ## 5. Risks
 
 - [x] 5.1 (15) The `--version` probe gets the child environment
-- [ ] 5.2 (9) `ping` respects declared inputs
+- [x] 5.2 (9) `ping` respects declared inputs
 - [ ] 5.3 (8) The vendor gate takes the role from the runner
 - [ ] 5.4 (7) `final` is blocked without a passing verdict on the current handoff when the graph has a verifier
 - [ ] 5.5 (10) Budgets are checked before a call

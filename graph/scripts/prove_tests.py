@@ -857,6 +857,21 @@ MUTANTS += [
         "tests/runners/test_version_probe.py::test_verify_graphs_doctor_probes_with_the_child_environment",
         [("scripts/verify_graph.py", "timeout=20, env=child_env())", "timeout=20)")],
     ),
+    Mutant(
+        "ping-skips-declared-inputs",
+        "tests/core/test_preconditions.py::test_a_ping_to_a_node_whose_input_is_missing_is_refused",
+        [(CTL, "if missing := missing_inputs(to, requires, board):", "if missing := False:")],
+    ),
+    Mutant(
+        "declared-inputs-not-stored",
+        "tests/core/test_preconditions.py::test_a_ping_to_a_node_whose_input_is_missing_is_refused",
+        [(ORC, "self.clock(), json.dumps(_requires(n))),", 'self.clock(), "{}"),')],
+    ),
+    Mutant(
+        "a-steer-answers-every-question",
+        "tests/core/test_preconditions.py::test_a_steer_answers_only_the_agent_it_is_sent_to",
+        [(CTL, "AND sender=? AND status='queued'", "AND (sender=? OR 1) AND status='queued'")],
+    ),
 ]
 
 # Test files with no mutant, and why. tests/test_prove_tests.py::test_every_test_file_has_a_mutant
