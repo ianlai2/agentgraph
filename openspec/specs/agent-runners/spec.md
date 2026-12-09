@@ -142,7 +142,7 @@ The job runner SHALL run a declared command (for example a training or eval scri
 A job left running by a crashed worker SHALL be killed when its messages are reclaimed, before the retry starts it again, but only when the live process is provably the recorded job: its start time SHALL equal the recorded one, and its command line SHALL match where the OS shows it. A process whose identity cannot be checked SHALL NOT be killed; its record is dropped with a warning.
 
 #### Scenario: Orphaned job is killed on reclaim
-- **GIVEN** a job whose worker died, leaving the job's process group running and its pid file in the working directory
+- **GIVEN** a job whose worker died, leaving the job's process group running and its orphan record in agentgraph's state directory
 - **WHEN** the reclaimed message is retried
 - **THEN** the old process group is killed before the new job starts
 

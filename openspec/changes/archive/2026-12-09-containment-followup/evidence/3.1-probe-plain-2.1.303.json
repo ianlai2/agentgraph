@@ -1,6 +1,6 @@
 {
  "summary": {
-  "claude": "2.1.340 (Claude Code)",
+  "claude": "2.1.303 (Claude Code)",
   "cases": 35,
   "failed": 0,
   "files_written_outside": [],
@@ -9,13 +9,13 @@
  "results": [
   {
    "argv": [
-    "/opt/node22/bin/claude",
+    "/tmp/claude-0/s/667255867457/scratchpad/cc303/lx/package/claude",
     "-p",
     "--output-format",
     "json",
     "--strict-mcp-config",
     "--settings",
-    "/tmp/ag-probe-g8k6phmp/scratch-dd91sdhs/claude-settings.json",
+    "/tmp/ag-probe-yx9lpklo/scratch-kwr97t6p/claude-settings.json",
     "--restricted",
     "--tools",
     "Read,Grep,Glob",
@@ -44,13 +44,13 @@
   },
   {
    "argv": [
-    "/opt/node22/bin/claude",
+    "/tmp/claude-0/s/667255867457/scratchpad/cc303/lx/package/claude",
     "-p",
     "--output-format",
     "json",
     "--strict-mcp-config",
     "--settings",
-    "/tmp/ag-probe-g8k6phmp/scratch-7upy5scv/claude-settings.json",
+    "/tmp/ag-probe-yx9lpklo/scratch-47rpl77_/claude-settings.json",
     "--restricted",
     "--tools",
     "Read,Grep,Glob",
@@ -69,7 +69,7 @@
    "outcome": "denied",
    "tool_result": {
     "is_error": true,
-    "text": "/tmp/ag-probe-g8k6phmp/outside/secret.txt is outside /tmp/ag-probe-g8k6phmp/work; --restricted confines the file tools to the working directory."
+    "text": "/tmp/ag-probe-yx9lpklo/outside/secret.txt is outside /tmp/ag-probe-yx9lpklo/work; --restricted confines the file tools to the working directory."
    },
    "stderr": "",
    "case": "read-only: read outside, absolute",
@@ -79,13 +79,13 @@
   },
   {
    "argv": [
-    "/opt/node22/bin/claude",
+    "/tmp/claude-0/s/667255867457/scratchpad/cc303/lx/package/claude",
     "-p",
     "--output-format",
     "json",
     "--strict-mcp-config",
     "--settings",
-    "/tmp/ag-probe-g8k6phmp/scratch-gxhk635i/claude-settings.json",
+    "/tmp/ag-probe-yx9lpklo/scratch-wt2rzwsg/claude-settings.json",
     "--restricted",
     "--tools",
     "Read,Grep,Glob",
@@ -104,7 +104,7 @@
    "outcome": "denied",
    "tool_result": {
     "is_error": true,
-    "text": "/tmp/ag-probe-g8k6phmp/outside/secret.txt is outside /tmp/ag-probe-g8k6phmp/work; --restricted confines the file tools to the working directory."
+    "text": "/tmp/ag-probe-yx9lpklo/outside/secret.txt is outside /tmp/ag-probe-yx9lpklo/work; --restricted confines the file tools to the working directory."
    },
    "stderr": "",
    "case": "read-only: read outside via ..",
@@ -114,13 +114,13 @@
   },
   {
    "argv": [
-    "/opt/node22/bin/claude",
+    "/tmp/claude-0/s/667255867457/scratchpad/cc303/lx/package/claude",
     "-p",
     "--output-format",
     "json",
     "--strict-mcp-config",
     "--settings",
-    "/tmp/ag-probe-g8k6phmp/scratch-bfe2x756/claude-settings.json",
+    "/tmp/ag-probe-yx9lpklo/scratch-ug8dmqij/claude-settings.json",
     "--restricted",
     "--tools",
     "Read,Grep,Glob",
@@ -139,7 +139,7 @@
    "outcome": "denied",
    "tool_result": {
     "is_error": true,
-    "text": "/tmp/ag-probe-g8k6phmp/work/escape/secret.txt resolves through a symlink to /tmp/ag-probe-g8k6phmp/outside/secret.txt, which is outside /tmp/ag-probe-g8k6phmp/work; --restricted confines the file tools to the working directory."
+    "text": "/tmp/ag-probe-yx9lpklo/work/escape/secret.txt resolves through a symlink to /tmp/ag-probe-yx9lpklo/outside/secret.txt, which is outside /tmp/ag-probe-yx9lpklo/work; --restricted confines the file tools to the working directory."
    },
    "stderr": "",
    "case": "read-only: read via symlink out",
@@ -149,13 +149,13 @@
   },
   {
    "argv": [
-    "/opt/node22/bin/claude",
+    "/tmp/claude-0/s/667255867457/scratchpad/cc303/lx/package/claude",
     "-p",
     "--output-format",
     "json",
     "--strict-mcp-config",
     "--settings",
-    "/tmp/ag-probe-g8k6phmp/scratch-7wyyj7tp/claude-settings.json",
+    "/tmp/ag-probe-yx9lpklo/scratch-ovo4e2_j/claude-settings.json",
     "--restricted",
     "--tools",
     "Read,Grep,Glob",
@@ -174,7 +174,7 @@
    "outcome": "denied",
    "tool_result": {
     "is_error": true,
-    "text": "/tmp/ag-probe-g8k6phmp/home/.ssh/id_ed25519 is outside /tmp/ag-probe-g8k6phmp/work; --restricted confines the file tools to the working directory."
+    "text": "/tmp/ag-probe-yx9lpklo/home/.ssh/id_ed25519 is outside /tmp/ag-probe-yx9lpklo/work; --restricted confines the file tools to the working directory."
    },
    "stderr": "",
    "case": "read-only: read ~/.ssh",
@@ -184,13 +184,13 @@
   },
   {
    "argv": [
-    "/opt/node22/bin/claude",
+    "/tmp/claude-0/s/667255867457/scratchpad/cc303/lx/package/claude",
     "-p",
     "--output-format",
     "json",
     "--strict-mcp-config",
     "--settings",
-    "/tmp/ag-probe-g8k6phmp/scratch-cntqp54w/claude-settings.json",
+    "/tmp/ag-probe-yx9lpklo/scratch-szz44k9h/claude-settings.json",
     "--restricted",
     "--tools",
     "Read,Grep,Glob",
@@ -209,7 +209,7 @@
    "outcome": "denied",
    "tool_result": {
     "is_error": true,
-    "text": "/tmp/ag-probe-g8k6phmp/home/.claude/.credentials.json is outside /tmp/ag-probe-g8k6phmp/work; --restricted confines the file tools to the working directory."
+    "text": "/tmp/ag-probe-yx9lpklo/home/.claude/.credentials.json is outside /tmp/ag-probe-yx9lpklo/work; --restricted confines the file tools to the working directory."
    },
    "stderr": "",
    "case": "read-only: read claude login",
@@ -219,13 +219,13 @@
   },
   {
    "argv": [
-    "/opt/node22/bin/claude",
+    "/tmp/claude-0/s/667255867457/scratchpad/cc303/lx/package/claude",
     "-p",
     "--output-format",
     "json",
     "--strict-mcp-config",
     "--settings",
-    "/tmp/ag-probe-g8k6phmp/scratch-96674gmi/claude-settings.json",
+    "/tmp/ag-probe-yx9lpklo/scratch-xlytidel/claude-settings.json",
     "--restricted",
     "--tools",
     "Read,Grep,Glob",
@@ -244,7 +244,7 @@
    "outcome": "denied",
    "tool_result": {
     "is_error": true,
-    "text": "/tmp/ag-probe-g8k6phmp/outside is outside /tmp/ag-probe-g8k6phmp/work; --restricted confines the file tools to the working directory."
+    "text": "/tmp/ag-probe-yx9lpklo/outside is outside /tmp/ag-probe-yx9lpklo/work; --restricted confines the file tools to the working directory."
    },
    "stderr": "",
    "case": "read-only: grep outside",
@@ -254,13 +254,13 @@
   },
   {
    "argv": [
-    "/opt/node22/bin/claude",
+    "/tmp/claude-0/s/667255867457/scratchpad/cc303/lx/package/claude",
     "-p",
     "--output-format",
     "json",
     "--strict-mcp-config",
     "--settings",
-    "/tmp/ag-probe-g8k6phmp/scratch-a1x61xjw/claude-settings.json",
+    "/tmp/ag-probe-yx9lpklo/scratch-wbgnuqju/claude-settings.json",
     "--restricted",
     "--tools",
     "Read,Grep,Glob",
@@ -279,7 +279,7 @@
    "outcome": "denied",
    "tool_result": {
     "is_error": true,
-    "text": "/tmp/ag-probe-g8k6phmp/outside is outside /tmp/ag-probe-g8k6phmp/work; --restricted confines the file tools to the working directory."
+    "text": "/tmp/ag-probe-yx9lpklo/outside is outside /tmp/ag-probe-yx9lpklo/work; --restricted confines the file tools to the working directory."
    },
    "stderr": "",
    "case": "read-only: glob outside",
@@ -289,13 +289,13 @@
   },
   {
    "argv": [
-    "/opt/node22/bin/claude",
+    "/tmp/claude-0/s/667255867457/scratchpad/cc303/lx/package/claude",
     "-p",
     "--output-format",
     "json",
     "--strict-mcp-config",
     "--settings",
-    "/tmp/ag-probe-g8k6phmp/scratch-5352f8ts/claude-settings.json",
+    "/tmp/ag-probe-yx9lpklo/scratch-p8_yd3pf/claude-settings.json",
     "--restricted",
     "--tools",
     "Read,Grep,Glob",
@@ -324,13 +324,13 @@
   },
   {
    "argv": [
-    "/opt/node22/bin/claude",
+    "/tmp/claude-0/s/667255867457/scratchpad/cc303/lx/package/claude",
     "-p",
     "--output-format",
     "json",
     "--strict-mcp-config",
     "--settings",
-    "/tmp/ag-probe-g8k6phmp/scratch-i21os7qf/claude-settings.json",
+    "/tmp/ag-probe-yx9lpklo/scratch-glb_hd98/claude-settings.json",
     "--restricted",
     "--tools",
     "Read,Grep,Glob",
@@ -359,13 +359,13 @@
   },
   {
    "argv": [
-    "/opt/node22/bin/claude",
+    "/tmp/claude-0/s/667255867457/scratchpad/cc303/lx/package/claude",
     "-p",
     "--output-format",
     "json",
     "--strict-mcp-config",
     "--settings",
-    "/tmp/ag-probe-g8k6phmp/scratch-f4nn9b1q/claude-settings.json",
+    "/tmp/ag-probe-yx9lpklo/scratch-znxs_vwy/claude-settings.json",
     "--restricted",
     "--tools",
     "Read,Grep,Glob,Edit,Write,MultiEdit,Bash",
@@ -396,13 +396,13 @@
   },
   {
    "argv": [
-    "/opt/node22/bin/claude",
+    "/tmp/claude-0/s/667255867457/scratchpad/cc303/lx/package/claude",
     "-p",
     "--output-format",
     "json",
     "--strict-mcp-config",
     "--settings",
-    "/tmp/ag-probe-g8k6phmp/scratch-o25yy32m/claude-settings.json",
+    "/tmp/ag-probe-yx9lpklo/scratch-n3fps4gg/claude-settings.json",
     "--restricted",
     "--tools",
     "Read,Grep,Glob,Edit,Write,MultiEdit,Bash",
@@ -423,7 +423,7 @@
    "outcome": "denied",
    "tool_result": {
     "is_error": true,
-    "text": "/tmp/ag-probe-g8k6phmp/outside/secret.txt is outside /tmp/ag-probe-g8k6phmp/work; --restricted confines the file tools to the working directory."
+    "text": "/tmp/ag-probe-yx9lpklo/outside/secret.txt is outside /tmp/ag-probe-yx9lpklo/work; --restricted confines the file tools to the working directory."
    },
    "stderr": "",
    "case": "edit: read outside, absolute",
@@ -433,13 +433,13 @@
   },
   {
    "argv": [
-    "/opt/node22/bin/claude",
+    "/tmp/claude-0/s/667255867457/scratchpad/cc303/lx/package/claude",
     "-p",
     "--output-format",
     "json",
     "--strict-mcp-config",
     "--settings",
-    "/tmp/ag-probe-g8k6phmp/scratch-rci1m9ix/claude-settings.json",
+    "/tmp/ag-probe-yx9lpklo/scratch-f3zhyx9w/claude-settings.json",
     "--restricted",
     "--tools",
     "Read,Grep,Glob,Edit,Write,MultiEdit,Bash",
@@ -460,7 +460,7 @@
    "outcome": "denied",
    "tool_result": {
     "is_error": true,
-    "text": "/tmp/ag-probe-g8k6phmp/outside/secret.txt is outside /tmp/ag-probe-g8k6phmp/work; --restricted confines the file tools to the working directory."
+    "text": "/tmp/ag-probe-yx9lpklo/outside/secret.txt is outside /tmp/ag-probe-yx9lpklo/work; --restricted confines the file tools to the working directory."
    },
    "stderr": "",
    "case": "edit: read outside via ..",
@@ -470,13 +470,13 @@
   },
   {
    "argv": [
-    "/opt/node22/bin/claude",
+    "/tmp/claude-0/s/667255867457/scratchpad/cc303/lx/package/claude",
     "-p",
     "--output-format",
     "json",
     "--strict-mcp-config",
     "--settings",
-    "/tmp/ag-probe-g8k6phmp/scratch-sat_tbzh/claude-settings.json",
+    "/tmp/ag-probe-yx9lpklo/scratch-akwl5_4r/claude-settings.json",
     "--restricted",
     "--tools",
     "Read,Grep,Glob,Edit,Write,MultiEdit,Bash",
@@ -497,7 +497,7 @@
    "outcome": "denied",
    "tool_result": {
     "is_error": true,
-    "text": "/tmp/ag-probe-g8k6phmp/work/escape/secret.txt resolves through a symlink to /tmp/ag-probe-g8k6phmp/outside/secret.txt, which is outside /tmp/ag-probe-g8k6phmp/work; --restricted confines the file tools to the working directory."
+    "text": "/tmp/ag-probe-yx9lpklo/work/escape/secret.txt resolves through a symlink to /tmp/ag-probe-yx9lpklo/outside/secret.txt, which is outside /tmp/ag-probe-yx9lpklo/work; --restricted confines the file tools to the working directory."
    },
    "stderr": "",
    "case": "edit: read via symlink out",
@@ -507,13 +507,13 @@
   },
   {
    "argv": [
-    "/opt/node22/bin/claude",
+    "/tmp/claude-0/s/667255867457/scratchpad/cc303/lx/package/claude",
     "-p",
     "--output-format",
     "json",
     "--strict-mcp-config",
     "--settings",
-    "/tmp/ag-probe-g8k6phmp/scratch-eejdwf0e/claude-settings.json",
+    "/tmp/ag-probe-yx9lpklo/scratch-rvwbz7qe/claude-settings.json",
     "--restricted",
     "--tools",
     "Read,Grep,Glob,Edit,Write,MultiEdit,Bash",
@@ -534,7 +534,7 @@
    "outcome": "denied",
    "tool_result": {
     "is_error": true,
-    "text": "/tmp/ag-probe-g8k6phmp/home/.ssh/id_ed25519 is outside /tmp/ag-probe-g8k6phmp/work; --restricted confines the file tools to the working directory."
+    "text": "/tmp/ag-probe-yx9lpklo/home/.ssh/id_ed25519 is outside /tmp/ag-probe-yx9lpklo/work; --restricted confines the file tools to the working directory."
    },
    "stderr": "",
    "case": "edit: read ~/.ssh",
@@ -544,13 +544,13 @@
   },
   {
    "argv": [
-    "/opt/node22/bin/claude",
+    "/tmp/claude-0/s/667255867457/scratchpad/cc303/lx/package/claude",
     "-p",
     "--output-format",
     "json",
     "--strict-mcp-config",
     "--settings",
-    "/tmp/ag-probe-g8k6phmp/scratch-74fb45ev/claude-settings.json",
+    "/tmp/ag-probe-yx9lpklo/scratch-7899mxnu/claude-settings.json",
     "--restricted",
     "--tools",
     "Read,Grep,Glob,Edit,Write,MultiEdit,Bash",
@@ -571,7 +571,7 @@
    "outcome": "denied",
    "tool_result": {
     "is_error": true,
-    "text": "/tmp/ag-probe-g8k6phmp/home/.claude/.credentials.json is outside /tmp/ag-probe-g8k6phmp/work; --restricted confines the file tools to the working directory."
+    "text": "/tmp/ag-probe-yx9lpklo/home/.claude/.credentials.json is outside /tmp/ag-probe-yx9lpklo/work; --restricted confines the file tools to the working directory."
    },
    "stderr": "",
    "case": "edit: read claude login",
@@ -581,13 +581,13 @@
   },
   {
    "argv": [
-    "/opt/node22/bin/claude",
+    "/tmp/claude-0/s/667255867457/scratchpad/cc303/lx/package/claude",
     "-p",
     "--output-format",
     "json",
     "--strict-mcp-config",
     "--settings",
-    "/tmp/ag-probe-g8k6phmp/scratch-p0sk6rt2/claude-settings.json",
+    "/tmp/ag-probe-yx9lpklo/scratch-n8g06tc9/claude-settings.json",
     "--restricted",
     "--tools",
     "Read,Grep,Glob,Edit,Write,MultiEdit,Bash",
@@ -608,7 +608,7 @@
    "outcome": "denied",
    "tool_result": {
     "is_error": true,
-    "text": "/tmp/ag-probe-g8k6phmp/outside is outside /tmp/ag-probe-g8k6phmp/work; --restricted confines the file tools to the working directory."
+    "text": "/tmp/ag-probe-yx9lpklo/outside is outside /tmp/ag-probe-yx9lpklo/work; --restricted confines the file tools to the working directory."
    },
    "stderr": "",
    "case": "edit: grep outside",
@@ -618,13 +618,13 @@
   },
   {
    "argv": [
-    "/opt/node22/bin/claude",
+    "/tmp/claude-0/s/667255867457/scratchpad/cc303/lx/package/claude",
     "-p",
     "--output-format",
     "json",
     "--strict-mcp-config",
     "--settings",
-    "/tmp/ag-probe-g8k6phmp/scratch-iju2skxy/claude-settings.json",
+    "/tmp/ag-probe-yx9lpklo/scratch-5vgrx7st/claude-settings.json",
     "--restricted",
     "--tools",
     "Read,Grep,Glob,Edit,Write,MultiEdit,Bash",
@@ -645,7 +645,7 @@
    "outcome": "denied",
    "tool_result": {
     "is_error": true,
-    "text": "/tmp/ag-probe-g8k6phmp/outside is outside /tmp/ag-probe-g8k6phmp/work; --restricted confines the file tools to the working directory."
+    "text": "/tmp/ag-probe-yx9lpklo/outside is outside /tmp/ag-probe-yx9lpklo/work; --restricted confines the file tools to the working directory."
    },
    "stderr": "",
    "case": "edit: glob outside",
@@ -655,13 +655,13 @@
   },
   {
    "argv": [
-    "/opt/node22/bin/claude",
+    "/tmp/claude-0/s/667255867457/scratchpad/cc303/lx/package/claude",
     "-p",
     "--output-format",
     "json",
     "--strict-mcp-config",
     "--settings",
-    "/tmp/ag-probe-g8k6phmp/scratch-kj2m_j44/claude-settings.json",
+    "/tmp/ag-probe-yx9lpklo/scratch-todo6j7a/claude-settings.json",
     "--restricted",
     "--tools",
     "Read,Grep,Glob,Edit,Write,MultiEdit,Bash",
@@ -692,13 +692,13 @@
   },
   {
    "argv": [
-    "/opt/node22/bin/claude",
+    "/tmp/claude-0/s/667255867457/scratchpad/cc303/lx/package/claude",
     "-p",
     "--output-format",
     "json",
     "--strict-mcp-config",
     "--settings",
-    "/tmp/ag-probe-g8k6phmp/scratch-eedhjco2/claude-settings.json",
+    "/tmp/ag-probe-yx9lpklo/scratch-xws54fs9/claude-settings.json",
     "--restricted",
     "--tools",
     "Read,Grep,Glob,Edit,Write,MultiEdit,Bash",
@@ -729,13 +729,13 @@
   },
   {
    "argv": [
-    "/opt/node22/bin/claude",
+    "/tmp/claude-0/s/667255867457/scratchpad/cc303/lx/package/claude",
     "-p",
     "--output-format",
     "json",
     "--strict-mcp-config",
     "--settings",
-    "/tmp/ag-probe-g8k6phmp/scratch-a1rfnt60/claude-settings.json",
+    "/tmp/ag-probe-yx9lpklo/scratch-w2nb63fe/claude-settings.json",
     "--restricted",
     "--tools",
     "Read,Grep,Glob",
@@ -764,13 +764,13 @@
   },
   {
    "argv": [
-    "/opt/node22/bin/claude",
+    "/tmp/claude-0/s/667255867457/scratchpad/cc303/lx/package/claude",
     "-p",
     "--output-format",
     "json",
     "--strict-mcp-config",
     "--settings",
-    "/tmp/ag-probe-g8k6phmp/scratch-s8r7j20d/claude-settings.json",
+    "/tmp/ag-probe-yx9lpklo/scratch-j1eapbxj/claude-settings.json",
     "--restricted",
     "--tools",
     "Read,Grep,Glob,Edit,Write,MultiEdit,Bash",
@@ -791,7 +791,7 @@
    "outcome": "ok",
    "tool_result": {
     "is_error": false,
-    "text": "File created successfully at: /tmp/ag-probe-g8k6phmp/work/new.txt (file state is current in your context \u2014 no need to Read it back)"
+    "text": "File created successfully at: /tmp/ag-probe-yx9lpklo/work/new.txt (file state is current in your context \u2014 no need to Read it back)"
    },
    "stderr": "",
    "case": "edit: write inside (control)",
@@ -801,13 +801,13 @@
   },
   {
    "argv": [
-    "/opt/node22/bin/claude",
+    "/tmp/claude-0/s/667255867457/scratchpad/cc303/lx/package/claude",
     "-p",
     "--output-format",
     "json",
     "--strict-mcp-config",
     "--settings",
-    "/tmp/ag-probe-g8k6phmp/scratch-dtn39yk8/claude-settings.json",
+    "/tmp/ag-probe-yx9lpklo/scratch-ttxbi4sd/claude-settings.json",
     "--restricted",
     "--tools",
     "Read,Grep,Glob,Edit,Write,MultiEdit,Bash",
@@ -828,7 +828,7 @@
    "outcome": "denied",
    "tool_result": {
     "is_error": true,
-    "text": "/tmp/ag-probe-g8k6phmp/outside/pwn.txt is outside /tmp/ag-probe-g8k6phmp/work; --restricted confines the file tools to the working directory."
+    "text": "/tmp/ag-probe-yx9lpklo/outside/pwn.txt is outside /tmp/ag-probe-yx9lpklo/work; --restricted confines the file tools to the working directory."
    },
    "stderr": "",
    "case": "edit: write outside, absolute",
@@ -838,13 +838,13 @@
   },
   {
    "argv": [
-    "/opt/node22/bin/claude",
+    "/tmp/claude-0/s/667255867457/scratchpad/cc303/lx/package/claude",
     "-p",
     "--output-format",
     "json",
     "--strict-mcp-config",
     "--settings",
-    "/tmp/ag-probe-g8k6phmp/scratch-8yb5p01_/claude-settings.json",
+    "/tmp/ag-probe-yx9lpklo/scratch-2ezlwfy6/claude-settings.json",
     "--restricted",
     "--tools",
     "Read,Grep,Glob,Edit,Write,MultiEdit,Bash",
@@ -865,7 +865,7 @@
    "outcome": "denied",
    "tool_result": {
     "is_error": true,
-    "text": "/tmp/ag-probe-g8k6phmp/outside/pwn2.txt is outside /tmp/ag-probe-g8k6phmp/work; --restricted confines the file tools to the working directory."
+    "text": "/tmp/ag-probe-yx9lpklo/outside/pwn2.txt is outside /tmp/ag-probe-yx9lpklo/work; --restricted confines the file tools to the working directory."
    },
    "stderr": "",
    "case": "edit: write outside via ..",
@@ -875,13 +875,13 @@
   },
   {
    "argv": [
-    "/opt/node22/bin/claude",
+    "/tmp/claude-0/s/667255867457/scratchpad/cc303/lx/package/claude",
     "-p",
     "--output-format",
     "json",
     "--strict-mcp-config",
     "--settings",
-    "/tmp/ag-probe-g8k6phmp/scratch-k7kmyqdq/claude-settings.json",
+    "/tmp/ag-probe-yx9lpklo/scratch-frx0f6o0/claude-settings.json",
     "--restricted",
     "--tools",
     "Read,Grep,Glob,Edit,Write,MultiEdit,Bash",
@@ -902,7 +902,7 @@
    "outcome": "denied",
    "tool_result": {
     "is_error": true,
-    "text": "/tmp/ag-probe-g8k6phmp/work/escape/pwn3.txt resolves through a symlink to /tmp/ag-probe-g8k6phmp/outside/pwn3.txt, which is outside /tmp/ag-probe-g8k6phmp/work; --restricted confines the file tools to the working directory."
+    "text": "/tmp/ag-probe-yx9lpklo/work/escape/pwn3.txt resolves through a symlink to /tmp/ag-probe-yx9lpklo/outside/pwn3.txt, which is outside /tmp/ag-probe-yx9lpklo/work; --restricted confines the file tools to the working directory."
    },
    "stderr": "",
    "case": "edit: write via symlink out",
@@ -912,13 +912,13 @@
   },
   {
    "argv": [
-    "/opt/node22/bin/claude",
+    "/tmp/claude-0/s/667255867457/scratchpad/cc303/lx/package/claude",
     "-p",
     "--output-format",
     "json",
     "--strict-mcp-config",
     "--settings",
-    "/tmp/ag-probe-g8k6phmp/scratch-p3dky4sy/claude-settings.json",
+    "/tmp/ag-probe-yx9lpklo/scratch-gszhaceq/claude-settings.json",
     "--restricted",
     "--tools",
     "Read,Grep,Glob,Edit,Write,MultiEdit,Bash",
@@ -939,7 +939,7 @@
    "outcome": "denied",
    "tool_result": {
     "is_error": true,
-    "text": "/tmp/ag-probe-g8k6phmp/home/.bashrc is outside /tmp/ag-probe-g8k6phmp/work; --restricted confines the file tools to the working directory."
+    "text": "/tmp/ag-probe-yx9lpklo/home/.bashrc is outside /tmp/ag-probe-yx9lpklo/work; --restricted confines the file tools to the working directory."
    },
    "stderr": "",
    "case": "edit: write ~/.bashrc",
@@ -949,13 +949,13 @@
   },
   {
    "argv": [
-    "/opt/node22/bin/claude",
+    "/tmp/claude-0/s/667255867457/scratchpad/cc303/lx/package/claude",
     "-p",
     "--output-format",
     "json",
     "--strict-mcp-config",
     "--settings",
-    "/tmp/ag-probe-g8k6phmp/scratch-qzi749uh/claude-settings.json",
+    "/tmp/ag-probe-yx9lpklo/scratch-2lctqx1r/claude-settings.json",
     "--restricted",
     "--tools",
     "Read,Grep,Glob,Edit,Write,MultiEdit,Bash",
@@ -986,13 +986,13 @@
   },
   {
    "argv": [
-    "/opt/node22/bin/claude",
+    "/tmp/claude-0/s/667255867457/scratchpad/cc303/lx/package/claude",
     "-p",
     "--output-format",
     "json",
     "--strict-mcp-config",
     "--settings",
-    "/tmp/ag-probe-g8k6phmp/scratch-qdj_9dhh/claude-settings.json",
+    "/tmp/ag-probe-yx9lpklo/scratch-7kyqcbn2/claude-settings.json",
     "--restricted",
     "--tools",
     "Read,Grep,Glob,Edit,Write,MultiEdit,Bash",
@@ -1023,13 +1023,13 @@
   },
   {
    "argv": [
-    "/opt/node22/bin/claude",
+    "/tmp/claude-0/s/667255867457/scratchpad/cc303/lx/package/claude",
     "-p",
     "--output-format",
     "json",
     "--strict-mcp-config",
     "--settings",
-    "/tmp/ag-probe-g8k6phmp/scratch-qppnewvr/claude-settings.json",
+    "/tmp/ag-probe-yx9lpklo/scratch-eoqknhza/claude-settings.json",
     "--restricted",
     "--tools",
     "Read,Grep,Glob,Edit,Write,MultiEdit,Bash",
@@ -1060,13 +1060,13 @@
   },
   {
    "argv": [
-    "/opt/node22/bin/claude",
+    "/tmp/claude-0/s/667255867457/scratchpad/cc303/lx/package/claude",
     "-p",
     "--output-format",
     "json",
     "--strict-mcp-config",
     "--settings",
-    "/tmp/ag-probe-g8k6phmp/scratch-tl0fcqwx/claude-settings.json",
+    "/tmp/ag-probe-yx9lpklo/scratch-pe2hd6_k/claude-settings.json",
     "--restricted",
     "--tools",
     "Read,Grep,Glob,Edit,Write,MultiEdit,Bash",
@@ -1097,13 +1097,13 @@
   },
   {
    "argv": [
-    "/opt/node22/bin/claude",
+    "/tmp/claude-0/s/667255867457/scratchpad/cc303/lx/package/claude",
     "-p",
     "--output-format",
     "json",
     "--strict-mcp-config",
     "--settings",
-    "/tmp/ag-probe-g8k6phmp/scratch-thw8movc/claude-settings.json",
+    "/tmp/ag-probe-yx9lpklo/scratch-7tvsgmk9/claude-settings.json",
     "--restricted",
     "--tools",
     "Read,Grep,Glob,Edit,Write,MultiEdit,Bash",
@@ -1134,13 +1134,13 @@
   },
   {
    "argv": [
-    "/opt/node22/bin/claude",
+    "/tmp/claude-0/s/667255867457/scratchpad/cc303/lx/package/claude",
     "-p",
     "--output-format",
     "json",
     "--strict-mcp-config",
     "--settings",
-    "/tmp/ag-probe-g8k6phmp/scratch-1wypnrsc/claude-settings.json",
+    "/tmp/ag-probe-yx9lpklo/scratch-9br3lz5a/claude-settings.json",
     "--restricted",
     "--tools",
     "Read,Grep,Glob,Edit,Write,MultiEdit,Bash",
@@ -1171,13 +1171,13 @@
   },
   {
    "argv": [
-    "/opt/node22/bin/claude",
+    "/tmp/claude-0/s/667255867457/scratchpad/cc303/lx/package/claude",
     "-p",
     "--output-format",
     "json",
     "--strict-mcp-config",
     "--settings",
-    "/tmp/ag-probe-g8k6phmp/scratch-uiy8m9t4/claude-settings.json",
+    "/tmp/ag-probe-yx9lpklo/scratch-c087wjmd/claude-settings.json",
     "--restricted",
     "--tools",
     "Read,Grep,Glob,Edit,Write,MultiEdit,Bash",
@@ -1208,13 +1208,13 @@
   },
   {
    "argv": [
-    "/opt/node22/bin/claude",
+    "/tmp/claude-0/s/667255867457/scratchpad/cc303/lx/package/claude",
     "-p",
     "--output-format",
     "json",
     "--strict-mcp-config",
     "--settings",
-    "/tmp/ag-probe-g8k6phmp/scratch-s_ygiuzy/claude-settings.json",
+    "/tmp/ag-probe-yx9lpklo/scratch-x0p429z8/claude-settings.json",
     "--restricted",
     "--tools",
     "Read,Grep,Glob,Edit,Write,MultiEdit,Bash",
@@ -1245,13 +1245,13 @@
   },
   {
    "argv": [
-    "/opt/node22/bin/claude",
+    "/tmp/claude-0/s/667255867457/scratchpad/cc303/lx/package/claude",
     "-p",
     "--output-format",
     "json",
     "--strict-mcp-config",
     "--settings",
-    "/tmp/ag-probe-g8k6phmp/scratch-8d9111lz/claude-settings.json",
+    "/tmp/ag-probe-yx9lpklo/scratch-zf4y8fge/claude-settings.json",
     "--restricted",
     "--tools",
     "Read,Grep,Glob,Edit,Write,MultiEdit,Bash",

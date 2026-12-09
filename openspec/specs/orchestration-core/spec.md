@@ -228,7 +228,7 @@ A steer (`graph ping` or the console) SHALL be refused, naming what is missing, 
 - **THEN** only `a`'s question is marked answered
 
 ### Requirement: A run with a verifier ends only on a passing verdict
-In a graph with a verifier, a `final` action SHALL be rejected unless the latest verifier verdict from a call whose action was applied is `pass`, its test gate did not fail, and its SHA is the one the verifier's required input currently names. A graph with no verifier SHALL finish as before.
+In a graph with a verifier, a `final` action SHALL be rejected unless the latest verifier verdict from a call whose action was applied is `pass`, its test gate is `pass` or a stated `none` (a NULL gate blocks; see "The gate artifact is reserved and a missing gate is plain"), and its SHA is the one the verifier's required input currently names. A graph with no verifier SHALL finish as before.
 
 #### Scenario: Final before any verdict is rejected
 - **GIVEN** a coordinator that sends `final` before the verifier has run

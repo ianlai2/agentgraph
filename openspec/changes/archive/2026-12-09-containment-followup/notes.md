@@ -28,3 +28,11 @@
 - **Watch out:**
   - the probe's control test command is now `python3 -m platform`, because `git` is refused at build;
   - the toy graph's implementer test command `python -m unittest` passes the new scope check.
+
+## 2026-12-09 11:45 UTC (after the archive; advisor review)
+- **Probe in a worktree layout.** An implementer's workdir is a git worktree whose `.git` is a file. A new `--worktree` mode and case show that claude refuses to repoint it, on both versions. Evidence is in `evidence/3.1-probe-summary.md`. The probe's classifier counts a tool error as `ok`, and that caveat is recorded there.
+- **Main specs:** two statements this change made false were fixed directly: the gate wording in `orchestration-core`, and the orphan-record location in an `agent-runners` scenario.
+- **D-away-21:** steering's item 7 asked for an image-name check on Windows before killing an orphan. It is deferred to `runner-hardening` with the pid-reuse race (risk 11), for time; Windows CI and a Windows orphan test already exist to build on. Meanwhile, the record can no longer be forged from a workdir (5.1).
+- **Partial:**
+  - Risk 9 is only half covered. Gemini at `edit` and `full` is refused without `--allow-unprobed`, but `read-only` gemini still gets `--skip-trust` and so may load a workdir's `.gemini/` settings.
+  - The test-command check reads only the program and the first argument. A prefix such as `python -u`, `uv run` or `npm run` still lets arguments appended at the `:*` supply code. This doesn't block, because a node with a test command already needs `--allow-full`.
