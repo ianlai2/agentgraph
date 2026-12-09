@@ -11,6 +11,7 @@ import shutil
 import tempfile
 from pathlib import Path
 
+import pytest
 from hypothesis import HealthCheck, settings
 from hypothesis import event as _event
 from hypothesis import strategies as st
@@ -50,6 +51,8 @@ class Mailbox(RuleBasedStateMachine):
         limits = fast_limits(clock=self.clock, max_attempts=MAX_ATTEMPTS, lease_seconds=LEASE, retry_base=1.0)
         self.orc = Orchestrator(nodes, str(self.dir / "m.db"), limits, runs_db=str(self.dir / "runs.db"))
         self.db = self.orc.store.db
+        for db in (self.db, self.orc.records.db):  # invariants, not durability: skip fsync (Windows CI was >60 s)
+            db.execute("PRAGMA synchronous=OFF")
         self.runs: list[str] = []
         self.held: list[tuple[str, str, list[tuple[int, int]]]] = []  # (agent, run, fence) per batch
         self.terminal: dict[int, str] = {}  # message id -> terminal status first seen
@@ -239,6 +242,7 @@ Mailbox.TestCase.settings = settings(
     suppress_health_check=[HealthCheck.too_slow],
 )
 TestMailboxInvariants = Mailbox.TestCase
+TestMailboxInvariants.pytestmark = [pytest.mark.timeout(300)]  # Windows runners are several times slower
 
 
 def test_stale_completion_after_reclaim_changes_nothing():
