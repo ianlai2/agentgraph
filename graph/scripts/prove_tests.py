@@ -1629,6 +1629,11 @@ MUTANTS += [
         ],
         platform="posix",
     ),
+    Mutant(
+        "gate-runs-in-the-implementers-worktree",
+        "tests/test_gate_reads.py::test_no_gate_reads_what_the_implementer_can_write",
+        [(HANDOFF_, "self._gate(repo.verifier(sha, strip=False), ctx)", "self._gate(repo.base / self.change_id, ctx)")],
+    ),
 ]
 
 # Test files with no mutant, and why. tests/test_prove_tests.py::test_every_test_file_has_a_mutant
