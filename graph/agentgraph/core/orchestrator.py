@@ -268,7 +268,10 @@ class Orchestrator:
             outcome, err, stopping = "cancelled", "workers stopped while the runner was working", True
         finally:
             hb.cancel()
-            await asyncio.gather(hb, return_exceptions=True)
+            try:
+                await asyncio.gather(hb, return_exceptions=True)
+            except asyncio.CancelledError:  # stopped while winding down: still record the call (C26)
+                stopping = True
             self._inflight.discard(ctx)
         wall = time.monotonic() - t0
         meta.setdefault("vendor", getattr(node.runner, "vendor", None))

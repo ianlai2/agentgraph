@@ -612,6 +612,17 @@ MUTANTS += [
         [("README.md", 'print(result["status"], result["result"])', 'print(result["status"])')],
     ),
     Mutant(
+        "stop-during-cleanup-drops-the-record",
+        "tests/core/test_run_records.py::test_a_stop_during_call_cleanup_still_records_the_call",
+        [
+            (
+                ORC,
+                "            except asyncio.CancelledError:  # stopped while winding down",
+                "            except ZeroDivisionError:  # stopped while winding down",
+            )
+        ],
+    ),
+    Mutant(
         "coordinator-can-wake-the-verifier",
         "tests/runners/test_toy_graph.py::test_only_the_implementer_can_wake_the_verifier",
         [

@@ -101,3 +101,45 @@ def test_a_call_in_flight_at_shutdown_is_still_recorded(make_orc):
     recs = records(orc, row["id"])
     assert len(recs) == row["calls"] == 3
     assert sorted(r["outcome"] for r in recs if r["agent"] == "slow") == ["cancelled"]
+
+
+def test_a_stop_during_call_cleanup_still_records_the_call(tmp_path):
+    """Second window (C26, seen on Windows CI): the runner has returned, and the workers are stopped
+    while the worker waits for its heartbeat to wind down. The record must still be written."""
+    import asyncio
+    import time
+
+    from agentgraph.core import Orchestrator
+
+    from .conftest import fast_limits
+
+    class SlowCleanup(Orchestrator):
+        async def _heartbeat(self, run_id, fence, ctx, why):
+            try:
+                await asyncio.sleep(3600)
+            except asyncio.CancelledError:
+                cleanup.set()
+                await asyncio.sleep(0.5)  # the worker is now awaiting this, inside its `finally`
+                raise
+
+    async def go():
+        global cleanup
+        cleanup = asyncio.Event()
+
+        def work(inp, ctx):
+            time.sleep(0.2)  # long enough for the heartbeat task to start
+            return act(final="ok")
+
+        orc = SlowCleanup([Node("a", FnRunner(work), "", can_finish=True)], str(tmp_path / "m.db"), fast_limits())
+        orc.start()
+        run_id = orc.start_run("g", "a")
+        await asyncio.wait_for(cleanup.wait(), 5)
+        await orc.stop()
+        calls = orc.store.db.execute("SELECT calls FROM runs WHERE id=?", (run_id,)).fetchone()["calls"]
+        n = len(records(orc, run_id))
+        orc.store.close()
+        orc.records.close()
+        return calls, n
+
+    calls, n = asyncio.run(go())
+    assert calls == n == 1
