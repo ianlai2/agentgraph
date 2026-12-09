@@ -118,3 +118,18 @@ def test_registry_writes_from_many_threads_are_not_lost(repo, monkeypatch):
     for t in threads:
         t.join()
     assert sorted(wt._created()) == sorted(str(p) for p in paths)
+
+
+def test_git_stderr_is_redacted_in_errors(repo):
+    """Runner hardening 4.1: git echoes what it was given in its errors, and agentgraph raised that text as it was.
+    Both git helpers redact it now."""
+    from agentgraph.core import RunnerError
+    from agentgraph.runners import handoff, worktree
+
+    key = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2"
+    with pytest.raises(RuntimeError) as e:
+        worktree._git(repo, "checkout", key)
+    assert key not in str(e.value) and "[redacted]" in str(e.value)
+    with pytest.raises(RunnerError) as e2:
+        handoff._git(repo, "checkout", key)
+    assert key not in str(e2.value) and "[redacted]" in str(e2.value)

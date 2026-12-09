@@ -151,3 +151,68 @@ def test_an_event_written_during_a_poll_is_reported_exactly_once(store, ntfy, at
 def test_off_without_a_topic(monkeypatch, store):
     monkeypatch.delenv("NTFY_TOPIC", raising=False)
     assert Notifier.from_env(store.path) is None
+
+
+def test_a_failed_send_is_retried_not_skipped(store):
+    """Runner hardening 4.2: the cursor moved past every polled item before it was sent, so one failed POST lost
+    the question for good. It moves past an item only once the item was sent."""
+    got: list[str] = []
+    calls = {"n": 0}
+
+    class Flaky(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            calls["n"] += 1
+            if calls["n"] == 1:
+                self.send_response(503)
+                self.end_headers()
+                return
+            got.append(body["title"])
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        def log_message(self, *_):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Flaky)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        rid = Control(store).start_run("g", "planner")
+        url = f"http://127.0.0.1:{server.server_address[1]}"
+        run_for(Notifier(store.path, "t", server=url, interval=0.05), 0.6, during=lambda: ask(store, rid, "which?"))
+    finally:
+        server.shutdown()
+    assert got == ["planner needs you"]
+
+
+def test_agent_text_is_redacted_before_it_leaves(store, ntfy):
+    """An agent's question goes to a third-party server: a token in it is redacted first (runner hardening 4.2)."""
+    url, got = ntfy
+    key = "sk-" + "Z9y8X7w6V5u4T3s2R1q0"
+    rid = Control(store).start_run("g", "planner")
+    run_for(Notifier(store.path, "t", server=url, interval=0.05), 0.5, during=lambda: ask(store, rid, f"use {key}?"))
+    assert got and all(key not in json.dumps(g["body"]) for g in got)
+    assert "[redacted]" in got[0]["body"]["message"]
+
+
+@pytest.mark.parametrize("server", ["http://ntfy.example.com", "ftp://ntfy.example.com", "ntfy.example.com"])
+def test_a_server_that_is_not_https_is_refused(store, monkeypatch, server, capsys):
+    """The topic and token travel to the server: plain http only to this machine (runner hardening 4.2)."""
+    with pytest.raises(ValueError, match="https"):
+        Notifier(store.path, "t", server=server)
+    monkeypatch.setenv("NTFY_TOPIC", "t")
+    monkeypatch.setenv("NTFY_SERVER", server)
+    assert Notifier.from_env(store.path) is None
+    assert "https" in capsys.readouterr().out
+
+
+def test_a_run_that_ended_without_a_test_gate_has_no_pass_mark(store, ntfy):
+    """Steering's addendum, point 1: a run that ended without a test gate is inconclusive; its notification must
+    not read as a pass."""
+    url, got = ntfy
+    rid = Control(store).start_run("ship it", "planner")
+    log = lambda: store.log(rid, "orchestrator", "done", "[inconclusive: no test gate ran] shipped")  # noqa: E731
+    run_for(Notifier(store.path, "t", server=url, interval=0.05), 0.5, during=log)
+    (body,) = [g["body"] for g in got]
+    assert "white_check_mark" not in body["tags"] and "no test gate" in body["title"]

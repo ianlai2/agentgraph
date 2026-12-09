@@ -14,16 +14,34 @@ Config (environment):
   PUBLIC_URL   console URL; tapping a notification opens the run there
 
 Notifications carry the run id, the goal and the agent's question, never the
-console token.
+console token. Their text is redacted, the server must be https (plain http only to
+this machine), and an item that fails to send is retried on the next poll
+(runner hardening 4.2).
 """
 
 import asyncio
 import json
 import os
 import sqlite3
+import urllib.parse
 import urllib.request
 
 from .core import HUMAN
+from .core.orchestrator import INCONCLUSIVE
+from .core.redaction import redact
+
+LOOPBACK = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+def server_problem(server: str) -> str | None:
+    """Why this ntfy server may not get the topic and token, or None: it must be https, unless it is on this
+    machine, where plain http never leaves it."""
+    url = urllib.parse.urlsplit(server)
+    if url.scheme == "https" and url.hostname:
+        return None
+    if url.scheme == "http" and url.hostname in LOOPBACK:
+        return None
+    return f"NTFY_SERVER {server!r} is not an https:// URL (plain http is allowed only to this machine)"
 
 
 class Notifier:
@@ -36,6 +54,8 @@ class Notifier:
         token: str | None = None,
         interval: float = 2.0,
     ):
+        if why := server_problem(server):
+            raise ValueError(why)
         self.db_path, self.topic, self.server = db_path, topic, server.rstrip("/")
         self.public_url, self.token, self.interval = public_url.rstrip("/"), token, interval
 
@@ -44,13 +64,11 @@ class Notifier:
         topic = os.environ.get("NTFY_TOPIC")
         if not topic:
             return None
-        return cls(
-            db_path,
-            topic,
-            os.environ.get("NTFY_SERVER", "https://ntfy.sh"),
-            os.environ.get("PUBLIC_URL", ""),
-            os.environ.get("NTFY_TOKEN"),
-        )
+        server = os.environ.get("NTFY_SERVER", "https://ntfy.sh")
+        if why := server_problem(server):
+            print(f"notifications: off ({why})", flush=True)
+            return None
+        return cls(db_path, topic, server, os.environ.get("PUBLIC_URL", ""), os.environ.get("NTFY_TOKEN"))
 
     def _db(self):
         db = sqlite3.connect(self.db_path)
@@ -60,8 +78,8 @@ class Notifier:
     def _send(self, title: str, message: str, priority: int, tags: list[str], run_id: str):
         body = {
             "topic": self.topic,
-            "title": title[:250],
-            "message": message[:3500],
+            "title": redact(title, limit=250),  # agent text going to a third party (runner hardening 4.2)
+            "message": redact(message, limit=3500),
             "priority": priority,
             "tags": tags,
         }
@@ -76,6 +94,8 @@ class Notifier:
             r.read()
 
     def poll_once(self, last_msg: int, last_evt: int) -> tuple[int, int, list[tuple]]:
+        """New items since the cursors, and the cursors past all of them. Each item ends with the cursors to
+        keep once it is sent, so a failed send is retried by the next poll."""
         db = self._db()
         try:
             # Take the high-water mark first and scan only up to it: an event written after this
@@ -95,6 +115,7 @@ class Notifier:
                         4,
                         ["raising_hand"],
                         m["run_id"],
+                        (last_msg, last_evt),
                     )
                 )
             for e in db.execute(
@@ -103,8 +124,12 @@ class Notifier:
                 " AND e.kind IN ('done','failed','stalled') ORDER BY e.id",
                 (last_evt, mx),
             ):
-                prio, tag = (3, "white_check_mark") if e["kind"] == "done" else (4, "warning")
-                out.append((f"Run {e['kind']}: {e['goal'][:80]}", e["detail"] or "", prio, [tag], e["run_id"]))
+                prio, tag, kind = (3, "white_check_mark", "done") if e["kind"] == "done" else (4, "warning", e["kind"])
+                if kind == "done" and (e["detail"] or "").startswith(INCONCLUSIVE):  # no pass mark (addendum, 1)
+                    tag, kind = "grey_question", "done, no test gate ran"
+                out.append(
+                    (f"Run {kind}: {e['goal'][:80]}", e["detail"] or "", prio, [tag], e["run_id"], (last_msg, e["id"]))
+                )
             return last_msg, max(last_evt, mx), out
         finally:
             db.close()
@@ -120,11 +145,15 @@ class Notifier:
         while True:
             await asyncio.sleep(self.interval)
             try:
-                last_msg, last_evt, items = await asyncio.to_thread(self.poll_once, last_msg, last_evt)
-                for item in items:
+                new_msg, new_evt, items = await asyncio.to_thread(self.poll_once, last_msg, last_evt)
+                for *item, cursors in items:
                     try:
                         await asyncio.to_thread(self._send, *item)
                     except Exception as e:  # noqa: BLE001 - never let alerts break the server
-                        print(f"notify: send failed: {e!r}")
+                        print(f"notify: send failed, retrying on the next poll: {redact(repr(e))}")
+                        break  # the cursors stay before this item (runner hardening 4.2)
+                    last_msg, last_evt = cursors
+                else:
+                    last_msg, last_evt = new_msg, new_evt
             except Exception as e:  # noqa: BLE001
                 print(f"notify: poll failed: {e!r}")

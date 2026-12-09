@@ -250,7 +250,7 @@ MUTANTS += [
     Mutant(
         "no-redaction",
         "tests/runners/test_env.py::test_redaction_of_token_shapes_and_secret_values",
-        [(ENV, 'out = _TOKEN_SHAPES.sub("[redacted]", out)', "out = out")],
+        [("agentgraph/core/redaction.py", 'out = _TOKEN_SHAPES.sub("[redacted]", out)', "out = out")],
     ),
     Mutant(
         "prompt-not-on-stdin",
@@ -1459,6 +1459,56 @@ MUTANTS += [
                 """return self._finish(run_id, "done", action["final"])""",
             )
         ],
+    ),
+    Mutant(
+        "runner-exception-stored-unredacted",
+        "tests/core/test_run_records.py::test_a_runners_exception_text_is_redacted_before_it_is_stored",
+        [
+            (ORC, 'f"{type(e).__name__}: {redact(str(e))}"', 'f"{type(e).__name__}: {e}"'),
+            (ORC, "redact(repr(e))", "repr(e)"),
+        ],
+    ),
+    Mutant(
+        "git-stderr-unredacted",
+        "tests/runners/test_worktree.py::test_git_stderr_is_redacted_in_errors",
+        [
+            (
+                WT,
+                """raise RuntimeError(redact(f"git {' '.join(args)} failed: {res.stderr.strip()}"))""",
+                """raise RuntimeError(f"git {' '.join(args)} failed: {res.stderr.strip()}")""",
+            )
+        ],
+    ),
+    Mutant(
+        "handoff-git-stderr-unredacted",
+        "tests/runners/test_worktree.py::test_git_stderr_is_redacted_in_errors",
+        [
+            (
+                HANDOFF_,
+                "raise RunnerError(redact(msg, limit=400))",
+                "raise RunnerError(msg)",
+            )
+        ],
+    ),
+    Mutant(
+        "notify-skips-a-failed-send",
+        "tests/test_notify.py::test_a_failed_send_is_retried_not_skipped",
+        [(NOTIFY, "break  # the cursors stay", "continue  # the cursors stay")],
+    ),
+    Mutant(
+        "notify-sends-agent-text-unredacted",
+        "tests/test_notify.py::test_agent_text_is_redacted_before_it_leaves",
+        [(NOTIFY, "redact(message, limit=3500)", "message[:3500]")],
+    ),
+    Mutant(
+        "notify-takes-any-server",
+        "tests/test_notify.py::test_a_server_that_is_not_https_is_refused",
+        [(NOTIFY, '    if url.scheme == "https" and url.hostname:\n        return None', "    return None")],
+    ),
+    Mutant(
+        "notify-marks-an-inconclusive-run-as-passed",
+        "tests/test_notify.py::test_a_run_that_ended_without_a_test_gate_has_no_pass_mark",
+        [(NOTIFY, ".startswith(INCONCLUSIVE)", '.startswith("\\0")')],
     ),
 ]
 

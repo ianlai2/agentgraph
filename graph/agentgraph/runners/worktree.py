@@ -43,7 +43,7 @@ NO_REPO_CODE = ("-c", f"core.hooksPath={os.devnull}", "-c", "core.fsmonitor=fals
 def _git(repo: Path, *args: str) -> str:
     res = subprocess.run(["git", *NO_REPO_CODE, "-C", str(repo), *args], capture_output=True, text=True)
     if res.returncode != 0:
-        raise RuntimeError(f"git {' '.join(args)} failed: {redact(res.stderr.strip())}")
+        raise RuntimeError(redact(f"git {' '.join(args)} failed: {res.stderr.strip()}"))  # git echoes its input
     return res.stdout.strip()
 
 

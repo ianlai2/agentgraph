@@ -144,3 +144,26 @@ def test_a_stop_during_call_cleanup_still_records_the_call(tmp_path):
     row, n = asyncio.run(go())
     assert row["calls"] == n == 1
     assert (row["status"], row["result"]) == ("done", "ok")  # the applied action's final is not lost
+
+
+def test_a_runners_exception_text_is_redacted_before_it_is_stored(make_orc):
+    """Runner hardening 4.1: a runner's exception text went into the run record, the message's error and the event
+    log as it was. A CLI that echoes a token in its error (or an agent that prints one) leaked it there."""
+    from agentgraph.core import RunnerError
+
+    key = "sk-" + "a1B2c3D4e5F6g7H8i9J0"
+
+    def leaks(inp, ctx):
+        raise RunnerError(f"request failed with key {key}")
+
+    def crashes(inp, ctx):
+        raise ValueError(f"unexpected: {key}")
+
+    for fn in (leaks, crashes):
+        orc = make_orc([Node("a", FnRunner(fn), "", can_finish=True)], max_attempts=1)
+        row = drive(orc, "g", "a", timeout=5)
+        stored = [r["detail"] for r in records(orc, row["id"])]
+        stored += [r["error"] or "" for r in orc.store.db.execute("SELECT error FROM messages")]
+        stored += [r["detail"] or "" for r in orc.store.db.execute("SELECT detail FROM events")]
+        assert any("[redacted]" in s for s in stored), stored
+        assert not any(key in s for s in stored), stored

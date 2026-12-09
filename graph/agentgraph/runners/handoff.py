@@ -46,7 +46,8 @@ _GIT_IDENTITY_ENV = ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME"
 def _git(cwd: Path, *args: str, env: dict[str, str] | None = None) -> str:
     res = subprocess.run(["git", *NO_REPO_CODE, "-C", str(cwd), *args], capture_output=True, text=True, env=env)
     if res.returncode != 0:
-        raise RunnerError(f"git {' '.join(args)} failed: {redact(res.stderr.strip(), limit=300)}")
+        msg = f"git {' '.join(args)} failed: {res.stderr.strip()}"
+        raise RunnerError(redact(msg, limit=400))  # git echoes its input, a token included
     return res.stdout.strip()
 
 

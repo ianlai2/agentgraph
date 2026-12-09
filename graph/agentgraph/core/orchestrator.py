@@ -11,6 +11,7 @@ from pathlib import Path
 
 from .control import HUMAN, Control, _enqueue, missing_inputs
 from .records import RunRecords
+from .redaction import redact
 from .store import Store
 from .types import (
     AgentInput,
@@ -340,10 +341,10 @@ class Orchestrator:
             meta = dict(res.meta or {})
             action = self._validate(node, res.action, run_id, meta)
             outcome = "ok"
-        except RunnerFailure as e:
-            outcome, err = e.outcome, f"{type(e).__name__}: {e}"
+        except RunnerFailure as e:  # redacted: a CLI may echo a token in its error (runner hardening 4.1)
+            outcome, err = e.outcome, f"{type(e).__name__}: {redact(str(e))}"
         except Exception as e:  # noqa: BLE001 - an unexpected runner crash is a retryable runner error
-            outcome, err = "runner_error", repr(e)
+            outcome, err = "runner_error", redact(repr(e))
         except asyncio.CancelledError:  # workers stopping: record the call, then let the task end
             outcome, err, stopping = "cancelled", "workers stopped while the runner was working", True
         finally:
