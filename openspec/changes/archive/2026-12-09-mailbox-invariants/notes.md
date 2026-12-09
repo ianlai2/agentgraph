@@ -8,6 +8,7 @@ check at the highest layer that works.
 | # | Date | Source | Class | What happened | Check added |
 |---|---|---|---|---|---|
 | C39 | 2026-12-09 | self | checked only under the mutant | A new machine rule was run only against the mutant, where an assertion fired first; on clean code it raised `ValueError` cancelling an ended run. Caught by `prove_tests.py`, which runs clean first. | None new: `prove_tests.py --only` already refuses a clean failure. Run clean before mutant by hand too. |
+| C40 | 2026-12-09 | CI + check-all | the derandomized search depends on the test file's source | Windows CI timed out at 60 s (fsync per commit). The test-only fix (`synchronous=OFF`, a 300 s timeout) changed the file, so Hypothesis explored other sequences and `mbx-dead-letter-one-attempt-early` survived three times out of three. | Rule `fail_and_retry` makes repeated attempts likely, plus a named sequence `test_a_message_is_dead_only_after_its_last_attempt`. All 7 mutants killed again. Lesson: pin each invariant's separating case as a named test; the machine is a search, not a guarantee. |
 
 ## Decisions
 
@@ -25,3 +26,7 @@ check at the highest layer that works.
 - Flake question: all 7 `mbx-*` mutants killed in 3 parallel rounds (21 of 21). It did not recur.
 - `check-all`: 325 passed, 164 of 164 mutants, 85 repo tests. Tasks 1.1 to 1.3 ticked.
 - Next: 2.1 evidence, 2.2 retro, archive.
+
+## 2026-12-09 12:20 UTC — after the archive
+- CI at `598ba3d`: Windows timed out in the state machine (60 s per test). Fixed test-side only (C40). The machine runs in 7.6 s locally.
+- `mbx-dead-letter-one-attempt-early` then survived (C40) and is killed again. Two named sequences now pin the two cases the search found only by chance.

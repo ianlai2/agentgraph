@@ -196,6 +196,15 @@ class Mailbox(RuleBasedStateMachine):
             else:
                 assert after[mid]["status"] == "leased" and after[mid]["lease_until"] > self.clock()
 
+    @precondition(lambda self: self.held)
+    @rule(i=st.integers(0, 9))
+    def fail_and_retry(self, i):
+        """A worker fails with retry, the backoff passes, and its agent claims again: the next attempt."""
+        agent = self.held[i % len(self.held)][0]
+        self.fail(i, True)
+        self.clock.advance(LEASE + 1)
+        self.claim(agent)
+
     # ---- invariants ---------------------------------------------------------
     @invariant()
     def statuses_are_known_and_terminal_ones_never_change(self):
@@ -242,7 +251,7 @@ Mailbox.TestCase.settings = settings(
     suppress_health_check=[HealthCheck.too_slow],
 )
 TestMailboxInvariants = Mailbox.TestCase
-TestMailboxInvariants.pytestmark = [pytest.mark.timeout(300)]  # Windows runners are several times slower
+TestMailboxInvariants.pytestmark = [pytest.mark.timeout(300)]  # type: ignore[attr-defined]  # Windows CI is slower
 
 
 def test_stale_completion_after_reclaim_changes_nothing():
@@ -272,5 +281,22 @@ def test_a_failure_after_the_run_is_cancelled_changes_nothing():
         m.fail(0, False)  # asserts the stale failure changed nothing
         m.statuses_are_known_and_terminal_ones_never_change()
         assert [r["status"] for r in m.rows()] == ["cancelled"]
+    finally:
+        m.teardown()
+
+
+def test_a_message_is_dead_only_after_its_last_attempt():
+    """Retried failures dead-letter on attempt MAX_ATTEMPTS, not one before (pinned: the derandomized search
+    depends on this file's source, so it may stop reaching a case after an unrelated edit)."""
+    m = Mailbox()
+    try:
+        m.start("a")
+        m.claim("a")
+        for _ in range(MAX_ATTEMPTS - 1):
+            m.fail_and_retry(0)  # asserts each failure before the last keeps the lease
+            m.dead_only_after_the_last_attempt_or_a_missing_input()
+        assert [r["attempts"] for r in m.rows()] == [MAX_ATTEMPTS]
+        m.fail(0, True)
+        assert [r["status"] for r in m.rows()] == ["dead"]
     finally:
         m.teardown()
