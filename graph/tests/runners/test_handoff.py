@@ -99,7 +99,7 @@ def test_verifier_runs_in_a_read_only_checkout_of_the_handed_off_sha(repo):
     verdict = {"key": VERDICT, "content": "pass: tests green"}
     inner = Inner(look, action={"send": [{"to": "coord", "content": "ok"}], "artifacts": [verdict]})
     arts = {HANDOFF: json.dumps({"branch": "c1", "sha": sha})}
-    res = VerifierHandoff(inner).run(inp(arts), RunContext("r1", "ver", 1, str(repo)))
+    res = VerifierHandoff(inner, change_id="c1").run(inp(arts), RunContext("r1", "ver", 1, str(repo)))
     assert seen == {"head": sha, "text": "W = 3\n", "writable": False}
     assert res.meta["sha"] == sha and res.meta["verdict"] == "pass"
 
@@ -117,14 +117,14 @@ def test_verifier_refuses_a_bad_handoff_before_checking_anything_out(repo, artif
     """A missing handoff is a missing precondition (never retried); a bad one is an invalid action."""
     inner = Inner()
     with pytest.raises(error) as got:
-        VerifierHandoff(inner).run(inp(artifacts), RunContext("r1", "ver", 1, str(repo)))
+        VerifierHandoff(inner, change_id="main").run(inp(artifacts), RunContext("r1", "ver", 1, str(repo)))
     assert type(got.value) is error
     assert inner.seen == [] and not (repo / ".worktrees").exists()
 
 
 def test_the_verifier_declares_the_handoff_it_needs():
     """The orchestrator reads this to refuse sends to the verifier, and calls of it, without a handoff."""
-    assert VerifierHandoff(Inner()).requires == {HANDOFF: ["branch", "sha"]}
+    assert VerifierHandoff(Inner(), change_id="main").requires == {HANDOFF: ["branch", "sha"]}
 
 
 def test_wrappers_share_the_cancel_event(repo):
@@ -137,7 +137,7 @@ def test_wrappers_share_the_cancel_event(repo):
 def test_wrappers_keep_the_safety_gates():
     """The vendor gate and the full-permission opt-in read these attributes off the runner."""
     impl = ImplementerHandoff(Inner(), "c3")
-    ver = VerifierHandoff(Inner())
+    ver = VerifierHandoff(Inner(), change_id="main")
     assert (impl.name, impl.vendor, impl.permission) == ("inner-cli", "acme", "edit")
     assert impl.command(RunContext("<dry-run>", "impl"), "<scratch>").argv[0] == "claude"
     nodes = [
@@ -157,7 +157,7 @@ def test_wrappers_keep_the_safety_gates():
 def test_a_verdict_that_is_neither_pass_nor_fail_is_recorded_as_unclear(repo):
     sha = git(repo, "rev-parse", "HEAD")
     inner = Inner(action={"artifacts": [{"key": VERDICT, "content": "looks fine to me"}]})
-    res = VerifierHandoff(inner).run(
+    res = VerifierHandoff(inner, change_id="main").run(
         inp({HANDOFF: json.dumps({"branch": "main", "sha": sha})}), RunContext("r1", "ver", 1, str(repo))
     )
     assert res.meta["verdict"] == "unclear"
@@ -194,7 +194,7 @@ def test_verifier_runs_the_test_gate_itself_and_shows_the_agent(repo, check, gat
 
     inner = Spy(action={"artifacts": [{"key": VERDICT, "content": "pass: fine"}]})
     cmd = [sys.executable, "check.py"]
-    res = VerifierHandoff(inner, test_command=cmd).run(
+    res = VerifierHandoff(inner, test_command=cmd, change_id="main").run(
         inp({HANDOFF: json.dumps({"branch": "main", "sha": sha})}), RunContext("r1", "ver", 1, str(repo))
     )
     assert res.meta["gate_result"] == gate
@@ -233,7 +233,7 @@ def test_a_verifier_checkout_has_no_agent_tool_configuration(repo):
         seen["present"] = sorted(t for t in tops if (wd / t).exists())
         seen["code"] = (wd / "sub" / "code.py").read_text()
 
-    res = VerifierHandoff(Inner(look)).run(
+    res = VerifierHandoff(Inner(look), change_id="c1").run(
         inp({HANDOFF: json.dumps({"branch": "c1", "sha": sha})}), RunContext("r1", "ver", 1, str(repo))
     )
     assert seen == {"head": sha, "present": [], "code": "X = 1\n"}  # HEAD is still exactly the SHA
@@ -263,7 +263,7 @@ def test_the_test_gate_runs_with_a_throwaway_home(repo, tmp_path, monkeypatch):
     git(repo, "commit", "-qm", "gate")
     sha = git(repo, "rev-parse", "HEAD")
     inner = Inner(action={"artifacts": [{"key": VERDICT, "content": "pass: fine"}]})
-    res = VerifierHandoff(inner, test_command=[sys.executable, "check.py"]).run(
+    res = VerifierHandoff(inner, test_command=[sys.executable, "check.py"], change_id="main").run(
         inp({HANDOFF: json.dumps({"branch": "main", "sha": sha})}), RunContext("r1", "ver", 1, str(repo))
     )
     assert res.meta["gate_result"] == "pass"
@@ -327,7 +327,7 @@ def test_the_verifier_accepts_the_branch_head(repo):
 def test_the_vendor_gate_takes_the_role_from_the_runner():
     """Review risk 8: the gate keyed on the node's `role` label, so an unlabelled verifier skipped it."""
     impl = Node("impl", ImplementerHandoff(Inner(), "c1"), "")  # no role labels at all
-    ver = Node("ver", VerifierHandoff(Inner()), "")
+    ver = Node("ver", VerifierHandoff(Inner(), change_id="main"), "")
     with pytest.raises(ValueError, match="different vendor"):
         check_graph([impl, ver], Limits())
     check_graph([impl, ver], Limits(allow_same_vendor=True))
@@ -358,7 +358,7 @@ def test_the_gate_cannot_change_what_the_agent_reviews(repo):
         seen["model"] = (wd / "model.py").read_text()
         seen["dirty"] = git(wd, "status", "--porcelain", "--untracked-files=all")
 
-    res = VerifierHandoff(Inner(look), test_command=[sys.executable, "gate.py"]).run(
+    res = VerifierHandoff(Inner(look), test_command=[sys.executable, "gate.py"], change_id="main").run(
         inp({HANDOFF: json.dumps({"branch": "main", "sha": sha})}), RunContext("r1", "ver", 1, str(repo))
     )
     assert res.meta["gate_result"] == "pass"
@@ -444,3 +444,14 @@ def test_without_a_test_command_the_verifier_sees_no_gate_and_records_none(repo)
     assert "gate" not in shown
     assert res.meta["gate_result"] == "none"
     assert "gate" in VerifierHandoff.produces
+
+
+def test_a_verifier_must_name_the_change_it_verifies():
+    """Steering's re-review, risk 14: with `change_id` optional, a handoff naming any existing branch was
+    checked against that branch's head and passed. A verifier now always names its change."""
+    with pytest.raises(TypeError):
+        VerifierHandoff(Inner())  # type: ignore[call-arg]
+    for bad in ("", "../main", "Main Branch"):
+        with pytest.raises(ValueError, match="change"):
+            VerifierHandoff(Inner(), change_id=bad)
+    assert VerifierHandoff(Inner(), change_id="toy-change").change_id == "toy-change"

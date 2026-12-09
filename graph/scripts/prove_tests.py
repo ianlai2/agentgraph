@@ -834,7 +834,7 @@ MUTANTS += [
     Mutant(
         "verifier-accepts-any-branch",
         "tests/runners/test_handoff.py::test_the_verifier_checks_the_handoff_against_the_branch_head",
-        [("agentgraph/runners/handoff.py", "if self.change_id and branch != self.change_id:", "if False:")],
+        [("agentgraph/runners/handoff.py", "if branch != self.change_id:", "if False:")],
     ),
     Mutant(
         "verifier-accepts-a-stale-sha",
@@ -1120,6 +1120,11 @@ MUTANTS += [
         "orchestrator-gives-jobs-no-state-dir",
         "tests/runners/test_job.py::test_successful_job_reports_metrics",
         [(ORC, ", gpu_left, state_dir=self.state_dir)", ", gpu_left)")],
+    ),
+    Mutant(
+        "verifier-change-id-optional",
+        "tests/runners/test_handoff.py::test_a_verifier_must_name_the_change_it_verifies",
+        [(HANDOFF_, 'if not CHANGE_ID.fullmatch(change_id or ""):', "if False:")],
     ),
 ]
 

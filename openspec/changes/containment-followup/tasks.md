@@ -18,7 +18,7 @@
 ## 5. Jobs and handoffs (risks 10 and 14)
 
 - [x] 5.1 The job pidfile lives in agentgraph's state directory, not the job's workdir
-- [ ] 5.2 `VerifierHandoff` requires `change_id`
+- [x] 5.2 `VerifierHandoff` requires `change_id`
 
 ## 6. Finish
 

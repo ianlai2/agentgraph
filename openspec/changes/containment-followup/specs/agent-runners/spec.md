@@ -39,3 +39,11 @@ A job's orphan record SHALL be written to agentgraph's state directory, not to a
 - **GIVEN** a running job
 - **WHEN** its record is written
 - **THEN** no record file is in the job's working directory
+
+### Requirement: A verifier names the change it verifies
+`VerifierHandoff` SHALL require a `change_id`, so a handoff naming another existing branch is refused.
+
+#### Scenario: A verifier without a change id is refused
+- **GIVEN** a `VerifierHandoff` built without `change_id`
+- **WHEN** it is constructed
+- **THEN** it raises

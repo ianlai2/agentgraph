@@ -5,7 +5,7 @@ Wrap any runner:
     ImplementerHandoff(inner, change_id)  runs `inner` in the change's worktree (under the node's
         workdir, a git repo), commits whatever it changed as `agentgraph`, and adds a `handoff`
         artifact {"branch", "sha"} to its action.
-    VerifierHandoff(inner, test_command)  declares that it needs the `handoff` artifact (`requires`, so
+    VerifierHandoff(inner, test_command, change_id=...)  declares that it needs the `handoff` artifact (`requires`, so
         the orchestrator refuses to message or call it without one), reads it, checks the SHA, makes a fresh
         read-only checkout of exactly that commit, runs the test command there itself (the objective
         gate, recorded as `gate_result` and shown to the agent as a `gate` artifact), then runs `inner`
@@ -131,11 +131,14 @@ class VerifierHandoff(_Wrapper):
         inner: Any,
         test_command: list[str] | None = None,
         test_timeout: float = 300.0,
-        change_id: str | None = None,
+        *,
+        change_id: str,
     ):
         super().__init__(inner)
+        if not CHANGE_ID.fullmatch(change_id or ""):
+            raise ValueError(f"a verifier must name the change it verifies; {change_id!r} is not a change id")
         self.test_command, self.test_timeout = test_command, test_timeout
-        self.change_id = change_id  # when set, the handoff must name this change's branch
+        self.change_id = change_id  # the handoff must name this change's branch (followup 5.2)
 
     @property
     def runs_agent_code(self) -> bool:
@@ -165,7 +168,7 @@ class VerifierHandoff(_Wrapper):
         branch = handoff.get("branch")
         if not isinstance(branch, str) or not CHANGE_ID.fullmatch(branch):
             raise InvalidAction(f"the {HANDOFF!r} artifact names no valid branch (got {str(branch)[:40]!r})")
-        if self.change_id and branch != self.change_id:
+        if branch != self.change_id:
             raise PreconditionMissing(
                 f"the handoff names branch {branch!r}, not this change's branch {self.change_id!r}"
             )

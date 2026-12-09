@@ -41,7 +41,9 @@ def _agent_code_nodes():
     from agentgraph.runners.handoff import ImplementerHandoff, VerifierHandoff
 
     tester = HeadlessRunner("claude-cli", permission="edit", exe=["claude"], test_command="python -m pytest -q")
-    gate = VerifierHandoff(HeadlessRunner("codex-cli", exe=["codex"]), test_command=["python", "-m", "pytest"])
+    gate = VerifierHandoff(
+        HeadlessRunner("codex-cli", exe=["codex"]), test_command=["python", "-m", "pytest"], change_id="main"
+    )
     return {
         "edit-with-tests": Node("builder", tester, "", permission="edit"),
         "implementer-with-tests": Node("builder", ImplementerHandoff(tester, "c1"), "", permission="edit"),
