@@ -11,5 +11,5 @@ variant. CI stays green after each task.
 
 ## 2. Verification
 
-- [ ] 2.1 `scripts/check.sh` green, `openspec validate --all --strict`, repo tests. Evidence: `evidence/2.1-checks.txt`.
-- [ ] 2.2 Retro with metrics. Evidence: `evidence/2.2-retro.md`. Archive the change as the last commit; the PR stays a draft.
+- [x] 2.1 `scripts/check.sh` green, `openspec validate --all --strict`, repo tests. Evidence: `evidence/2.1-checks.txt`.
+- [x] 2.2 Retro with metrics. Evidence: `evidence/2.2-retro.md`. Archive the change as the last commit; the PR stays a draft.

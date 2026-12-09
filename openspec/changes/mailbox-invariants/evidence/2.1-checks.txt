@@ -1,0 +1,43 @@
+# 2.1 checks at 598ba3d (2026-12-09 11:53 UTC, Linux)
+
+## scripts/check-all.sh (exit 0)
+::group::uv run ruff check .
+All checks passed!
+::group::uv run ruff format --check .
+0 errors, 0 warnings, 0 informations
+core is stdlib-only and knows nothing of runners, console, cli, notify or serve KEPT
+325 passed, 5 skipped in 110.17s (0:01:50)
+killed=164 survived=0 missing=0 error=0 of 164 mutants
+all checks passed
+85 passed in 0.50s
+check-all passed
+
+## openspec validate --all --strict (exit 0)
+✓ spec/agent-runners
+✓ spec/graph-cli
+✓ change/mailbox-invariants
+✓ spec/orchestration-core
+Totals: 4 passed, 0 failed (4 items)
+
+## mbx-* mutants, 3 parallel rounds
+round 1 mbx-cancel-leaves-leased-messages killed=1 survived=0 missing=0 error=0 of 1 mutants
+round 1 mbx-claim-ignores-run-status killed=1 survived=0 missing=0 error=0 of 1 mutants
+round 1 mbx-claim-takes-live-leases killed=1 survived=0 missing=0 error=0 of 1 mutants
+round 1 mbx-completion-ignores-fencing killed=1 survived=0 missing=0 error=0 of 1 mutants
+round 1 mbx-dead-letter-one-attempt-early killed=1 survived=0 missing=0 error=0 of 1 mutants
+round 1 mbx-duplicate-send-counts-a-hop killed=1 survived=0 missing=0 error=0 of 1 mutants
+round 1 mbx-stale-failure-dead-letters killed=1 survived=0 missing=0 error=0 of 1 mutants
+round 2 mbx-cancel-leaves-leased-messages killed=1 survived=0 missing=0 error=0 of 1 mutants
+round 2 mbx-claim-ignores-run-status killed=1 survived=0 missing=0 error=0 of 1 mutants
+round 2 mbx-claim-takes-live-leases killed=1 survived=0 missing=0 error=0 of 1 mutants
+round 2 mbx-completion-ignores-fencing killed=1 survived=0 missing=0 error=0 of 1 mutants
+round 2 mbx-dead-letter-one-attempt-early killed=1 survived=0 missing=0 error=0 of 1 mutants
+round 2 mbx-duplicate-send-counts-a-hop killed=1 survived=0 missing=0 error=0 of 1 mutants
+round 2 mbx-stale-failure-dead-letters killed=1 survived=0 missing=0 error=0 of 1 mutants
+round 3 mbx-cancel-leaves-leased-messages killed=1 survived=0 missing=0 error=0 of 1 mutants
+round 3 mbx-claim-ignores-run-status killed=1 survived=0 missing=0 error=0 of 1 mutants
+round 3 mbx-claim-takes-live-leases killed=1 survived=0 missing=0 error=0 of 1 mutants
+round 3 mbx-completion-ignores-fencing killed=1 survived=0 missing=0 error=0 of 1 mutants
+round 3 mbx-dead-letter-one-attempt-early killed=1 survived=0 missing=0 error=0 of 1 mutants
+round 3 mbx-duplicate-send-counts-a-hop killed=1 survived=0 missing=0 error=0 of 1 mutants
+round 3 mbx-stale-failure-dead-letters killed=1 survived=0 missing=0 error=0 of 1 mutants
