@@ -33,7 +33,7 @@ def test_scripted_run_writes_the_evidence_fields(tmp_path):
     assert run["outcome"] == "done" and run["calls"] >= 4 and run["asks"] == []
     assert run["trace"][0]["kind"] == "start" and any(e["kind"] == "done" for e in run["trace"])
     assert len(run["records"]) == run["calls"]
-    assert {r["outcome"] for r in run["records"]} <= {"ok", "timeout"}
+    assert {r["outcome"] for r in run["records"]} <= {"ok", "timeout", "cancelled"}
     assert ev["tests"]["passed"] == 3 and ev["tests"]["failed"] == 0 and ev["tests"]["exit_code"] == 0
     assert [c["name"] for c in ev["checks"]] == [
         "run_done", "one_record_per_call", "nobody_answered_for_the_human", "tests_pass"

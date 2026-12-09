@@ -1,0 +1,136 @@
+"""Hand work off by branch and SHA between an implementer and a verifier (design D11).
+
+Wrap any runner:
+
+    ImplementerHandoff(inner, change_id)  runs `inner` in the change's worktree (under the node's
+        workdir, a git repo), commits whatever it changed as `agentgraph`, and adds a `handoff`
+        artifact {"branch", "sha"} to its action.
+    VerifierHandoff(inner, test_command)  reads the `handoff` artifact, checks the SHA, makes a fresh
+        read-only checkout of exactly that commit, runs the test command there itself (the objective
+        gate, recorded as `gate_result` and shown to the agent as a `gate` artifact), then runs `inner`
+        in the checkout. The agent reports its verdict as a `verdict` artifact starting with "pass" or
+        "fail"; it is recorded in the run record.
+
+The handoff travels as an artifact written by code, not as prose an agent might mangle. Both
+wrappers keep the inner runner's name, vendor, permission and `command()`, so the vendor gate,
+the full-permission opt-in and `--dry-run` see the real runner; and they pass the same cancel event
+through, so a timeout, lost lease or shutdown still kills the real CLI.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import os
+import subprocess
+from pathlib import Path
+from typing import Any
+
+from agentgraph.core.types import AgentInput, InvalidAction, RunContext, RunnerError, RunResult
+
+from .env import child_env, redact
+from .procs import run_tree
+from .worktree import SHA, Worktrees
+
+HANDOFF = "handoff"
+VERDICT = "verdict"
+IDENTITY = ["-c", "user.name=agentgraph", "-c", "user.email=agentgraph@localhost"]
+# Variables that would override the identity above; dropped for the commit only.
+_GIT_IDENTITY_ENV = ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL")
+
+
+def _git(cwd: Path, *args: str, env: dict[str, str] | None = None) -> str:
+    res = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, env=env)
+    if res.returncode != 0:
+        raise RunnerError(f"git {' '.join(args)} failed: {res.stderr.strip()[:300]}")
+    return res.stdout.strip()
+
+
+class _Wrapper:
+    def __init__(self, inner: Any):
+        self.inner = inner
+        self.name: str = getattr(inner, "name", type(inner).__name__)
+        self.vendor: str = inner.vendor
+        self.permission: str | None = getattr(inner, "permission", None)
+
+    def command(self, ctx: RunContext, scratch: str):
+        return self.inner.command(ctx, scratch)
+
+    @staticmethod
+    def _repo(ctx: RunContext) -> Worktrees:
+        if not ctx.workdir:
+            raise RunnerError(f"agent {ctx.agent!r} needs a workdir inside a git repository for handoff")
+        return Worktrees(ctx.workdir)
+
+
+class ImplementerHandoff(_Wrapper):
+    def __init__(self, inner: Any, change_id: str):
+        super().__init__(inner)
+        self.change_id = change_id
+
+    def run(self, inp: AgentInput, ctx: RunContext) -> RunResult:
+        path = self._repo(ctx).implementer(self.change_id)
+        res = self.inner.run(inp, dataclasses.replace(ctx, workdir=str(path)))
+        if ctx.cancelled():
+            return res
+        _git(path, "add", "-A")
+        if _git(path, "status", "--porcelain"):
+            env = {k: v for k, v in os.environ.items() if k not in _GIT_IDENTITY_ENV}
+            msg = f"{ctx.agent}: run {ctx.run_id} attempt {ctx.attempt}"
+            _git(path, *IDENTITY, "commit", "-q", "--no-verify", "-m", msg, env=env)
+        branch, sha = Worktrees.handoff(path)
+        action = dict(res.action)
+        artifacts = [a for a in action.get("artifacts", []) if a.get("key") != HANDOFF]
+        artifacts.append({"key": HANDOFF, "content": json.dumps({"branch": branch, "sha": sha})})
+        action["artifacts"] = artifacts
+        return RunResult(action, {**(res.meta or {}), "sha": sha})
+
+
+class VerifierHandoff(_Wrapper):
+    def __init__(self, inner: Any, test_command: list[str] | None = None, test_timeout: float = 300.0):
+        super().__init__(inner)
+        self.test_command, self.test_timeout = test_command, test_timeout
+
+    def _gate(self, path: Path, ctx: RunContext) -> tuple[str, str]:
+        """Run the test command in the checkout. Returns (pass|fail, report shown to the agent)."""
+        assert self.test_command is not None
+        r = run_tree(
+            self.test_command,
+            cwd=str(path),
+            env=child_env(),
+            timeout=self.test_timeout,
+            cancelled=ctx.cancelled,
+            cap=64 * 1024,
+        )
+        code = "timeout" if r.timed_out else r.returncode
+        tail = "\n".join((r.stdout + r.stderr).strip().splitlines()[-40:])
+        report = f"$ {' '.join(self.test_command)}\nexit {code}\n{redact(tail, os.environ)}"
+        return ("pass" if r.returncode == 0 and not r.timed_out else "fail"), report
+
+    def run(self, inp: AgentInput, ctx: RunContext) -> RunResult:
+        raw = inp.artifacts.get(HANDOFF)
+        try:
+            handoff = json.loads(raw) if raw else None
+        except ValueError:
+            handoff = None
+        sha = handoff.get("sha") if isinstance(handoff, dict) else None
+        if not isinstance(sha, str) or not SHA.fullmatch(sha):
+            raise InvalidAction(f"no valid {HANDOFF!r} artifact to verify (got {str(raw)[:80]!r})")
+        path = self._repo(ctx).verifier(sha)
+        gate = None
+        if self.test_command:
+            gate, report = self._gate(path, ctx)
+            inp = dataclasses.replace(inp, artifacts={**inp.artifacts, "gate": report})
+        res = self.inner.run(inp, dataclasses.replace(ctx, workdir=str(path)))
+        seen = _git(path, "rev-parse", "HEAD")  # what the verifier actually looked at
+        verdict = next((a["content"] for a in res.action.get("artifacts", []) if a.get("key") == VERDICT), "")
+        word = verdict.strip().lower().split(":")[0].split()[0] if verdict.strip() else ""
+        return RunResult(
+            res.action,
+            {
+                **(res.meta or {}),
+                "sha": seen,
+                "verdict": word if word in ("pass", "fail") else "unclear",
+                "gate_result": gate,
+            },
+        )

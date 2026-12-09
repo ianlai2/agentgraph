@@ -132,6 +132,10 @@ def evidence(orc: Orchestrator, run_id: str, seconds: float, timed_out: bool) ->
     trace = [
         dict(r) for r in db.execute("SELECT ts, agent, kind, detail FROM events WHERE run_id=? ORDER BY id", (run_id,))
     ]
+    artifacts = {
+        r["key"]: {"author": r["author"], "content": r["content"][:4000]}
+        for r in db.execute("SELECT key, author, content FROM artifacts WHERE run_id=? ORDER BY updated", (run_id,))
+    }
     records = [
         dict(r) for r in orc.records.db.execute("SELECT * FROM run_records WHERE run_id=? ORDER BY id", (run_id,))
     ]
@@ -147,6 +151,7 @@ def evidence(orc: Orchestrator, run_id: str, seconds: float, timed_out: bool) ->
         "gpu_hours": row.get("gpu_hours"),
         "seconds": round(seconds, 1),
         "asks": asks,
+        "artifacts": artifacts,
         "trace": trace,
         "records": records,
     }
@@ -170,6 +175,24 @@ def checks(doc: dict) -> list[dict]:
             (doc["tests"] or {}).get("summary", "not run"),
         ),
     ]
+    handoff = run["artifacts"].get("handoff")
+    if handoff:  # a run that handed work off: the verifier looked at exactly that commit, and said so
+        sha = json.loads(handoff["content"]).get("sha")
+        judged = [r for r in run["records"] if r.get("verdict")]
+        last = judged[-1] if judged else {}
+        out.append(
+            ("verifier_saw_the_handoff_sha", bool(sha) and last.get("sha") == sha, f"{sha} vs {last.get('sha')}")
+        )
+        out.append(("verdict_recorded", last.get("verdict") in ("pass", "fail"), str(last.get("verdict"))))
+        if last.get("gate_result"):
+            agree = last.get("verdict") == last.get("gate_result")
+            out.append(
+                (
+                    "verdict_agrees_with_test_gate",
+                    agree,
+                    f"verdict {last.get('verdict')}, gate {last.get('gate_result')}",
+                )
+            )
     return [{"name": n, "ok": bool(ok), "detail": d} for n, ok, d in out]
 
 
@@ -183,6 +206,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--workdir", help="agents' working directory (live runs; copy a project here first)")
     ap.add_argument("--tests", help="test command to run from graph/ and summarise, e.g. 'uv run pytest -q'")
     ap.add_argument("--allow-same-vendor", action="store_true")
+    ap.add_argument("--max-calls", type=int, default=40, help="call budget for the run (default 40)")
+    ap.add_argument("--raw-dir", help="keep each CLI invocation's raw stdout (redacted) here, for fixtures")
     ap.add_argument("--keep", action="store_true", help="keep the temporary mailbox and print its path")
     ap.add_argument("--out", required=True, help="evidence JSON path")
     args = ap.parse_args(argv)
@@ -195,7 +220,10 @@ def main(argv: list[str] | None = None) -> int:
         for n in nodes:
             n.workdir = n.workdir or args.workdir
     scripted = args.mode == "scripted" and not args.graph
+    if args.raw_dir:
+        os.environ["AGENTGRAPH_RAW_DIR"] = os.path.abspath(args.raw_dir)
     limits = Limits(
+        max_calls=args.max_calls,
         allow_same_vendor=args.allow_same_vendor,
         lease_seconds=5 if scripted else 300,
         poll_seconds=0.05 if scripted else 1.0,

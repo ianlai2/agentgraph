@@ -1,0 +1,99 @@
+"""The 8.2 graph with every claude call replayed by the fake CLI: the rehearsal of the real run.
+
+`verify_graph.py --graph tests.runners.toy_rehearsal:rehearsal` runs exactly what the real run runs
+(same topology, wrappers, prompts, worktrees, test gate and evidence), except the `claude` binary.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+import uuid
+from pathlib import Path
+
+from agentgraph.examples.toy_ml_graph import TEST_COMMAND, build
+from agentgraph.runners.headless import HeadlessRunner
+from tests.runners.conftest import FIX, REPLAY
+
+R2 = """
+
+def r2_score(xs: list[float], ys: list[float], w: float, b: float) -> float:
+    mean = sum(ys) / len(ys)
+    total = sum((y - mean) ** 2 for y in ys)
+    return 1.0 - mse(xs, ys, w, b) * len(ys) / total
+"""
+
+R2_TEST = """import unittest
+
+from model import r2_score
+
+XS = [0.0, 1.0, 2.0, 3.0, 4.0]
+YS = [1.0, 3.0, 5.0, 7.0, 9.0]
+
+
+class R2Test(unittest.TestCase):
+    def test_perfect_fit_scores_one(self):
+        self.assertAlmostEqual(r2_score(XS, YS, 2.0, 1.0), 1.0)
+"""
+
+SOURCE = Path(__file__).resolve().parents[2] / "agentgraph" / "examples" / "toy_ml" / "model.py"
+
+
+def act(notes="", send=(), artifacts=(), final=""):
+    return {
+        "notes": notes,
+        "send": [{"to": t, "content": c} for t, c in send],
+        "artifacts": [{"key": k, "content": c} for k, c in artifacts],
+        "final": final,
+    }
+
+
+SCRIPT = {
+    "coordinator": [
+        {
+            "action": act(
+                "delegating", send=[("implementer", "Add r2_score(xs, ys, w, b) to model.py, with a unittest.")]
+            )
+        },
+        {"action": act("verified", final="Added r2_score with a test; the verifier passed the commit in `handoff`.")},
+    ],
+    "implementer": [
+        {
+            "action": act("implemented", send=[("verifier", "Added r2_score to model.py and test_r2.py.")]),
+            "write": {"model.py": SOURCE.read_text(encoding="utf-8") + R2, "test_r2.py": R2_TEST},
+        }
+    ],
+    "verifier": [
+        {
+            "action": act(
+                "checked",
+                send=[("coordinator", "pass: gate green and r2_score is correct")],
+                artifacts=[("verdict", "pass: gate green and r2_score is correct")],
+            )
+        }
+    ],
+}
+
+
+def rehearsal():
+    d = Path(tempfile.mkdtemp(prefix="toy-rehearsal-"))
+    template = json.loads((FIX / "claude" / "ok_action.json").read_text(encoding="utf-8"))
+
+    def make(agent: str, permission: str) -> HeadlessRunner:
+        seq = []
+        for n, step in enumerate(SCRIPT[agent]):
+            reply = {
+                **template,
+                "result": json.dumps(step["action"]),
+                "session_id": str(uuid.uuid5(uuid.NAMESPACE_URL, f"toy/{agent}/{n}")),
+            }
+            f = d / f"{agent}-{n}.json"
+            f.write_text(json.dumps(reply), encoding="utf-8")
+            seq.append({"stdout": str(f), "write": step.get("write")})
+        sc = d / f"{agent}.json"
+        sc.write_text(json.dumps({"seq": seq}), encoding="utf-8")
+        exe = [sys.executable, str(REPLAY), str(sc), str(d / f"{agent}.calls.jsonl")]
+        return HeadlessRunner("claude-cli", "sonnet", permission, exe=exe, test_command=TEST_COMMAND)
+
+    return build(make)

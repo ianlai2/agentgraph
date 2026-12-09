@@ -8,6 +8,7 @@ output -> extract and return the Action. No LLM SDK is imported anywhere.
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import tempfile
@@ -198,6 +199,7 @@ class HeadlessRunner:
         self.exe = exe or [shutil.which(self.spec.exe) or self.spec.exe]
         self._sessions: dict[tuple[str, str], str] = {}
         self._lock = threading.Lock()
+        self._raw_count = 0
         self.notices: list[str] = []  # e.g. rejected session ids; surfaced as events by callers
 
     def command(self, ctx: RunContext, scratch: str = "<scratch>"):
@@ -215,6 +217,18 @@ class HeadlessRunner:
             test_command=self.test_command,
             action_schema=ACTION_SCHEMA,
         )
+
+    def _keep_raw(self, ctx: RunContext, stdout: str) -> None:
+        """With AGENTGRAPH_RAW_DIR set, keep each invocation's raw stdout (redacted) for fixture refreshes."""
+        raw_dir = os.environ.get("AGENTGRAPH_RAW_DIR")
+        if not raw_dir:
+            return
+        with self._lock:
+            self._raw_count += 1
+            n = self._raw_count
+        Path(raw_dir).mkdir(parents=True, exist_ok=True)
+        name = f"{self.name}-{ctx.agent}-a{ctx.attempt}-{n:03d}.stdout"
+        Path(raw_dir, name).write_bytes(redact(stdout, limit=len(stdout) + 1).encode("utf-8"))
 
     def run(self, inp: AgentInput, ctx: RunContext) -> RunResult:
         scratch = tempfile.mkdtemp(prefix="agentgraph-")
@@ -238,6 +252,7 @@ class HeadlessRunner:
             last = None
             if inv.output_path and Path(inv.output_path).exists():
                 last = Path(inv.output_path).read_text(encoding="utf-8", errors="replace").strip() or None
+            self._keep_raw(ctx, res.stdout)
         finally:
             shutil.rmtree(scratch, ignore_errors=True)
 

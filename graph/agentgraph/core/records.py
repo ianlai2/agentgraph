@@ -32,7 +32,9 @@ CREATE TABLE IF NOT EXISTS run_records(
 CREATE INDEX IF NOT EXISTS ix_records_run ON run_records(run_id, id);
 """
 
-_META = ("vendor", "model", "cli_version", "session_id", "sha", "tokens_in", "tokens_out", "gpu_hours")
+_META = (
+    "vendor", "model", "cli_version", "session_id", "sha", "tokens_in", "tokens_out", "gpu_hours", "gate_result", "verdict"
+)  # fmt: skip
 
 
 class RunRecords:
@@ -60,8 +62,8 @@ class RunRecords:
         m = meta or {}
         self.db.execute(
             "INSERT INTO run_records(run_id,agent,attempt,ts,runner,vendor,model,cli_version,session_id,sha,"
-            "tokens_in,tokens_out,gpu_hours,wall_seconds,outcome,detail,same_vendor_override)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "tokens_in,tokens_out,gpu_hours,gate_result,verdict,wall_seconds,outcome,detail,same_vendor_override)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 run_id,
                 agent,

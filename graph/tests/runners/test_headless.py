@@ -6,7 +6,7 @@ import pytest
 
 from agentgraph.core import InvalidAction, RunnerAuthError, RunnerRateLimited, RunnerTimeout
 
-from .conftest import calls, ctx, fake_runner, inp, scenario
+from .conftest import FIX, calls, ctx, fake_runner, inp, scenario
 
 GOOD = {"notes": "planned", "send": [{"to": "coder", "content": "write it"}], "artifacts": [], "final": ""}
 
@@ -125,3 +125,29 @@ def test_generated_settings_reach_the_cli(tmp_path):
     spy(inp(), ctx(tmp_path))
     assert seen["settings_arg"].endswith("claude-settings.json")
     assert json.dumps("pytest -q")[1:-1] not in " ".join(calls(log)[0]["argv"])
+
+
+def test_raw_output_is_kept_redacted_when_asked(tmp_path, monkeypatch):
+    """AGENTGRAPH_RAW_DIR keeps each invocation's raw stdout, so fixtures can be refreshed from a real run."""
+    secret = "sk-ant-api03-" + "x" * 40
+    out = tmp_path / "out.json"
+    real = json.loads((FIX / "claude" / "ok_action.json").read_text(encoding="utf-8"))
+    real["note"] = f"leaked {secret} here"
+    out.write_text(json.dumps(real), encoding="utf-8")
+    raw = tmp_path / "raw"
+    monkeypatch.setenv("AGENTGRAPH_RAW_DIR", str(raw))
+    monkeypatch.setenv("ANTHROPIC_API_KEY", secret)
+    r, _ = fake_runner(tmp_path, "claude-cli", scenario(tmp_path, stdout=str(out)))
+    r.run(inp(), ctx(tmp_path))
+    r.run(inp(), ctx(tmp_path))
+    files = sorted(p.name for p in raw.iterdir())
+    assert files == ["claude-cli-planner-a1-001.stdout", "claude-cli-planner-a1-002.stdout"]
+    text = (raw / files[0]).read_text(encoding="utf-8")
+    assert secret not in text and json.loads(text)["session_id"] == real["session_id"]
+
+
+def test_no_raw_output_by_default(tmp_path, monkeypatch):
+    monkeypatch.delenv("AGENTGRAPH_RAW_DIR", raising=False)
+    r, _ = fake_runner(tmp_path, "claude-cli", scenario(tmp_path, stdout="claude/ok_action.json"))
+    r.run(inp(), ctx(tmp_path))
+    assert not (tmp_path / "raw").exists()

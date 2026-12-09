@@ -68,7 +68,7 @@ def scripted_graph():
     return [
         Node("planner", Scripted(planner), "Plan and coordinate.", ["researcher", "coder", "human"], can_finish=True),
         Node("researcher", Scripted(researcher), "Research.", ["coder", "planner"]),
-        Node("coder", Scripted(coder, flaky=0.3), "Write code.", ["reviewer", "planner"]),
+        Node("coder", Scripted(coder, fail_first_attempts=1), "Write code.", ["reviewer", "planner"]),
         Node("reviewer", Scripted(reviewer), "Review code strictly.", ["coder", "planner"]),
     ]
 

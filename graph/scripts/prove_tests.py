@@ -36,6 +36,9 @@ RSPECS = "agentgraph/runners/specs.py"
 JOB = "agentgraph/runners/job.py"
 WT = "agentgraph/runners/worktree.py"
 CLI = "agentgraph/cli.py"
+TOY = "agentgraph/examples/toy_ml_graph.py"
+SCRIPTED = "agentgraph/runners/scripted.py"
+HANDOFF_ = "agentgraph/runners/handoff.py"
 VERIFY = "scripts/verify_graph.py"
 DEMO = "agentgraph/examples/demo_graph.py"
 HEADLESS_ = "agentgraph/runners/headless.py"
@@ -468,6 +471,52 @@ MUTANTS += [
         "tests/cli/test_serve.py::test_a_custom_graph_gets_live_limits_not_the_demos",
         [(CLI, 'if mode(args) == "scripted" and not args.graph:', 'if mode(args) == "scripted":')],
     ),
+    Mutant(
+        "demo-never-retries",
+        "tests/test_demo_scripted.py::test_the_demo_shows_a_retry_and_always_finishes",
+        [(SCRIPTED, "ctx.attempt <= self.fail_first_attempts or ", "")],
+    ),
+    Mutant(
+        "handoff-commits-as-the-caller",
+        "tests/runners/test_handoff.py::test_env_has_no_personal_identity_leak",
+        [(HANDOFF_, "if k not in _GIT_IDENTITY_ENV}", "}")],
+    ),
+    Mutant(
+        "verifier-checks-out-head-not-the-sha",
+        "tests/runners/test_handoff.py::test_verifier_runs_in_a_read_only_checkout_of_the_handed_off_sha",
+        [
+            (
+                HANDOFF_,
+                "path = self._repo(ctx).verifier(sha)",
+                'path = self._repo(ctx).verifier(_git(Path(ctx.workdir or "."), "rev-parse", "main"))',
+            )
+        ],
+    ),
+    Mutant(
+        "verifier-trusts-a-garbled-handoff",
+        "tests/runners/test_handoff.py::test_verifier_refuses_a_bad_handoff_before_checking_anything_out",
+        [(HANDOFF_, "if not isinstance(sha, str) or not SHA.fullmatch(sha):", "if not sha:")],
+    ),
+    Mutant(
+        "gate-result-from-the-agent",
+        "tests/runners/test_handoff.py::test_verifier_runs_the_test_gate_itself_and_shows_the_agent",
+        [(HANDOFF_, '"gate_result": gate,', '"gate_result": "pass",')],
+    ),
+    Mutant(
+        "wrapper-hides-the-vendor",
+        "tests/runners/test_handoff.py::test_wrappers_keep_the_safety_gates",
+        [(HANDOFF_, "self.vendor: str = inner.vendor", "self.vendor: str = str(id(self))")],
+    ),
+    Mutant(
+        "raw-output-unredacted",
+        "tests/runners/test_headless.py::test_raw_output_is_kept_redacted_when_asked",
+        [(HEADLESS_, "write_bytes(redact(stdout, limit=len(stdout) + 1).encode(", "write_bytes((stdout).encode(")],
+    ),
+    Mutant(
+        "toy-graph-without-handoff",
+        "tests/runners/test_toy_graph.py::test_rehearsal_of_the_real_run",
+        [(TOY, 'ImplementerHandoff(make("implementer", "edit"), CHANGE)', 'make("implementer", "edit")')],
+    ),
 ]
 
 # Test files with no mutant, and why. tests/test_prove_tests.py::test_every_test_file_has_a_mutant
@@ -477,7 +526,6 @@ EXEMPT = {
     "tests/test_guardrails.py": "breaks the code itself: each test adds a violating import and expects the check to fail",
     "tests/test_prove_tests.py": "tests the prover, with its own fake mutants",
     "tests/test_smoke.py": "import smoke; any break in it fails every other test first",
-    "tests/test_demo_scripted.py": "end-to-end demo; the behaviours it touches have their own mutants in tests/core",
 }
 
 IGNORE = shutil.ignore_patterns(".venv", "__pycache__", ".pytest_cache", ".ruff_cache", "*.db", "*.db-*")
