@@ -53,7 +53,7 @@ When a runner fails, the messages SHALL be retried after a delay that doubles wi
 - **THEN** the message is marked dead with the error recorded, and no further attempt is made
 
 ### Requirement: Runs stop at their budgets
-Each run SHALL have limits on messages sent, runner invocations and GPU-hours used. A run that would exceed any of them SHALL end as failed, with the limit named in its result.
+Each run SHALL have limits on messages sent (hops), runner invocations, tokens (when runners report them) and GPU-hours used. A run that would exceed any of them SHALL end as failed, with the limit named in its result. GPU-hours SHALL be enforced while a job is still running, not only when it completes.
 
 #### Scenario: Call budget exhausted
 - **GIVEN** a run with a limit of 2 invocations and agents that keep messaging each other
@@ -64,6 +64,21 @@ Each run SHALL have limits on messages sent, runner invocations and GPU-hours us
 - **GIVEN** a run with a limit of 1.0 GPU-hour
 - **WHEN** completed jobs report 1.2 GPU-hours in total
 - **THEN** the run ends as failed with a result naming the GPU-hours budget
+
+#### Scenario: GPU-hours budget reached by a running job
+- **GIVEN** a run with 0.5 GPU-hours left and a running job declared with 2 GPUs
+- **WHEN** the job's elapsed GPU-hours reach the remaining budget
+- **THEN** the job's process tree is killed, the outcome is `budget_exceeded`, and the run ends as failed naming the GPU-hours budget
+
+#### Scenario: Hop budget exhausted
+- **GIVEN** a run with a limit of 3 messages and two agents that keep messaging each other
+- **WHEN** a send would make the fourth message
+- **THEN** the run ends as failed with a result naming the hop budget
+
+#### Scenario: Token budget exhausted
+- **GIVEN** a run with a limit of 1000 tokens and a runner that reports 600 tokens per invocation
+- **WHEN** the second invocation is recorded
+- **THEN** the run ends as failed with a result naming the token budget
 
 ### Requirement: Quiet runs are reported as stalled
 A running run with no pending or in-flight messages and no final answer SHALL be marked stalled after the stall timeout. Its result SHALL count the dead-lettered messages. A run waiting on a question to `human` SHALL NOT be marked stalled.
@@ -94,6 +109,11 @@ An operator SHALL be able to start a run, send an instruction to any agent, answ
 - **WHEN** workers poll
 - **THEN** the message stays queued until the run is resumed
 
+#### Scenario: A question to the human waits for the human
+- **GIVEN** an agent that sends a question to `human`
+- **WHEN** workers poll for any length of time
+- **THEN** no worker claims the question, no agent answers it, and the run stays `running` until an operator instruction arrives
+
 #### Scenario: Answer clears the question
 - **GIVEN** an unanswered question to `human`
 - **WHEN** the operator sends an instruction to that run
@@ -108,11 +128,12 @@ When a run is cancelled while an agent is working, the agent's eventual action S
 - **THEN** no new message or artifact exists for that run
 
 ### Requirement: Every runner invocation is recorded
-Each invocation SHALL append a run record with:
-- run, agent, runner, vendor and model
-- tokens in and out (when reported) and GPU-hours
-- wall time
-- outcome class: `ok`, `invalid_action`, `edge_violation`, `runner_error`, `timeout` or `cancelled`
+Each invocation SHALL append a run record, with the columns listed in design D5, to a runs database that is separate from the disposable mailbox database. Each record SHALL carry one outcome class: `ok`, `invalid_action`, `edge_violation`, `runner_error`, `auth_error`, `rate_limited`, `timeout`, `budget_exceeded` or `cancelled`.
+
+#### Scenario: Records outlive the mailbox
+- **GIVEN** a finished run with run records
+- **WHEN** the mailbox database file is deleted
+- **THEN** the run records are still readable from the runs database
 
 #### Scenario: Invalid output is classified
 - **GIVEN** a runner whose output is not a valid action

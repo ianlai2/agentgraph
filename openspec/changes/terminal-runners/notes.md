@@ -14,6 +14,8 @@ becomes a check at the highest layer that works, in this phase.
 | C4 | 2026-12-09 | own build | `env-proxy` | The Docker build assumed network access. pip inside the build couldn't reach PyPI through the session proxy | Not yet (first occurrence) |
 | C5 | 2026-12-09 | steering | `comms-delivery` | Steering messages were lost during a container restart, so work waited on a message that never arrived | Not a code check: now confirming receipt explicitly with steering |
 | C6 | 2026-12-09 | advisor review | `spec-gap` | Plan had an override test (`--allow-same-vendor`) but no gate to override, and leases had a heartbeat but no fencing | Added a vendor-gate requirement and lease fencing to the spec before coding |
+| C7 | 2026-12-09 | steering review | `spec-gap` | Second spec gap: prompts on argv, no process-tree ownership, no containment or secret allowlist, handoff unspecified | Twice rule: every runner requirement now needs a "hostile input" or "failure" scenario before code. Checked in review step 9.2 and in the tasks (4.2–4.4) |
+| C8 | 2026-12-09 | steering review | `doc-fact` | Proposal said all four CLIs were logged in on the user's PC; only `claude` is installed there | Not yet (first occurrence) |
 
 ## Decisions made while user away
 
@@ -25,16 +27,45 @@ user did not confirm that delegation in this session. So:
   only: no merge, no deploy, no paid services, no force-push other than
   `--force-with-lease` on this branch. Everything stays reviewable and
   revertible.
-- **D-away-2 (superseded at 06:20 UTC):** The user authorized implementation
-  directly in this session. They set the session goal "Finish Phase 1 (change
-  terminal-runners) per the steering session's plan … Never merge or deploy."
-  TDD starts now. **Merge approval is still the user's, and separate.**
-  Steering review findings are still applied as they arrive.
+- **D-away-2:** The 45-minute auto-proceed rule (proceed if steering review
+  didn't arrive) is **superseded**. The user authorized implementation
+  directly in this session by setting the goal "Finish Phase 1 (change
+  terminal-runners) per the steering session's plan … Never merge or
+  deploy." TDD began at about 06:20 UTC. Steering's review (PR #1 comment,
+  06:25 UTC, reviewed at `8e38f60`) arrived after TDD began, by which time
+  tasks 1.1–1.3 and 2.1–2.2 were done; it was folded into the change
+  documents before any runner code. **Merge approval is still the user's.**
 - **D-away-3:** Layout changed to a self-contained `graph/` directory (design
   D1) at steering's request, so Phase 2 can vendor it by copying.
 - **D-away-4:** The real `claude`-CLI run is attempted once in the cloud.
   Whatever the result, steering will rerun it on the user's PC (`claude`
   2.1.303; no codex, gemini, opencode or openspec there).
+
+- **D-away-5:** Task 1.2 split the module after the characterization test
+  passed against the flat file, in the same step as the move. Steering later
+  asked for move-whole, test, then split. The intent (behaviour proven
+  unchanged before restructuring) was met, so the work was not redone.
+- **D-away-6 (steering suggestions, all taken):** separate `runs.db` with
+  the extra columns (D5); injectable clock (D4); `Store.close()` (D12); real
+  skill copies, not symlinks (D12, task 7.3); fix-naming messages and
+  broken-variant tests that fail when the patch doesn't apply (3.12); auth
+  and rate-limit error classes and structured-field extraction (D2, D3);
+  permission as a node field, a token budget, and `--graph module:callable`
+  as the graph format (D12). The generated `openspec-*` skill symlinks in
+  `.claude/skills/` are left as `openspec update` made them (AGENTS.md says
+  not to hand-edit them); only skills this change adds are real copies.
+- **D-away-7:** `claude --bare` was rejected for containment, because it
+  ignores OAuth and would move runs onto paid API billing.
+  `--setting-sources project --strict-mcp-config` is used instead (D3).
+- **D-away-8:** In the cloud, `claude` authenticates through session
+  environment variables, so the child environment allowlist has an explicit
+  extension (`AGENTGRAPH_CHILD_ENV_ALLOW`). API keys and agentgraph's own
+  tokens are always denied (D10).
+- **D-away-9:** Steering sent a backlog after Phase 1 (items 2–7, then
+  reserve items 8–12) and a stop rule (no new task after 12:30 UTC, a
+  morning report on each open PR by 13:00 UTC). Each item is its own change
+  on a stacked branch. Phase 1 comes first and is not rushed. Rule: no
+  handoff to another session.
 
 ## 2026-12-09 — Claude (agentgraph cloud session)
 

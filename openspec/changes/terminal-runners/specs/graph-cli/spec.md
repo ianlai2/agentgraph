@@ -20,6 +20,13 @@ The `graph` command SHALL provide `serve`, `start`, `ping`, `status`, `pause`, `
 - **WHEN** `graph ping <run> --to planner --message "x"` runs
 - **THEN** it exits non-zero and prints that the run has ended
 
+### Requirement: Graph definitions are loaded from a callable
+Commands that need the graph definition (`serve`, `start` and `--dry-run`) SHALL take `--graph <module>:<callable>`, a Python callable that returns the list of nodes, defaulting to the scripted example graph. They SHALL also accept `--allow-same-vendor` and `--allow-full`.
+
+#### Scenario: Unknown graph definition
+- **WHEN** `graph start --graph nosuch.module:nodes --goal g --entry coordinator` runs
+- **THEN** it exits non-zero, naming the module, and the database has no new run
+
 ### Requirement: Status is machine-readable
 `graph status --json` SHALL print JSON listing each run's id, goal, status, message and call counts, GPU-hours, open questions to `human`, and dead-lettered count. `graph status <run> --json` SHALL also include that run's recent events and run records.
 
