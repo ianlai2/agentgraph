@@ -1,8 +1,11 @@
 """4.3 Children get an allowlisted environment; secrets never pass; output is redacted."""
 
 import json
+import os
 import sys
 from pathlib import Path
+
+import pytest
 
 from agentgraph.runners.env import DENY, child_env, redact
 from agentgraph.runners.procs import run_tree
@@ -86,3 +89,46 @@ def test_the_console_token_is_redacted(tmp_path, monkeypatch):
     tok = load_or_create_token(str(tmp_path))
     assert tok not in redact(f"the agent wrote {tok} into a message", env={})
     assert load_or_create_token(str(tmp_path)) == tok  # read back from the file: registered again
+
+
+def test_any_process_running_agents_on_the_database_redacts_the_console_token(tmp_path):
+    """Runner hardening 3.2: only `serve` registered the token, so a `verify_graph.py` run or a script driving the
+    orchestrator on the same database stored it unredacted. The orchestrator registers it now."""
+    import secrets
+
+    from agentgraph.core import Orchestrator
+    from agentgraph.core.redaction import redact
+
+    tok = secrets.token_urlsafe(24)
+    (tmp_path / "console_token").write_text(tok)
+    orc = Orchestrator([], str(tmp_path / "m.db"))
+    try:
+        assert tok not in redact(f"the agent wrote {tok}", env={})
+    finally:
+        orc.store.close()
+        orc.records.close()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file modes")
+def test_the_token_file_is_private_from_the_moment_it_exists(tmp_path, monkeypatch):
+    """Runner hardening 3.1: the file was written with the default mode and only then chmod-ed to 0600; a reader
+    in between, or a failed chmod, saw it world-readable. It is created 0600."""
+    from pathlib import Path
+
+    from agentgraph.console.server import load_or_create_token
+
+    monkeypatch.delenv("MONITOR_TOKEN", raising=False)
+    monkeypatch.setattr(Path, "chmod", lambda self, mode: None)  # as if the chmod never came
+    load_or_create_token(str(tmp_path))
+    assert (tmp_path / "console_token").stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize("short", ["x", "a" * 23])
+def test_a_short_monitor_token_is_refused_without_echoing_it(tmp_path, monkeypatch, short):
+    """Runner hardening 3.3: any MONITOR_TOKEN was accepted, one character included."""
+    from agentgraph.console.server import load_or_create_token
+
+    monkeypatch.setenv("MONITOR_TOKEN", short)
+    with pytest.raises(ValueError, match="24") as e:
+        load_or_create_token(str(tmp_path))
+    assert short not in str(e.value).replace("MONITOR_TOKEN", "")

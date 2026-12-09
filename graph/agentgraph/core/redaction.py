@@ -38,6 +38,20 @@ _TOKEN_SHAPES = re.compile(
 _SECRETS: set[str] = set()
 
 
+TOKEN_FILE = "console_token"  # the console's token, next to the mailbox database when MONITOR_TOKEN is unset
+MIN_TOKEN = 24  # characters a console token needs (runner hardening 3.3)
+
+
+def register_secret_file(path: str) -> None:
+    """Have `redact` replace the secret in this file, if it exists and can be read: every process that runs
+    agents next to the console's token redacts it, not only the one serving the console (runner hardening 3.2)."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            register_secret(f.read().strip())
+    except OSError:
+        pass
+
+
 def register_secret(value: str) -> None:
     """Have `redact` replace this value from now on, in this process."""
     if value and len(value) >= 6:

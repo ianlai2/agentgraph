@@ -154,3 +154,43 @@ def test_serve_takes_a_call_budget(tmp_path, monkeypatch):
     assert seen == {"calls": 12}
     assert cli.main(["--db", db, "serve", *graph]) == 0
     assert seen == {"calls": 40}
+
+
+@pytest.mark.parametrize("host", ["0.0.0.0", "::", "192.168.1.20"])
+def test_serve_refuses_an_outside_address_without_a_strong_monitor_token(tmp_path, monkeypatch, capsys, host):
+    """Runner hardening 3.5: Fly and Docker bind all interfaces (Fly needs it), and with no MONITOR_TOKEN the
+    console printed a generated token to the log. Now an address other than loopback needs MONITOR_TOKEN."""
+    from agentgraph import cli
+
+    seen = []
+
+    async def fake_serve(args, nodes, limits):
+        seen.append(args.host)
+
+    monkeypatch.setattr(cli, "serve", fake_serve)
+    monkeypatch.setenv("AGENTGRAPH_ENV", str(tmp_path / "absent.env"))
+    monkeypatch.delenv("MONITOR_TOKEN", raising=False)
+    db = str(tmp_path / "m.db")
+    assert cli.main(["--db", db, "serve", "--host", host]) != 0
+    assert "MONITOR_TOKEN" in capsys.readouterr().err and seen == []
+    monkeypatch.setenv("MONITOR_TOKEN", "short")
+    assert cli.main(["--db", db, "serve", "--host", host]) != 0
+    assert "24" in capsys.readouterr().err and seen == []
+    monkeypatch.setenv("MONITOR_TOKEN", "t" * 32)
+    assert cli.main(["--db", db, "serve", "--host", host]) == 0 and seen == [host]
+    monkeypatch.delenv("MONITOR_TOKEN")
+    assert cli.main(["--db", db, "serve", "--host", "127.0.0.1"]) == 0  # loopback: the generated token is fine
+
+
+def test_serve_never_prints_the_token(tmp_path):
+    """Runner hardening 3.4: the console line carried the generated token, so it sat in every log. It names the
+    file holding it instead."""
+    db = tmp_path / "data" / "agentgraph.db"
+    proc = spawn("agentgraph.cli", ["serve", "--port", "0"], tmp_path, db)
+    try:
+        _, lines = wait_for_console(proc)
+    finally:
+        stop(proc)
+    token = (db.parent / "console_token").read_text().strip()
+    assert token not in "".join(lines)
+    assert "console_token" in "".join(lines)

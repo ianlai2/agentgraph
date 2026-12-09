@@ -1510,6 +1510,42 @@ MUTANTS += [
         "tests/test_notify.py::test_a_run_that_ended_without_a_test_gate_has_no_pass_mark",
         [(NOTIFY, ".startswith(INCONCLUSIVE)", '.startswith("\\0")')],
     ),
+    Mutant(
+        "console-token-redacted-only-by-serve",
+        "tests/runners/test_env.py::test_any_process_running_agents_on_the_database_redacts_the_console_token",
+        [(ORC, "        register_secret_file(os.path.join(", "        (os.path.join(")],
+    ),
+    Mutant(
+        "console-token-file-born-readable",
+        "tests/runners/test_env.py::test_the_token_file_is_private_from_the_moment_it_exists",
+        [
+            (
+                "agentgraph/console/server.py",
+                "os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)",
+                "os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)",
+            )
+        ],
+    ),
+    Mutant(
+        "short-monitor-token-accepted",
+        "tests/runners/test_env.py::test_a_short_monitor_token_is_refused_without_echoing_it",
+        [("agentgraph/console/server.py", "if len(tok) < MIN_TOKEN:", "if False:")],
+    ),
+    Mutant(
+        "serve-binds-outside-without-a-token",
+        "tests/cli/test_serve.py::test_serve_refuses_an_outside_address_without_a_strong_monitor_token",
+        [("agentgraph/cli.py", "if args.host not in LOOPBACK and not token:", "if False:")],
+    ),
+    Mutant(
+        "serve-takes-a-short-token",
+        "tests/cli/test_serve.py::test_serve_refuses_an_outside_address_without_a_strong_monitor_token",
+        [("agentgraph/cli.py", "if token is not None and len(token) < MIN_TOKEN:", "if False:")],
+    ),
+    Mutant(
+        "serve-prints-the-token",
+        "tests/cli/test_serve.py::test_serve_never_prints_the_token",
+        [("agentgraph/cli.py", "(sign in with the token in {where})", "(sign in with the token: {token})")],
+    ),
 ]
 
 # Test files with no mutant, and why. tests/test_prove_tests.py::test_every_test_file_has_a_mutant

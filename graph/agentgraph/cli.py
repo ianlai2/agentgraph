@@ -57,6 +57,9 @@ def mode(args) -> str:
     return m
 
 
+LOOPBACK = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
 def db_path(args) -> str:
     return os.path.abspath(args.db or os.environ.get("AGENTGRAPH_DB") or "data/agentgraph.db")
 
@@ -301,6 +304,16 @@ def cmd_serve(args) -> int:
     if args.dry_run:
         print_plan(plan(nodes), args.json, f"serve on {args.host}:{args.port}")
         return 0
+    from agentgraph.core.redaction import MIN_TOKEN
+
+    token = os.environ.get("MONITOR_TOKEN")
+    if token is not None and len(token) < MIN_TOKEN:  # never echoed
+        raise CliError(f"MONITOR_TOKEN has {len(token)} characters; use at least {MIN_TOKEN}")
+    if args.host not in LOOPBACK and not token:  # runner hardening 3.5
+        raise CliError(
+            f"serving on {args.host} reaches beyond this machine, so it needs MONITOR_TOKEN set to a secret of at "
+            f"least {MIN_TOKEN} characters (on Fly: fly secrets set MONITOR_TOKEN=...); or use --host 127.0.0.1"
+        )
     asyncio.run(serve(args, nodes, limits))
     return 0
 
@@ -317,11 +330,8 @@ async def serve(args, nodes: list[Node], limits: Limits) -> None:
     server = Console(path, token).serve(args.host, args.port, background=True)
     shown = os.environ.get("PUBLIC_URL") or f"http://{args.host}:{server.server_address[1]}"
     print(f"agentgraph [{mode(args)}] db={path}", flush=True)
-    print(
-        f"console: {shown}   (sign in with the token"
-        + (" in MONITOR_TOKEN)" if os.environ.get("MONITOR_TOKEN") else f": {token})"),
-        flush=True,
-    )
+    where = "MONITOR_TOKEN" if os.environ.get("MONITOR_TOKEN") else os.path.join(os.path.dirname(path), "console_token")
+    print(f"console: {shown}   (sign in with the token in {where})", flush=True)  # never the token (hardening 3.4)
     tasks = []
     notifier = Notifier.from_env(path)
     if notifier:

@@ -11,7 +11,7 @@ from pathlib import Path
 
 from .control import HUMAN, Control, _enqueue, missing_inputs
 from .records import RunRecords
-from .redaction import redact
+from .redaction import TOKEN_FILE, redact, register_secret_file
 from .store import Store
 from .types import (
     AgentInput,
@@ -138,6 +138,7 @@ class Orchestrator:
         runs_db = runs_db or os.path.join(os.path.dirname(os.path.abspath(db_path)), "runs.db")
         _check_data_outside_workdirs(nodes, [db_path, runs_db])
         self.state_dir = os.path.join(os.path.dirname(os.path.abspath(db_path)), "state")
+        register_secret_file(os.path.join(os.path.dirname(os.path.abspath(db_path)), TOKEN_FILE))
         self.store = Store(db_path, self.clock)
         self.records = RunRecords(runs_db, self.clock)
         self.control = Control(self.store)

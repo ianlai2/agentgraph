@@ -129,7 +129,9 @@ You need a Fly.io account and `flyctl` installed
    fly volumes create agentgraph_data --size 1 --region iad
    ```
 
-4. Generate the console token and a private ntfy topic name. Run this twice and keep both values:
+4. Generate the console token and a private ntfy topic name. Run this twice and keep both values.
+   Fly needs the app to listen on all interfaces, so `serve` refuses to start there
+   without a `MONITOR_TOKEN` of at least 24 characters:
 
    ```bash
    python -c "import secrets; print(secrets.token_urlsafe(24))"
@@ -160,7 +162,8 @@ workers on your own machine (Option B) instead.
    **Add python.exe to PATH**.
 2. Copy this folder to the PC and double-click **`deploy/start-windows.bat`**. The
    first run installs dependencies, creates `agentgraph.env` from the example,
-   and prints the access token. It is also saved to `data\console_token`.
+   and saves the access token to `data\console_token` (the log says where; it
+   never prints the token itself).
 3. Install Tailscale on the PC and on your phone (<https://tailscale.com/download>),
    and sign in to the same account on both.
 4. In PowerShell on the PC, run the command below. It prints a private HTTPS address like

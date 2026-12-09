@@ -8,7 +8,7 @@ primary_region = "iad"            # pick one near you: `fly platform regions`
 [env]
   AGENTGRAPH_MODE = "scripted"    # "live" needs the agent CLIs installed and signed in inside the image (not done here)
   AGENTGRAPH_DB = "/data/agentgraph.db"
-  HOST = "0.0.0.0"
+  HOST = "0.0.0.0"                # Fly's proxy reaches only 0.0.0.0; serve refuses it until MONITOR_TOKEN is set (24+ chars)
   PORT = "8080"
 
 [mounts]

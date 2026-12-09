@@ -26,7 +26,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from agentgraph.core import HUMAN, Control, Store
-from agentgraph.runners.env import register_secret
+from agentgraph.core.redaction import MIN_TOKEN, TOKEN_FILE, register_secret
 
 STATIC = Path(__file__).parent / "static"
 
@@ -202,7 +202,7 @@ button.sec{background:transparent;color:inherit;border:1px solid var(--b)}
 @media(max-width:799px){body.detail #list{display:none} body.detail #back{display:inline-block} body:not(.detail) #right{display:none}}
 </style></head><body>
 <div id="login" style="display:none" class="card"><h2>Sign in</h2>
- <p class="mut">Paste the access token printed in the server log (or the MONITOR_TOKEN you set).</p>
+ <p class="mut">Paste the MONITOR_TOKEN you set, or the token in the <code>console_token</code> file next to the database (the server log says where).</p>
  <input id="tokIn" type="password" autocomplete="current-password" style="width:100%">
  <div class="row"><button onclick="saveTok()">Continue</button></div></div>
 <div id="app"><h1><button id="back" class="sec" onclick="pick('')">‹ Runs</button> agentgraph <span class="mut" id="ts"></span></h1>
@@ -275,18 +275,22 @@ tick();
 
 
 def load_or_create_token(data_dir: str) -> str:
-    """MONITOR_TOKEN wins; otherwise a random token persisted next to the database."""
+    """MONITOR_TOKEN wins, if it has at least MIN_TOKEN characters; otherwise a random token persisted next to
+    the database, in a file that is private from the moment it exists (runner hardening 3.1, 3.3)."""
+    path = Path(data_dir) / TOKEN_FILE
     if os.environ.get("MONITOR_TOKEN"):
         tok = os.environ["MONITOR_TOKEN"]
-    elif (path := Path(data_dir) / "console_token").exists():
-        tok = path.read_text().strip()
+        if len(tok) < MIN_TOKEN:  # its value is never echoed
+            raise ValueError(f"MONITOR_TOKEN has {len(tok)} characters; use at least {MIN_TOKEN}")
     else:
-        tok = secrets.token_urlsafe(24)
-        path.write_text(tok)
         try:
-            path.chmod(0o600)
-        except OSError:
-            pass
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except FileExistsError:
+            tok = path.read_text().strip()
+        else:
+            tok = secrets.token_urlsafe(MIN_TOKEN)
+            with os.fdopen(fd, "w") as f:
+                f.write(tok)
     register_secret(tok)  # redacted wherever agentgraph redacts, like the environment's secrets
     return tok
 
@@ -298,5 +302,5 @@ if __name__ == "__main__":
     ap.add_argument("--port", type=int, default=8765)
     a = ap.parse_args()
     token = load_or_create_token(os.path.dirname(os.path.abspath(a.db)))
-    print(f"console: http://{a.host}:{a.port}/?token={token}")
+    print(f"console: http://{a.host}:{a.port}/  (sign in with MONITOR_TOKEN or the console_token file)")
     Console(a.db, token).serve(a.host, a.port)

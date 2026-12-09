@@ -20,7 +20,8 @@ if [ -n "${BUILD_CA:-}" ]; then
   extra=(--build-context "ca=$tmp")
 fi
 docker build -q -f "$dockerfile" "${extra[@]}" -t "$tag" . >/dev/null
-cid=$(docker run -d -p 127.0.0.1::8080 "$tag")
+token=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')  # serve refuses 0.0.0.0 without one
+cid=$(docker run -d -e MONITOR_TOKEN="$token" -p 127.0.0.1::8080 "$tag")
 cleanup() { docker rm -f "$cid" >/dev/null 2>&1 || true; }
 trap 'cleanup; rm -rf "${tmp:-/nonexistent}"' EXIT
 port=$(docker port "$cid" 8080/tcp | head -1 | sed 's/.*://')
