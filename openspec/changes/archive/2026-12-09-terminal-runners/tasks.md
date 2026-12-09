@@ -76,4 +76,4 @@ Evidence for sections 8 and 9 goes in `openspec/changes/terminal-runners/evidenc
 - [x] 9.1 Full verification. Evidence: `evidence/9.1-checks.txt` with the output of `graph/scripts/check.sh` (suite, ruff, pyright, `lint-imports`, mutants), the repo tests, and `openspec validate terminal-runners --strict`. Pass: all green, the core suite run 3 times with no flake.
 - [x] 9.2 Review against the spec deltas, requirement by requirement. Evidence: `evidence/9.2-spec-review.md`. Pass: every requirement maps to a passing test, or is listed as a gap. If no second vendor's CLI is authenticated, record that the cross-vendor review is pending.
 - [x] 9.3 Retro: mine the Corrections log, apply the twice rule, and put the phase metrics in the PR (review comments, CI failures by class, gate rejections, reverts, time and tokens per task). Evidence: `evidence/9.3-retro.md`.
-- [ ] 9.4 `openspec archive terminal-runners` as the last commit on the branch. The PR stays a draft; merging is the user's decision.
+- [x] 9.4 `openspec archive terminal-runners` as the last commit on the branch. The PR stays a draft; merging is the user's decision.
