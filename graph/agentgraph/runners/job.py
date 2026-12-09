@@ -4,13 +4,17 @@
 - Same process-tree ownership, output cap and environment allowlist as headless runners.
 - GPU-hours = wall hours x declared GPUs, enforced while the job runs: the tree is killed when the
   job reaches the run's remaining GPU-hours.
-- Orphans: the job's pid is recorded in `<workdir>/.agentgraph-job.json`. A retry kills a still-live
-  orphan from that record (if its command line matches, where the OS lets us check) before starting.
+- Orphans: the job's pid and start time are recorded in `<workdir>/.agentgraph-job.json`. A retry
+  kills a still-live orphan from that record before starting, but only if the live process has the
+  recorded start time (and command line, where the OS shows it). Fail closed: if the start time
+  can't be read on this OS (macOS and others), or the record has none, nothing is killed; the record
+  is dropped and a warning logged.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import os
 import signal
 import subprocess
@@ -25,40 +29,96 @@ from .env import child_env, redact
 from .procs import DEFAULT_CAP, ProcessTree, ProcResult, pid_alive, run_tree
 
 PIDFILE = ".agentgraph-job.json"
+log = logging.getLogger(__name__)
 
 
 def _cmdline(pid: int) -> list[str] | None:
     try:
         raw = Path(f"/proc/{pid}/cmdline").read_bytes()
     except OSError:
-        return None  # not Linux, or gone: can't verify, fall back to the pid alone
+        return None  # not Linux, or gone: the start time alone must identify the process
     return [p.decode(errors="replace") for p in raw.split(b"\0") if p]
 
 
+def _win_start_time(pid: int) -> int | None:
+    import ctypes
+    from ctypes import wintypes
+
+    k32 = ctypes.WinDLL("kernel32")  # pyright: ignore[reportAttributeAccessIssue]
+    k32.OpenProcess.restype = wintypes.HANDLE
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    h = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return None
+    try:
+        created, exited, kernel, user = (wintypes.FILETIME() for _ in range(4))
+        ok = k32.GetProcessTimes(
+            wintypes.HANDLE(h), ctypes.byref(created), ctypes.byref(exited), ctypes.byref(kernel), ctypes.byref(user)
+        )
+        if not ok:
+            return None
+        return (created.dwHighDateTime << 32) | created.dwLowDateTime  # creation FILETIME
+    finally:
+        k32.CloseHandle(h)
+
+
+def _start_time(pid: int) -> int | None:
+    """When the process started, as an int comparable only with itself; None if this OS won't say."""
+    if sys.platform == "win32":
+        return _win_start_time(pid)
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except OSError:
+        return None  # macOS and other non-Linux: fail closed rather than guess
+    try:
+        return int(stat.rsplit(")", 1)[1].split()[19])  # field 22, starttime; comm may hold spaces
+    except (IndexError, ValueError):
+        return None
+
+
+def _same_process(pid: int, rec: dict) -> bool | None:
+    """True if the live pid is the recorded job, False if it is not, None if that can't be told."""
+    live, want = _start_time(pid), rec.get("start_time")
+    if not isinstance(live, int) or not isinstance(want, int):
+        return None
+    seen = _cmdline(pid)
+    return live == want and (seen is None or seen == rec.get("argv"))
+
+
+def _kill_tree(pid: int) -> None:
+    if sys.platform == "win32":
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True)
+        return
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(pid, sig)  # the job led its own process group
+        except ProcessLookupError:
+            break
+        time.sleep(0.3)
+
+
 def kill_orphan(workdir: str) -> bool:
-    """Kill a job left running by a crashed worker, if its record is still accurate. True if killed."""
+    """Kill a job left running by a crashed worker, if its record is still accurate. True if killed.
+
+    Never kills on doubt: an unreadable start time, or an old record without one, leaves the process
+    alone with a logged warning, since the pid may now belong to an unrelated process.
+    """
     rec_path = Path(workdir, PIDFILE)
     if not rec_path.exists():
         return False
     try:
         rec = json.loads(rec_path.read_text())
         pid = int(rec["pid"])
-    except (ValueError, KeyError, OSError):
+    except (ValueError, KeyError, TypeError, OSError):
         rec_path.unlink(missing_ok=True)
         return False
     killed = False
     if pid_alive(pid):
-        seen = _cmdline(pid)
-        if seen is None or seen == rec.get("argv"):
-            if sys.platform == "win32":
-                subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True)
-            else:
-                for sig in (signal.SIGTERM, signal.SIGKILL):
-                    try:
-                        os.killpg(pid, sig)  # the job led its own process group
-                    except ProcessLookupError:
-                        break
-                    time.sleep(0.3)
+        same = _same_process(pid, rec)
+        if same is None:
+            log.warning("job orphan pid %s in %s: start time unverifiable, not killing it", pid, rec_path)
+        elif same:
+            _kill_tree(pid)
             killed = True
     rec_path.unlink(missing_ok=True)
     return killed
@@ -120,7 +180,15 @@ class JobRunner:
 
         def record(tree: ProcessTree) -> None:
             Path(ctx.workdir or ".", PIDFILE).write_text(
-                json.dumps({"pid": tree.pid, "argv": self.command, "run_id": ctx.run_id, "attempt": ctx.attempt})
+                json.dumps(
+                    {
+                        "pid": tree.pid,
+                        "start_time": _start_time(tree.pid),
+                        "argv": self.command,
+                        "run_id": ctx.run_id,
+                        "attempt": ctx.attempt,
+                    }
+                )
             )
 
         try:

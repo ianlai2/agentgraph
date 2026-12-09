@@ -642,6 +642,39 @@ MUTANTS += [
     ),
 ]
 
+# runner-containment (defect 5): a job orphan is killed only when its identity is verified.
+MUTANTS += [
+    Mutant(
+        "orphan-unverifiable-counts-as-verified",
+        "tests/runners/test_job.py::test_unverifiable_orphan_is_left_alone",
+        [
+            (
+                JOB,
+                "if not isinstance(live, int) or not isinstance(want, int):\n        return None",
+                "if not isinstance(live, int) or not isinstance(want, int):\n        return True",
+            )
+        ],
+    ),
+    Mutant(
+        "orphan-ignores-start-time",
+        "tests/runners/test_job.py::test_orphan_with_another_start_time_is_not_killed",
+        [
+            (
+                JOB,
+                'return live == want and (seen is None or seen == rec.get("argv"))',
+                'return seen is None or seen == rec.get("argv")',
+            )
+        ],
+        platform="posix",
+    ),
+    Mutant(
+        "orphan-windows-start-time-unread",
+        "tests/runners/test_job.py::test_windows_orphan_needs_its_creation_time",
+        [(JOB, "return (created.dwHighDateTime << 32) | created.dwLowDateTime", "return None")],
+        platform="win32",
+    ),
+]
+
 # runner-containment (C28, C29): what a child agent may do once it runs.
 CONTAIN = "tests/runners/test_containment.py"
 MUTANTS += [
