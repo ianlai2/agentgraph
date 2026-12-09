@@ -233,6 +233,13 @@ Permissions (each level maps to distinct flags):
 - Every created path is recorded in `.worktrees/.agentgraph-created.json`.
   Cleanup removes only paths listed there, with `git worktree remove` and
   `git worktree prune`. It never deletes branches it did not create.
+- **Config-diff gate (steering, after review):** with project settings
+  loaded, an `edit` agent could change `.claude/settings*.json`, `.agents/`
+  or hook files in its worktree and widen what later turns may do. A gate
+  check flags any handed-off diff touching `.claude/`, `.agents/`,
+  `.gemini/`, `.codex/`, `.opencode/` or hook files, and routes the run to
+  the human gate. It lands with the other gates when `_validate` grows
+  (Phase 2 lifecycle graph), with a test. Phase 1 records it here only.
 
 ### D12. Smaller choices (from the steering review's suggestions)
 
