@@ -169,7 +169,7 @@ def test_a_runners_exception_text_is_redacted_before_it_is_stored(make_orc):
 
 
 def test_close_releases_both_databases(tmp_path):
-    """Runner hardening 10.2: callers closed the mailbox and the run records one by one, and a caller
+    """Runner hardening 6.1: callers closed the mailbox and the run records one by one, and a caller
     that forgot the records kept runs.db open (on Windows, undeletable). close() does both."""
     import sqlite3
 

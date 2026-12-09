@@ -82,7 +82,7 @@ def test_stdin_comes_from_a_file(tmp_path):
 
 
 def test_a_child_that_writes_too_much_is_killed_while_it_runs():
-    """Runner hardening 5.1: output went to temp files and was capped only when read back, so a child
+    """Runner hardening 2.1: output went to temp files and was capped only when read back, so a child
     could fill the disk before it exited. It is now killed once it writes more than max_output."""
     flood = "import sys, time\nwhile True:\n    sys.stdout.write('x' * 65536); sys.stdout.flush(); time.sleep(0.01)"
     res = run_tree([sys.executable, "-c", flood], timeout=8, max_output=1024 * 1024)  # ~6 MB/s at most
@@ -91,7 +91,7 @@ def test_a_child_that_writes_too_much_is_killed_while_it_runs():
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups; Windows uses a job object")
 def test_the_group_is_signalled_only_while_its_leader_is_unreaped(monkeypatch):
-    """Runner hardening 5.3: the loop reaped the child with poll() and then signalled its group. Once
+    """Runner hardening 2.3: the loop reaped the child with poll() and then signalled its group. Once
     reaped, the leader's pid (the group id) can be reused, so a stranger's group could be killed."""
     trees: list[ProcessTree] = []
     seen: list[int | None] = []
@@ -140,7 +140,7 @@ class _FakeJob:
 
 
 def test_a_windows_child_runs_only_once_it_is_in_its_job():
-    """Runner hardening 5.2: the child ran before it was put in its job object, so anything it spawned
+    """Runner hardening 2.2: the child ran before it was put in its job object, so anything it spawned
     at once escaped the job, and a failed assign fell back to taskkill. Now it starts suspended, is put
     in the job, then resumed; if either step fails it is killed and the start fails."""
     log: list[str] = []

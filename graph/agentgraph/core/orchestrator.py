@@ -144,7 +144,7 @@ class Orchestrator:
         runs_db = runs_db or os.path.join(os.path.dirname(os.path.abspath(db_path)), "runs.db")
         _check_data_outside_workdirs(nodes, [db_path, runs_db])
         self.state_dir = os.path.join(os.path.dirname(os.path.abspath(db_path)), "state")
-        self._gpu: dict[str, GpuPool] = {}  # per run, shared by its parallel calls (runner hardening 8.3)
+        self._gpu: dict[str, GpuPool] = {}  # per run, shared by its parallel calls (runner hardening 5.3)
         register_secret_file(os.path.join(os.path.dirname(os.path.abspath(db_path)), TOKEN_FILE))
         self.store = Store(db_path, self.clock)
         self.records = RunRecords(runs_db, self.clock)

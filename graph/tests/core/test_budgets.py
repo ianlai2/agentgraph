@@ -38,7 +38,7 @@ def test_hop_budget(make_orc):
 
 
 def test_an_action_that_would_pass_the_hop_limit_is_not_applied(make_orc):
-    """Runner hardening 8.2: the hop limit was checked after the action was applied, so the message past
+    """Runner hardening 5.2: the hop limit was checked after the action was applied, so the message past
     it was stored. Now the check runs inside the apply transaction and none of the action lands."""
     orc = make_orc(graph(), max_hops=3)
     row = drive(orc, "g", "a")
@@ -48,7 +48,7 @@ def test_an_action_that_would_pass_the_hop_limit_is_not_applied(make_orc):
 
 
 def test_one_action_may_send_and_write_only_so_much(make_orc):
-    """Runner hardening 8.1: one call could send or write without bound, so the hop limit was the only
+    """Runner hardening 5.1: one call could send or write without bound, so the hop limit was the only
     brake and it applied after the fact. Each action now has its own cap."""
     many_sends = FnRunner(lambda inp, ctx: RunResult(act(send=[("b", str(i)) for i in range(3)]), {"vendor": "t"}))
     many_arts = FnRunner(lambda inp, ctx: RunResult(act(artifacts={f"k{i}": "x" for i in range(3)}), {"vendor": "t"}))
@@ -66,7 +66,7 @@ def test_one_action_may_send_and_write_only_so_much(make_orc):
 
 
 def test_parallel_calls_share_the_runs_gpu_hours(make_orc):
-    """Runner hardening 8.3: each call was told the remainder when it started, so two jobs running at
+    """Runner hardening 5.3: each call was told the remainder when it started, so two jobs running at
     once could each spend all of it. They now charge one pool per run as they go."""
     both = threading.Barrier(2, timeout=5)
     spent: dict[str, float] = {}

@@ -253,7 +253,7 @@ class _FakeHeld(job_mod._Held):
     ],
 )
 def test_an_orphan_is_checked_and_killed_while_it_is_held(tmp_path, held, record, killed):
-    """Runner hardening 5.4: the orphan was checked by pid and then killed by pid, so between the two
+    """Runner hardening 2.4: the orphan was checked by pid and then killed by pid, so between the two
     the pid could pass to another process; on Windows only its start time was checked. Now the process
     is held open (pidfd, process handle) from the check through the kill, and Windows also checks the
     image path. Anything unverifiable is left alone."""
@@ -287,7 +287,7 @@ def test_a_linux_orphan_leader_is_stopped_before_its_group_is_killed(tmp_path, m
 
 
 def test_metrics_are_capped_redacted_and_read_only_from_a_regular_file(tmp_path):
-    """Runner hardening 5.5: metrics.json was read whole, unredacted, and through a symlink, then sent on
+    """Runner hardening 2.5: metrics.json was read whole, unredacted, and through a symlink, then sent on
     in a message: a job (or an agent sharing its workdir) could ship any readable file or a token."""
     m = tmp_path / "metrics.json"
     token = "sk-" + "a1b2c3d4" * 4

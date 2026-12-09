@@ -40,7 +40,9 @@ def test_verifier_sees_exactly_the_handed_off_sha(repo):
 
 
 def test_cleanup_removes_only_what_the_graph_created(repo, tmp_path):
-    mine = tmp_path / "mine"
+    # The user's own worktree sits where this repo's convention puts worktrees, beside the graph's:
+    # only the registry tells them apart.
+    mine = repo / ".worktrees" / "users-own"
     git(repo, "worktree", "add", "-q", "-b", "users-own", str(mine))
     wt = Worktrees(repo, repo.parent / "state")
     impl = wt.implementer("exp-2")

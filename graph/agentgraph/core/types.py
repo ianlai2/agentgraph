@@ -111,7 +111,7 @@ class RunContext:
     # agentgraph's own state beside the mailbox, outside every workdir (7.2): where a job keeps its
     # orphan record, so no agent can forge one (followup 5.1). None outside an orchestrator.
     state_dir: str | None = None
-    # the run's GPU-hours, shared by every call of the run in this process (runner hardening 8.3)
+    # the run's GPU-hours, shared by every call of the run in this process (runner hardening 5.3)
     gpu_pool: GpuPool | None = None
     gpu_charged: float = 0.0  # what this call has charged so far, through charge_gpu
 

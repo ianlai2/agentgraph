@@ -8,11 +8,11 @@
   mailbox, outside every workdir, so no agent can forge one: followup 5.1), one file per run and agent. A retry
   kills a still-live orphan from that record before starting, but only if the live process has the
   recorded start time (and command line on Linux, image path on Windows). The process is opened
-  first and held while it is checked and killed (runner hardening 5.4): a pidfd on Linux, a process
+  first and held while it is checked and killed (runner hardening 2.4): a pidfd on Linux, a process
   handle on Windows, so its pid can't pass to another process between the check and the kill. Fail
   closed: if the process can't be held or its start time read on this OS (macOS and others), or the
   record lacks what this OS checks, nothing is killed; the record is dropped and a warning logged.
-- metrics.json is read only if it is a regular file of at most 64 KiB, and redacted (5.5).
+- metrics.json is read only if it is a regular file of at most 64 KiB, and redacted (2.5).
 """
 
 from __future__ import annotations
@@ -273,7 +273,7 @@ def kill_orphan(rec_path: Path, hold: Callable[[int], _Held | None] | None = Non
 
 def read_metrics(path: Path) -> object:
     """The job's metrics.json, if it is a regular file (not a link out of the workdir) of at most
-    METRICS_CAP bytes; redacted, since it travels in a message (runner hardening 5.5)."""
+    METRICS_CAP bytes; redacted, since it travels in a message (runner hardening 2.5)."""
     try:
         st = path.lstat()
     except OSError:
@@ -345,7 +345,7 @@ class JobRunner:
 
         charged = [0.0]
 
-        def charge() -> bool:  # charge the run's shared pool as the job goes, not once it ends (8.3)
+        def charge() -> bool:  # charge the run's shared pool as the job goes, not once it ends (5.3)
             now = gpu_hours()
             ok = ctx.charge_gpu(now - charged[0])
             charged[0] = now

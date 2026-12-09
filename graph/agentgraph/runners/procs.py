@@ -2,15 +2,15 @@
 
 - POSIX: the child starts a new session, so it leads its own process group; killing the group
   kills every descendant that stayed in it, and nothing else.
-  The group is signalled only while its leader is unreaped (runner hardening 5.3): a reaped leader's
+  The group is signalled only while its leader is unreaped (runner hardening 2.3): a reaped leader's
   pid, and so its group id, can be reused by an unrelated process.
 - Windows: the child starts suspended, is put in a job object created with KILL_ON_JOB_CLOSE, and
-  only then runs (5.2), so nothing it spawns can start outside the job; terminating the job kills
+  only then runs (2.2), so nothing it spawns can start outside the job; terminating the job kills
   the tree. If the job can't be created, `taskkill /T /F` is the fallback; if the child can't be put
   in the job, or resumed, it is killed and the start fails.
 - stdin comes from a file (never a pipe that could fill up); stdout and stderr go to temp files and
   are read back capped (head and tail kept) and decoded as UTF-8 with replacement. A child that
-  writes more than `max_output` bytes in all is killed while it runs (5.1), so it can't fill the disk.
+  writes more than `max_output` bytes in all is killed while it runs (2.1), so it can't fill the disk.
 """
 
 from __future__ import annotations
