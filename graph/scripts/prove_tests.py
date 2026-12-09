@@ -594,6 +594,7 @@ MUTANTS += [
         "dogfood-runs-without-a-clone",
         "tests/runners/test_dogfood_graph.py::test_the_dogfood_graph_needs_a_clone",
         [("agentgraph/examples/dogfood_graph.py", "    if not workdir:", "    if False:")],
+        platform="posix",  # the dogfood tests skip on Windows (the gate runs through sh)
     ),
     Mutant(
         "dogfood-gate-runs-the-wrong-test",
@@ -605,6 +606,7 @@ MUTANTS += [
                 "-p no:cacheprovider graph/no_such_test.py",
             )
         ],
+        platform="posix",  # the dogfood tests skip on Windows (the gate runs through sh)
     ),
     Mutant(
         "readme-example-drops-the-result",

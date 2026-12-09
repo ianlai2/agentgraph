@@ -1,4 +1,4 @@
-# 9.1 full verification at 0d10d7eaa33b881d41dae6b6d684f09814ca982c (2026-12-09T08:38:37Z)
+# 9.1 full verification at 71b108a7eeb17c7d6bcb3e5ee6b5df4cc093f0f5 (2026-12-09T08:45:32Z)
 
 $ graph/scripts/check.sh
 ╚╣╠╝◀─────┐  ╔╝╚╗║║────▶╔╝╚╗   │
@@ -24,24 +24,24 @@ Contracts: 1 kept, 0 broken.
 ::group::uv run pytest
 ........................................................................ [ 33%]
 ........................................................................ [ 67%]
-.....................................................................    [100%]
-213 passed in 89.83s (0:01:29)
+......................................................................   [100%]
+214 passed in 86.96s (0:01:26)
 ::endgroup::
 ::group::uv run python scripts/prove_tests.py
-killed=87 survived=0 missing=0 error=0 of 87 mutants
+killed=88 survived=0 missing=0 error=0 of 88 mutants
 ::endgroup::
 all checks passed
-named mutants killed: 87
+named mutants killed: 88
 exit=0
 
-$ uv run pytest tests/core -p no:randomly -rA | tail -1   # core suite, run 1 of 3
-39 passed in 7.77s
+$ uv run pytest tests/core   # core suite, run 1 of 3
+40 passed in 8.02s
 
-$ uv run pytest tests/core -p no:randomly -rA | tail -1   # core suite, run 2 of 3
-39 passed in 7.84s
+$ uv run pytest tests/core   # core suite, run 2 of 3
+40 passed in 7.96s
 
-$ uv run pytest tests/core -p no:randomly -rA | tail -1   # core suite, run 3 of 3
-39 passed in 7.69s
+$ uv run pytest tests/core   # core suite, run 3 of 3
+40 passed in 7.99s
 
 $ uv run --project graph pytest tests/repo
 60 passed in 0.12s

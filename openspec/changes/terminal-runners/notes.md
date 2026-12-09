@@ -33,6 +33,7 @@ becomes a check at the highest layer that works, in this phase.
 | C24 | 2026-12-09 | 8.2 real `claude` run 2 (passed) | `hidden-input` | The verifier said the `gate` artifact was "truncated in my view": the prompt inlines only artifacts the inbox names as `key`, and nothing named `gate`, so it saw one index line. Same family as C23 (an agent not given the input we think it has), first occurrence of this class | `VerifierHandoff` puts an orchestrator note naming `handoff` and `gate` at the top of the verifier's inbox, so both are inlined; the test now checks the rendered prompt, mutant `verifier-prompt-hides-the-gate`. Then, per steering, every role: the prompt also inlines every artifact the agent's own system prompt names as `key`, so a role declares its dependencies once; `test_every_role_sees_in_full_the_artifacts_its_decision_depends_on` (coordinator: handoff + verdict, verifier: handoff + gate, implementer: none) found the coordinator's prompt said "its verdict" without naming `verdict`, now fixed; mutant `role-prompt-dependencies-not-inlined` |
 | C25 | 2026-12-09 | 9.1 full check (local, before push) | `env-dependent-test` | Second occurrence of C17's class: the dogfood rehearsal appended its README section to the repo's live `graph/README.md`; once 8.3 merged the graph's own section, the rehearsal's test read the wrong example and the gate failed. It passed alone before the cherry-pick, so only the full suite after it caught it | Rehearsal now replaces the section instead of appending. **Twice rule:** the check that works for "test depends on state outside its fixtures" is running the whole suite after every change to shared content; that is CI on every push plus the 9.1 run, both of which exist and caught it. No narrower mechanical check found; recorded rather than invented |
 | C26 | 2026-12-09 | CI (windows, 0d10d7e) | `lost-record` | Second occurrence of C19's class: `one_record_per_call` failed (14 records, 15 calls). A second window: the runner had returned, and the workers were stopped while the worker awaited its heartbeat's wind-down in `finally`, so `CancelledError` escaped before `records.append` | `_handle` treats a cancel during the wind-down like one during the call: record, then stop. Deterministic test `test_a_stop_during_call_cleanup_still_records_the_call` (a heartbeat whose cleanup is slow), mutant `stop-during-cleanup-drops-the-record`. **Twice rule:** the check that caught both is verify-graph's `one_record_per_call`, which runs in `test_verify_graph.py` on Linux and Windows CI every push; between the increment and the record there is now no unguarded `await` |
+| C27 | 2026-12-09 | CI (windows, 71b108a) | `windows-portability` | The two dogfood mutants "survived" on Windows because their tests skip there (the gate runs through `sh`) | Marked `platform="posix"`, as the prover already supports. Already under the C18 twice-rule check: the Windows CI leg caught it on the first push |
 | C8 | 2026-12-09 | steering review | `doc-fact` | Proposal said all four CLIs were logged in on the user's PC; only `claude` is installed there | Not yet (first occurrence) |
 
 ## Decisions made while user away
@@ -134,3 +135,13 @@ user did not confirm that delegation in this session. So:
     allowlist to make it pass; record the failure (advisor, D-away-8 revised).
   - Steering rules: no handoff, no merge or deploy, no review waits until
     13:00 UTC, stop new work at 12:30 UTC, morning report on each open PR.
+
+## 2026-12-09 08:50 UTC — Claude (agentgraph cloud session)
+- Done: 8.2 (real run 1 failed `graph-topology`, fixed structurally as C23; run 2 `done`), C24 (every
+  role sees in full the artifacts its prompt names), 8.3 dogfood (`done`; the graph wrote the README
+  section "Writing your own graph" and its test), C25, C26, 9.1–9.3. All tasks ticked except 9.4.
+- Next: 9.4 `openspec archive terminal-runners` as the last commit on this branch. Then the backlog,
+  each item as its own change on a branch stacked on `terminal-runners`, with its own draft PR.
+- Watch out: real `claude` runs use at most 3 per change, each within 900 s and 12 calls, rehearsed
+  on the replay fake first. Never answer the graph's human questions (D-away-13). Run `ruff format`
+  before writing mutant anchors, and grep for each anchor after formatting.
