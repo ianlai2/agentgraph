@@ -1513,6 +1513,7 @@ MUTANTS += [
                 "os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)",
             )
         ],
+        platform="posix",
     ),
     Mutant(
         "short-monitor-token-accepted",
@@ -1563,11 +1564,13 @@ MUTANTS += [
         "run-loop-reaps-before-the-group-kill",
         "tests/runners/test_procs.py::test_the_group_is_signalled_only_while_its_leader_is_unreaped",
         [(PROCS, "            while not leader_exited(tree.proc):", "            while tree.proc.poll() is None:")],
+        platform="posix",
     ),
     Mutant(
         "kill-signals-a-reaped-leaders-group",
         "tests/runners/test_procs.py::test_the_group_is_signalled_only_while_its_leader_is_unreaped",
         [(PROCS, "        elif self.proc.returncode is None:", "        else:")],
+        platform="posix",
     ),
     Mutant(
         "windows-child-runs-before-its-job",
@@ -1604,21 +1607,27 @@ MUTANTS += [
         "orphan-leader-not-stopped",
         "tests/runners/test_job.py::test_a_linux_orphan_leader_is_stopped_before_its_group_is_killed",
         [(JOB, "        signal.pidfd_send_signal(self.fd, signal.SIGSTOP)", "        pass  # no stop")],
+        platform="posix",
     ),
     Mutant(
         "metrics-read-whole",
         "tests/runners/test_job.py::test_metrics_are_capped_redacted_and_read_only_from_a_regular_file",
-        [(JOB, "    if st.st_size > METRICS_CAP:", "    if False:")],
+        [(JOB, "    if len(data) > METRICS_CAP:", "    if False:")],
     ),
     Mutant(
         "metrics-unredacted",
         "tests/runners/test_job.py::test_metrics_are_capped_redacted_and_read_only_from_a_regular_file",
-        [(JOB, "    text = redact(path.read_bytes()", "    text = (lambda t, limit: t)(path.read_bytes()")],
+        [(JOB, "    text = redact(data.decode(", "    text = (lambda t, limit: t)(data.decode(")],
     ),
     Mutant(
         "metrics-follows-links",
         "tests/runners/test_job.py::test_metrics_are_capped_redacted_and_read_only_from_a_regular_file",
-        [(JOB, "    if not stat.S_ISREG(st.st_mode):", "    if False:")],
+        [
+            (JOB, "    if path.is_symlink():", "    if False:"),
+            (JOB, '| getattr(os, "O_NOFOLLOW", 0)', ""),
+            (JOB, "        if not stat.S_ISREG(st.st_mode):", "        if False:"),
+        ],
+        platform="posix",
     ),
 ]
 

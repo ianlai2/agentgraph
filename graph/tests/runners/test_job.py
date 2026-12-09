@@ -127,7 +127,8 @@ needs_start_time = pytest.mark.skipif(
 @needs_start_time
 def test_orphan_is_killed_before_the_retry_starts(tmp_path):
     orphan = _spawn_orphan()
-    _write_record(tmp_path, orphan.pid, start_time=job_mod._start_time(orphan.pid))
+    # as JobRunner records it: the image path matters on Windows, the command line on Linux
+    _write_record(tmp_path, orphan.pid, start_time=job_mod._start_time(orphan.pid), image=job_mod._image(orphan.pid))
     check = (
         "import json; from agentgraph.runners.procs import pid_alive; "
         f"json.dump({{'orphan_alive': pid_alive({orphan.pid})}}, open('metrics.json', 'w'))"
@@ -174,7 +175,8 @@ def test_unverifiable_orphan_is_left_alone(tmp_path, monkeypatch, caplog, record
     _write_record(tmp_path, orphan.pid, **extra)
     monkeypatch.setattr(job_mod, "_cmdline", lambda pid: None)  # as off Linux: no command line either
     if reader == "none":
-        monkeypatch.setattr(job_mod, "_proc_start_time", lambda pid: None)
+        monkeypatch.setattr(job_mod, "_proc_start_time", lambda pid: None)  # Linux reader
+        monkeypatch.setattr(job_mod._WinProcess, "start_time", lambda self: None)  # Windows reader
     try:
         with caplog.at_level(logging.WARNING, logger="agentgraph.runners.job"):
             killed = kill_orphan(rec(tmp_path))
@@ -295,7 +297,7 @@ def test_metrics_are_capped_redacted_and_read_only_from_a_regular_file(tmp_path)
     got = job_mod.read_metrics(m)
     assert isinstance(got, dict) and got["loss"] == 0.1 and token not in json.dumps(got)
     m.write_text(json.dumps({"pad": "x" * (job_mod.METRICS_CAP + 1)}))
-    assert "at most" in json.dumps(job_mod.read_metrics(m))
+    assert "over" in json.dumps(job_mod.read_metrics(m))
     secret = tmp_path / "elsewhere.txt"
     secret.write_text('{"stolen": true}')
     m.unlink()
@@ -304,3 +306,7 @@ def test_metrics_are_capped_redacted_and_read_only_from_a_regular_file(tmp_path)
     except OSError:
         pytest.skip("this platform won't create a symlink without privileges")
     assert job_mod.read_metrics(m) == {"refused": "metrics.json is not a regular file"}
+    if hasattr(os, "mkfifo"):  # a pipe would block a plain read forever
+        m.unlink()
+        os.mkfifo(m)
+        assert job_mod.read_metrics(m) == {"refused": "metrics.json is not a regular file"}

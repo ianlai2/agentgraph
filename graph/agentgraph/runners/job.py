@@ -272,17 +272,27 @@ def kill_orphan(rec_path: Path, hold: Callable[[int], _Held | None] | None = Non
 
 
 def read_metrics(path: Path) -> object:
-    """The job's metrics.json, if it is a regular file (not a link out of the workdir) of at most
-    METRICS_CAP bytes; redacted, since it travels in a message (runner hardening 2.5)."""
+    """The job's metrics.json, if it is a regular file (not a link out of the workdir, nor a pipe) of at
+    most METRICS_CAP bytes; redacted, since it travels in a message (runner hardening 2.5). Checked and
+    read through one descriptor, so the file can't be swapped or grown between the check and the read."""
+    refused = {"refused": f"{path.name} is not a regular file"}
+    if path.is_symlink():  # Windows has no O_NOFOLLOW; on POSIX the open below refuses a link too
+        return refused
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
     try:
-        st = path.lstat()
-    except OSError:
+        fd = os.open(path, flags)
+    except FileNotFoundError:
         return None
-    if not stat.S_ISREG(st.st_mode):
-        return {"refused": f"{path.name} is not a regular file"}
-    if st.st_size > METRICS_CAP:
-        return {"refused": f"{path.name} is {st.st_size} bytes; at most {METRICS_CAP} are read"}
-    text = redact(path.read_bytes()[:METRICS_CAP].decode("utf-8", errors="replace"), limit=METRICS_CAP)
+    except OSError:
+        return refused  # a link swapped in after the check (ELOOP), or unreadable
+    with os.fdopen(fd, "rb") as f:
+        st = os.fstat(f.fileno())
+        if not stat.S_ISREG(st.st_mode):
+            return refused
+        data = f.read(METRICS_CAP + 1)
+    if len(data) > METRICS_CAP:
+        return {"refused": f"{path.name} is over {METRICS_CAP} bytes"}
+    text = redact(data.decode("utf-8", errors="replace"), limit=METRICS_CAP)
     try:
         return json.loads(text)
     except json.JSONDecodeError:
