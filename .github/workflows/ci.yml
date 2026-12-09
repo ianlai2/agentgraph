@@ -142,6 +142,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # the wait-budget ratchet reads the budget at the base commit
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -157,6 +159,8 @@ jobs:
           enable-cache: true
           cache-dependency-glob: graph/uv.lock
       - name: repo-level tests (AGENTS.md, features/, skills)
+        env:
+          WAIT_BUDGET_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: if [ -d tests/repo ]; then uv run --project graph pytest tests/repo; else echo "no repo tests yet"; fi
 
   report:

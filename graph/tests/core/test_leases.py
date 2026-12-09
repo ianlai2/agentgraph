@@ -71,23 +71,19 @@ def test_lost_lease_cancels_the_runner(make_orc):
     running = threading.Event()  # set once the worker holds the lease: the steal must come after it
     clock = StepClock()  # moves only when the test moves it, so the heartbeat cannot renew past the steal
 
+    noticed = threading.Event()  # set once the worker has seen the cancel
+
     def waits(inp, ctx):
         running.set()
-        deadline = time.time() + 5
-        while not ctx.cancelled() and time.time() < deadline:
-            time.sleep(0.02)
-        seen["cancelled"] = ctx.cancelled()
+        seen["cancelled"] = ctx.cancel.wait(5)  # the cancel is an event: wait on it, not on a clock
+        noticed.set()
         return act(final="too late")
 
     orc = make_orc([Node("a", FnRunner(waits), "", can_finish=True)], lease_seconds=0.3, max_attempts=2, clock=clock)
 
     async def steal(orc, run_id):
         # [flaky-test] C41: a fixed sleep raced the claim on slow CI; the steal then bumped a queued message.
-        for _ in range(200):
-            if running.is_set():
-                break
-            await asyncio.sleep(0.02)
-        assert running.is_set(), "the worker never started"
+        assert await asyncio.to_thread(running.wait, 5), "the worker never started"
         # Another worker reclaims through the real claim path once the lease has expired (verification of
         # 153ff60, item 8). No await between the two lines, so no heartbeat can run in between.
         clock.advance(orc.limits.lease_seconds + 1)
@@ -99,11 +95,8 @@ def test_lost_lease_cancels_the_runner(make_orc):
         try:
             run_id = orc.start_run("g", "a")
             await steal(orc, run_id)
-            for _ in range(30):  # must notice within ~1.5 s, long before shutdown would cancel it anyway
-                if "cancelled" in seen:
-                    break
-                await asyncio.sleep(0.05)
-            seen["noticed_before_shutdown"] = "cancelled" in seen
+            # must notice within ~1.5 s, long before shutdown would cancel it anyway
+            seen["noticed_before_shutdown"] = await asyncio.to_thread(noticed.wait, 1.5)
             return run_id
         finally:
             await orc.stop()
