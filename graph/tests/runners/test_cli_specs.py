@@ -10,8 +10,13 @@ S, W = "/s", "/w"
 SID = "ee10c614-9b7d-4fbe-89be-7fbd188f33b8"
 
 
+def posix(x):
+    """The goldens use POSIX paths; on Windows the builder joins with backslashes."""
+    return x.replace("\\", "/") if isinstance(x, str) else x
+
+
 def argv(cli, **kw):
-    return build(cli, exe=[SPECS[cli].exe], scratch=S, workdir=W, **kw).argv
+    return [posix(a) for a in build(cli, exe=[SPECS[cli].exe], scratch=S, workdir=W, **kw).argv]
 
 
 CASES = {
@@ -77,9 +82,9 @@ def test_permission_levels_are_distinct(cli):
 def test_prompt_goes_on_stdin_or_an_attached_file(cli):
     inv = build(cli, exe=["x"], scratch=S, workdir=W)
     if cli == "opencode-cli":
-        assert inv.stdin_path is None and "/s/prompt.md" in inv.argv
+        assert inv.stdin_path is None and "/s/prompt.md" in [posix(a) for a in inv.argv]
     else:
-        assert inv.stdin_path == "/s/prompt.md"
+        assert posix(inv.stdin_path) == "/s/prompt.md"
 
 
 def test_builders_take_no_prompt_and_reject_hostile_models():
@@ -99,7 +104,7 @@ def test_malformed_session_id_starts_fresh(cli):
 
 def test_claude_permissions_live_in_the_settings_file():
     inv = build("claude-cli", exe=["claude"], scratch=S, workdir=W, permission="edit", test_command="uv run pytest -q")
-    settings = json.loads(inv.files["/s/claude-settings.json"])
+    settings = json.loads({posix(k): v for k, v in inv.files.items()}["/s/claude-settings.json"])
     assert "Bash(uv run pytest -q:*)" in settings["permissions"]["allow"]
     assert not any("pytest" in a for a in inv.argv)
     ro = json.loads(build("claude-cli", exe=["c"], scratch=S, workdir=W).files["/s/claude-settings.json"])

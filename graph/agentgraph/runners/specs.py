@@ -41,6 +41,19 @@ def check_cli(agent: str, runner: str, path: str | None = None) -> CliCheck:
     return CliCheck(exe, version, warning)
 
 
+def parse_spec(agent: str, spec: str) -> tuple[str, str | None]:
+    """Check a spec's form (no PATH lookup): `<runner>:<model>` with a known runner."""
+    kind, _, model = spec.partition(":")
+    if kind in LEGACY:
+        raise ValueError(
+            f"agent {agent!r}: {spec!r} is an SDK provider spec, removed in terminal-runners. "
+            f"agentgraph drives terminal agents now: use {LEGACY[kind]}:<model>, e.g. {LEGACY[kind]}:opus"
+        )
+    if kind not in SPECS:
+        raise ValueError(f"agent {agent!r}: unknown runner {kind!r} in {spec!r}; known: {sorted(SPECS)}")
+    return kind, model or None
+
+
 def make_runner(
     agent: str,
     spec: str,
@@ -52,20 +65,13 @@ def make_runner(
     warnings: list[str] | None = None,
 ) -> HeadlessRunner:
     """Build and validate the runner for one agent from its spec string."""
-    kind, _, model = spec.partition(":")
-    if kind in LEGACY:
-        raise ValueError(
-            f"agent {agent!r}: {spec!r} is an SDK provider spec, removed in terminal-runners. "
-            f"agentgraph drives terminal agents now: use {LEGACY[kind]}:<model>, e.g. {LEGACY[kind]}:opus"
-        )
-    if kind not in SPECS:
-        raise ValueError(f"agent {agent!r}: unknown runner {kind!r} in {spec!r}; known: {sorted(SPECS)}")
+    kind, model = parse_spec(agent, spec)
     check = check_cli(agent, kind, path)
     if check.warning and warnings is not None:
         warnings.append(check.warning)
     return HeadlessRunner(
         kind,
-        model or None,
+        model,
         permission,
         exe=[check.exe],
         timeout=timeout,

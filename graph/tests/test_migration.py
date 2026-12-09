@@ -20,7 +20,9 @@ def test_old_spec_names_the_new_form(old, new):
     assert new in str(e.value) and "planner" in str(e.value)
 
 
-def test_old_models_env_fails_at_graph_load(monkeypatch):
+def test_old_models_env_fails_at_graph_load(monkeypatch, tmp_path):
+    """Hermetic: no agent CLI on PATH, so the spec check must come before the PATH check (CI has none)."""
+    monkeypatch.setenv("PATH", str(tmp_path))
     monkeypatch.setenv("AGENTGRAPH_MODELS", "coder=openai:gpt-x")
     with pytest.raises((ValueError, SystemExit)) as e:
         demo_graph.live_graph()

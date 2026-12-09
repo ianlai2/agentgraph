@@ -36,6 +36,7 @@ RSPECS = "agentgraph/runners/specs.py"
 JOB = "agentgraph/runners/job.py"
 WT = "agentgraph/runners/worktree.py"
 CLI = "agentgraph/cli.py"
+DEMO = "agentgraph/examples/demo_graph.py"
 HEADLESS_ = "agentgraph/runners/headless.py"
 CONSOLE = "agentgraph/console/server.py"
 NOTIFY = "agentgraph/notify.py"
@@ -413,6 +414,11 @@ MUTANTS += [
         "legacy-spec-gets-a-generic-error",
         "tests/test_migration.py::test_old_spec_names_the_new_form",
         [(RSPECS, "if kind in LEGACY:", "if False:")],
+    ),
+    Mutant(
+        "path-checked-before-spec-form",
+        "tests/test_migration.py::test_old_models_env_fails_at_graph_load",
+        [(DEMO, "        parse_spec(name, spec)\n", "        pass\n")],
     ),
 ]
 

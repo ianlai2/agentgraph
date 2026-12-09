@@ -85,7 +85,7 @@ LIVE_PERMISSIONS = {"planner": "read-only", "researcher": "read-only", "coder": 
 
 
 def live_graph():
-    from agentgraph.runners.specs import make_runner
+    from agentgraph.runners.specs import make_runner, parse_spec
 
     specs = dict(LIVE_DEFAULTS)
     for pair in filter(None, os.environ.get("AGENTGRAPH_MODELS", "").split(",")):
@@ -93,6 +93,8 @@ def live_graph():
         if name not in specs:
             raise SystemExit(f"AGENTGRAPH_MODELS: unknown agent {name!r}; expected one of {list(specs)}")
         specs[name] = spec.strip()
+    for name, spec in specs.items():  # every spec's form first, so a legacy spec is named before any PATH error
+        parse_spec(name, spec)
     warnings: list[str] = []
     p = {name: make_runner(name, spec, LIVE_PERMISSIONS[name], warnings=warnings) for name, spec in specs.items()}
     for w in warnings:
