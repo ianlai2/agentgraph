@@ -1,0 +1,4 @@
+# Only the providers you actually use in live mode are needed.
+anthropic
+openai
+google-genai
