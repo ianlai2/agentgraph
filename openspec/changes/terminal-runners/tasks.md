@@ -48,10 +48,10 @@ Evidence for sections 8 and 9 goes in `openspec/changes/terminal-runners/evidenc
 
 ## 5. `graph` CLI
 
-- [ ] 5.1 `start`, `ping`, `pause`, `resume` and `cancel`, with exit codes and `--graph module:callable`. Test: `tests/cli/test_commands.py`, which runs the CLI as a subprocess against a temporary database.
-- [ ] 5.2 `serve` (workers, console and notifications) under the CLI. Test: `tests/cli/test_serve.py` starts it on a free port, checks `/healthz`, and stops it cleanly.
-- [ ] 5.3 `status --json`, for all runs and for a single run. Test: `tests/cli/test_status.py`.
-- [ ] 5.4 `--dry-run`: prints the resolved command lines and makes no writes. Test: `tests/cli/test_dry_run.py` asserts the database is unchanged and the printed argv matches 4.4.
+- [x] 5.1 `start`, `ping`, `pause`, `resume` and `cancel`, with exit codes and `--graph module:callable`. Test: `tests/cli/test_commands.py`, which runs the CLI as a subprocess against a temporary database.
+- [x] 5.2 `serve` (workers, console and notifications) under the CLI. Test: `tests/cli/test_serve.py` starts it on a free port, checks `/healthz`, and stops it cleanly.
+- [x] 5.3 `status --json`, for all runs and for a single run. Test: `tests/cli/test_status.py`.
+- [x] 5.4 `--dry-run`: prints the resolved command lines and makes no writes. Test: `tests/cli/test_dry_run.py` asserts the database is unchanged and the printed argv matches 4.4.
 
 ## 6. Console, notifications and deploy on the new layout
 

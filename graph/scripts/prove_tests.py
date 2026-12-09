@@ -35,6 +35,7 @@ SPECS_ = "agentgraph/runners/cli_specs.py"
 RSPECS = "agentgraph/runners/specs.py"
 JOB = "agentgraph/runners/job.py"
 WT = "agentgraph/runners/worktree.py"
+CLI = "agentgraph/cli.py"
 
 
 @dataclass
@@ -268,7 +269,13 @@ MUTANTS += [
     Mutant(
         "gpu-budget-only-after-the-job",
         "tests/runners/test_job.py::test_gpu_budget_reached_mid_job_kills_it",
-        [(JOB, "if ctx.gpu_hours_remaining is not None and self.gpus and gpu_hours() >= ctx.gpu_hours_remaining:", "if False:")],
+        [
+            (
+                JOB,
+                "if ctx.gpu_hours_remaining is not None and self.gpus and gpu_hours() >= ctx.gpu_hours_remaining:",
+                "if False:",
+            )
+        ],
     ),
     Mutant(
         "orphans-left-running",
@@ -283,12 +290,78 @@ MUTANTS += [
     Mutant(
         "verifier-gets-wrong-sha",
         "tests/runners/test_worktree.py::test_verifier_sees_exactly_the_handed_off_sha",
-        [(WT, '_git(self.repo, "worktree", "add", "--detach", str(path), full)', '_git(self.repo, "worktree", "add", "--detach", str(path), "HEAD")')],
+        [
+            (
+                WT,
+                '_git(self.repo, "worktree", "add", "--detach", str(path), full)',
+                '_git(self.repo, "worktree", "add", "--detach", str(path), "HEAD")',
+            )
+        ],
     ),
     Mutant(
         "cleanup-removes-everything",
         "tests/runners/test_worktree.py::test_cleanup_removes_only_what_the_graph_created",
-        [(WT, "for p in self._created():", 'for p in [ln.split()[0] for ln in _git(self.repo, "worktree", "list").splitlines()[1:]]:')],
+        [
+            (
+                WT,
+                "for p in self._created():",
+                'for p in [ln.split()[0] for ln in _git(self.repo, "worktree", "list").splitlines()[1:]]:',
+            )
+        ],
+    ),
+    Mutant(
+        "dry-run-start-writes",
+        "tests/cli/test_dry_run.py::test_dry_run_start_writes_nothing",
+        [
+            (
+                CLI,
+                '    if args.dry_run:\n        print_plan(plan(nodes), args.json, f"start',
+                '    if False:\n        print_plan(plan(nodes), args.json, f"start',
+            )
+        ],
+    ),
+    Mutant(
+        "dry-run-steering-writes",
+        "tests/cli/test_dry_run.py::test_dry_run_steering_writes_nothing",
+        [
+            (
+                CLI,
+                '    if args.dry_run:\n        print(f"dry run: would',
+                '    if False:\n        print(f"dry run: would',
+            )
+        ],
+    ),
+    Mutant(
+        "dry-run-argv-not-the-workers",
+        "tests/cli/test_dry_run.py::test_dry_run_prints_the_same_argv_the_worker_uses",
+        [(CLI, 'workdir=n.workdir), "<scratch>").argv', 'workdir=n.workdir), "<scratch>").argv[:-1]')],
+    ),
+    Mutant(
+        "unknown-entry-accepted",
+        "tests/cli/test_commands.py::test_unknown_entry_is_refused",
+        [(CLI, "if entry is not None and entry not in", "if False and entry not in")],
+    ),
+    Mutant(
+        "status-creates-the-db",
+        "tests/cli/test_status.py::test_status_without_a_database",
+        [
+            (
+                CLI,
+                '    if not os.path.exists(path):\n        return None\n    con = sqlite3.connect(f"file:{Path(path).as_posix()}?mode=ro"',
+                '    con = sqlite3.connect(f"file:{Path(path).as_posix()}?mode=rwc"',
+            )
+        ],
+    ),
+    Mutant(
+        "serve-without-workers",
+        "tests/cli/test_serve.py::test_serve_runs_workers_console_and_stops_cleanly",
+        [(CLI, "    orc.start()\n", "")],
+    ),
+    Mutant(
+        "serve-ignores-sigint",
+        "tests/cli/test_serve.py::test_serve_runs_workers_console_and_stops_cleanly",
+        [(CLI, "add_signal_handler(sig, stop.set)", "add_signal_handler(sig, lambda: None)")],
+        platform="posix",
     ),
 ]
 
