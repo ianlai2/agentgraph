@@ -1,7 +1,7 @@
 """Runner specs (design D3): `claude-cli:<model>`, `codex-cli:<model>`, `gemini-cli:<model>`,
 `opencode-cli:<provider/model>`. Validated when the graph loads: the runner must exist, its CLI must
 be on PATH, and a version that differs from the pin is reported as unpinned. A version the containment
-probe did not cover runs only `read-only` unless the graph is started with --allow-unprobed (checked by
+probe did not cover does not run at all unless the graph is started with --allow-unprobed (checked by
 `check_graph` through `HeadlessRunner.unprobed`).
 """
 
@@ -39,8 +39,8 @@ def check_cli(agent: str, runner: str, path: str | None = None) -> CliCheck:
     if version != spec.pin:
         warning = (
             f"agent {agent!r}: `{spec.exe}` is version {version or 'unknown'}, pinned {spec.pin}; "
-            "running unpinned (flags were checked against the pinned version; above read-only it needs a probed "
-            "version or --allow-unprobed)"
+            "running unpinned (flags were checked against the pinned version; it needs a probed version or "
+            "--allow-unprobed)"
         )
     return CliCheck(exe, version, warning)
 

@@ -5,6 +5,7 @@ import json
 import pytest
 
 from agentgraph.core import InvalidAction, RunnerAuthError, RunnerRateLimited, RunnerTimeout
+from agentgraph.runners.headless import HeadlessRunner
 
 from .conftest import FIX, calls, ctx, fake_runner, inp, scenario
 
@@ -167,3 +168,40 @@ def test_real_agent_turns_from_the_first_real_run_parse(tmp_path, fixture, sessi
     assert [s["to"] for s in res.action["send"]] == sends
     assert res.meta["session_id"] == session
     assert res.meta["tokens_in"] > 10_000 and res.meta["tokens_out"] > 500
+
+
+@pytest.mark.parametrize("char", ["&", "%", "^", "!"])
+@pytest.mark.parametrize("shim", ["claude.cmd", "CLAUDE.BAT"])
+def test_a_cmd_shim_is_refused_a_workdir_cmd_would_reparse(tmp_path, char, shim):
+    """Runner hardening 1.5: Windows runs a `.cmd` or `.bat` through cmd.exe, which re-parses `&`, `%`, `^` and
+    `!` in its working directory and arguments. A workdir holding one is refused before anything starts."""
+    from agentgraph.core import RunnerError
+
+    work = tmp_path / f"a{char}b"
+    work.mkdir()
+    started = []
+    runner = HeadlessRunner("claude-cli", exe=[str(tmp_path / shim)], cli_version="2.1.340")
+    monkeypatch = pytest.MonkeyPatch()
+    monkeypatch.setattr("agentgraph.runners.headless.run_tree", lambda *a, **k: started.append(a))
+    try:
+        with pytest.raises(RunnerError, match="cmd.exe"):
+            runner.run(inp(), ctx(work))
+    finally:
+        monkeypatch.undo()
+    assert started == []
+
+
+def test_a_cmd_shim_runs_in_an_ordinary_workdir(tmp_path, monkeypatch):
+    from agentgraph.runners.procs import ProcResult
+
+    started = []
+
+    def fake(argv, **kw):
+        started.append(argv)
+        return ProcResult(1, "", "boom", 0.0)
+
+    monkeypatch.setattr("agentgraph.runners.headless.run_tree", fake)
+    runner = HeadlessRunner("claude-cli", exe=[str(tmp_path / "claude.cmd")], cli_version="2.1.340")
+    with pytest.raises(Exception, match="boom"):
+        runner.run(inp(), ctx(tmp_path))
+    assert started

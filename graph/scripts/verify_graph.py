@@ -211,7 +211,9 @@ def main(argv: list[str] | None = None) -> int:
         "--allow-full", action="store_true", help="permit agents that run agent-written code or have full permission"
     )
     ap.add_argument(
-        "--allow-unprobed", action="store_true", help="permit edit/full on a CLI whose flags have no probe evidence"
+        "--allow-unprobed",
+        action="store_true",
+        help="run a CLI whose flags have no probe evidence (codex, gemini, opencode, an unprobed claude version), at any level",
     )
     ap.add_argument("--max-calls", type=int, default=40, help="call budget for the run (default 40)")
     ap.add_argument("--raw-dir", help="keep each CLI invocation's raw stdout (redacted) here, for fixtures")
@@ -239,6 +241,10 @@ def main(argv: list[str] | None = None) -> int:
         retry_base=0.01 if scripted else 2.0,
     )
     check_graph(nodes, limits)
+    if args.allow_unprobed:
+        from agentgraph.runners.headless import grant_unprobed
+
+        grant_unprobed(nodes)
     doc.update(
         mode=args.mode,
         allow_full=args.allow_full,

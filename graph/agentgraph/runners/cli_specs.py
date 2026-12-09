@@ -34,7 +34,7 @@ class CliSpec:
     pin: str
     session_id: re.Pattern[str] | None  # None: the CLI can't resume by id
     # The permission flags were checked against the real CLI (scripts/containment_probe.py). An unprobed
-    # CLI runs only `read-only` unless the graph is started with --allow-unprobed.
+    # CLI does not run at all unless the graph is started with --allow-unprobed (runner hardening 1.1).
     probed: bool = False
     # The versions the probe ran against (evidence in openspec/changes/archive/*-containment-followup). Any
     # other version, or one that could not be read, is unprobed too (verification of 67c5697, item 3).
@@ -97,6 +97,20 @@ def program_name(word: str) -> str:
     return name.removesuffix(".exe")
 
 
+SCRIPT = re.compile(r".*\.(py|pyw|js|mjs|cjs|ts|rb|pl|php|lua|r)$", re.IGNORECASE)
+
+
+def _inline_flag(rest: list[str]) -> str | None:
+    """The inline-code flag among an interpreter's own options, or None. Its options end at `-m` (the module
+    takes the rest) or at a script file; a flag after either belongs to the module or the script."""
+    for word in rest:
+        if word.casefold() in INLINE_FLAGS:
+            return word
+        if word == "-m" or SCRIPT.fullmatch(word):
+            return None
+    return None
+
+
 def scope_problems(rule: str) -> str | None:
     """Why an allow rule is too wide, or None. `build()` refuses any rule this returns a reason for."""
     m = RULE.match(rule)
@@ -111,11 +125,12 @@ def scope_problems(rule: str) -> str | None:
         words = (scope or "").removesuffix(":*").removesuffix(" *").split()
         if len(words) < 2 or "*" in " ".join(words):
             return f"{rule!r}: a shell tool needs a fixed program and subcommand, not a bare or wildcard one"
-        prog = program_name(words[0])
-        if prog in NO_SCOPE_PROGRAMS:
-            return f"{rule!r}: {prog} runs whatever follows it, so it is no scope"
-        if prog.rstrip("0123456789.") in INTERPRETERS and words[1].casefold() in INLINE_FLAGS:
-            return f"{rule!r}: {prog} {words[1]} runs code given inline, so it is no scope"
+        for i, word in enumerate(words):  # every word: `uv run bash`, `npx node -e` (runner hardening 1.4)
+            prog = program_name(word)
+            if prog in NO_SCOPE_PROGRAMS:
+                return f"{rule!r}: {prog} runs whatever follows it, so it is no scope"
+            if prog.rstrip("0123456789.") in INTERPRETERS and (flag := _inline_flag(words[i + 1 :])):
+                return f"{rule!r}: {prog} {flag} runs code given inline, so it is no scope"
         return None
     return f"{rule!r}: {tool} is neither a file nor a shell tool; allow it only with a reviewed scope check"
 
@@ -155,6 +170,7 @@ def build(
     session_id: str | None = None,
     test_command: str | None = None,
     action_schema: dict | None = None,
+    trust_workdir: bool = False,
 ) -> Invocation:
     """Build the argv and generated files for one invocation. `scratch` is a private temp dir."""
     if cli not in SPECS:
@@ -209,7 +225,9 @@ def build(
         mode = {"read-only": "plan", "edit": "auto_edit", "full": "yolo"}[permission]
         mm = ["-m", model] if model else []
         argv = [*exe, "-p", STDIN_MESSAGE, "-o", "json", "-e", "none", "--allowed-mcp-server-names", "none"]
-        argv += ["--skip-trust", "--approval-mode", mode, *mm]
+        # --skip-trust loads the folder's settings and keeps the approval mode in an untrusted folder: only with
+        # --allow-unprobed (runner hardening 1.1). Without it, gemini drops to its `default` approval mode.
+        argv += [*(["--skip-trust"] if trust_workdir else []), "--approval-mode", mode, *mm]
         return Invocation(argv, prompt, {}, None, False, None)
 
     # opencode-cli: no stdin support; the prompt is an attached file, after a fixed message.

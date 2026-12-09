@@ -80,9 +80,12 @@ the `full` permission (no sandbox) needs `--allow-full`. So does any agent that 
 code an agent wrote, as you and with no sandbox: an `edit` agent given a test command,
 or a verifier with a test gate. The example graphs have both, so they need it.
 Only `claude`'s permission flags have been checked against the real CLI
-(`scripts/containment_probe.py`). Codex, Gemini and OpenCode run `read-only` unless
-you pass `--allow-unprobed`; at `edit` their own sandbox and approval modes are
-all that confine them, and nobody has tested those here.
+(`scripts/containment_probe.py`). Codex, Gemini and OpenCode do not run at all
+unless you pass `--allow-unprobed`, not even `read-only`: their own sandbox and
+approval modes are all that confine them, and nobody has tested those here. A
+verifier must use a different vendor from the implementer, so in practice every
+graph with a verifier needs `--allow-unprobed`. Only with it does Gemini get
+`--skip-trust`.
 The probe covered claude 2.1.303 and 2.1.340; any other claude version, or one whose
 `--version` can't be read, is treated the same way. A runner you write yourself must
 declare `unprobed` and `runs_agent_code`, or it is treated as both.

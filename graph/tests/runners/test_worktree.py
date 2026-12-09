@@ -26,7 +26,7 @@ def repo(tmp_path):
 
 
 def test_verifier_sees_exactly_the_handed_off_sha(repo):
-    wt = Worktrees(repo)
+    wt = Worktrees(repo, repo.parent / "state")
     impl = wt.implementer("baseline-exp")
     (impl / "train.py").write_text("print('v2')\n")
     git(impl, "commit", "-qam", "v2")
@@ -42,7 +42,7 @@ def test_verifier_sees_exactly_the_handed_off_sha(repo):
 def test_cleanup_removes_only_what_the_graph_created(repo, tmp_path):
     mine = tmp_path / "mine"
     git(repo, "worktree", "add", "-q", "-b", "users-own", str(mine))
-    wt = Worktrees(repo)
+    wt = Worktrees(repo, repo.parent / "state")
     impl = wt.implementer("exp-2")
     ver = wt.verifier(git(repo, "rev-parse", "HEAD"))
     removed = wt.cleanup()
@@ -54,7 +54,7 @@ def test_cleanup_removes_only_what_the_graph_created(repo, tmp_path):
 
 
 def test_bad_inputs_are_refused(repo):
-    wt = Worktrees(repo)
+    wt = Worktrees(repo, repo.parent / "state")
     with pytest.raises(ValueError):
         wt.implementer("../escape")
     with pytest.raises(ValueError):
@@ -63,7 +63,58 @@ def test_bad_inputs_are_refused(repo):
 
 def test_existing_branch_is_reused(repo):
     git(repo, "branch", "exp-3")
-    wt = Worktrees(repo)
+    wt = Worktrees(repo, repo.parent / "state")
     impl = wt.implementer("exp-3")
     assert git(impl, "rev-parse", "--abbrev-ref", "HEAD") == "exp-3"
     assert wt.implementer("exp-3") == impl  # idempotent
+
+
+def test_the_registry_lives_in_the_state_directory_not_the_repo(repo):
+    """Runner hardening 1.3: the registry of created worktrees was a file in the repo's `.worktrees/`, which an
+    implementer can write. It lives in agentgraph's state directory now."""
+    wt = Worktrees(repo, repo.parent / "state")
+    wt.implementer("exp-4")
+    assert not list((repo / ".worktrees").glob("*.json"))
+    assert list((repo.parent / "state" / "worktrees").glob("*.json"))
+
+
+def test_cleanup_never_removes_a_path_outside_the_worktrees_dir(repo, tmp_path):
+    """A forged entry, in the old in-repo file or in the registry itself, never makes cleanup remove a path
+    that is not under the repo's `.worktrees/` (runner hardening 1.3)."""
+    import json
+
+    outside = tmp_path / "precious"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("mine")
+    wt = Worktrees(repo, repo.parent / "state")
+    impl = wt.implementer("exp-5")
+    (repo / ".worktrees" / ".agentgraph-created.json").write_text(json.dumps([str(outside)]))  # the old file
+    wt._remember(outside)  # as if the registry itself had been forged
+    removed = wt.cleanup()
+    assert removed == [str(impl)]
+    assert (outside / "keep.txt").read_text() == "mine"
+
+
+def test_registry_writes_from_many_threads_are_not_lost(repo, monkeypatch):
+    """Two handoffs at once each read, add and write the list: without the lock one entry is lost, and its
+    worktree is never cleaned up (runner hardening 1.3)."""
+    import threading
+    import time
+
+    from agentgraph.runners import worktree
+
+    real = worktree.json.loads
+
+    def slow_loads(text):  # widen the read-modify-write window
+        time.sleep(0.01)
+        return real(text)
+
+    monkeypatch.setattr(worktree.json, "loads", slow_loads)
+    wt = Worktrees(repo, repo.parent / "state")
+    paths = [repo / ".worktrees" / f"v{i}" for i in range(8)]
+    threads = [threading.Thread(target=wt._remember, args=(p,)) for p in paths]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert sorted(wt._created()) == sorted(str(p) for p in paths)

@@ -3,12 +3,15 @@
 - An implementer works in `.worktrees/<change-id>` on branch `<change-id>`, created when absent.
 - Agents pass `(branch, sha)`, not file contents.
 - A verifier gets a fresh, detached checkout of exactly that SHA, with its files read-only.
-- Everything created is listed in `.worktrees/.agentgraph-created.json`; cleanup removes only those
-  worktrees and checkouts. Branches are never deleted.
+- Everything created is listed in a registry in agentgraph's state directory (never in the repo, which an
+  agent can write), under a lock. Cleanup removes only listed paths that are under `.worktrees/`.
+  Branches are never deleted.
 """
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import json
 import os
 import re
@@ -16,7 +19,10 @@ import secrets
 import shutil
 import stat
 import subprocess
+import time
 from pathlib import Path
+
+from .env import redact
 
 CHANGE_ID = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 SHA = re.compile(r"^[0-9a-f]{7,40}$")
@@ -37,7 +43,7 @@ NO_REPO_CODE = ("-c", f"core.hooksPath={os.devnull}", "-c", "core.fsmonitor=fals
 def _git(repo: Path, *args: str) -> str:
     res = subprocess.run(["git", *NO_REPO_CODE, "-C", str(repo), *args], capture_output=True, text=True)
     if res.returncode != 0:
-        raise RuntimeError(f"git {' '.join(args)} failed: {res.stderr.strip()}")
+        raise RuntimeError(f"git {' '.join(args)} failed: {redact(res.stderr.strip())}")
     return res.stdout.strip()
 
 
@@ -61,20 +67,54 @@ def _strip_agent_config(root: Path) -> None:
                 Path(dirpath, name).unlink()
 
 
+@contextlib.contextmanager
+def _locked(path: Path, wait: float = 30.0, stale: float = 30.0):
+    """A lock file next to `path`, taken with O_EXCL, so threads and processes take turns. A lock older than
+    `stale` seconds is a crashed holder's, and is broken."""
+    lock = path.with_name(path.name + ".lock")
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            os.close(os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+            break
+        except FileExistsError:
+            with contextlib.suppress(OSError):
+                if time.time() - lock.stat().st_mtime > stale:
+                    lock.unlink()
+                    continue
+            if time.monotonic() > deadline:
+                raise TimeoutError(f"{lock} is held by another agentgraph process") from None
+            time.sleep(0.01)
+    try:
+        yield
+    finally:
+        lock.unlink(missing_ok=True)
+
+
 class Worktrees:
-    def __init__(self, repo: str | Path):
+    def __init__(self, repo: str | Path, state_dir: str | Path):
         self.repo = Path(_git(Path(repo), "rev-parse", "--show-toplevel"))
         self.base = self.repo / ".worktrees"
-        self.registry = self.base / ".agentgraph-created.json"
+        # Out of the repo, where an implementer could forge entries for cleanup to remove (runner hardening 1.3).
+        key = hashlib.sha256(str(self.repo.resolve()).encode()).hexdigest()[:16]
+        self.registry = Path(state_dir, "worktrees", f"{key}.json")
 
     def _created(self) -> list[str]:
         return json.loads(self.registry.read_text()) if self.registry.exists() else []
 
     def _remember(self, path: Path) -> None:
-        self.base.mkdir(exist_ok=True)
-        created = self._created()
-        created.append(str(path))
-        self.registry.write_text(json.dumps(created, indent=1))
+        self.registry.parent.mkdir(parents=True, exist_ok=True)
+        with _locked(self.registry):
+            created = self._created()
+            created.append(str(path))
+            tmp = self.registry.with_name(f"{self.registry.name}.{secrets.token_hex(4)}.tmp")
+            tmp.write_text(json.dumps(created, indent=1))
+            os.replace(tmp, self.registry)
+
+    def _ours(self, path: Path) -> bool:
+        """Under this repo's `.worktrees/`, so cleanup may remove it whatever the registry says."""
+        base, p = self.base.resolve(), path.resolve()
+        return p != base and p.is_relative_to(base)
 
     def implementer(self, change_id: str) -> Path:
         """The implementer's worktree for a change, created (with its branch if needed) when absent."""
@@ -152,12 +192,17 @@ class Worktrees:
     def cleanup(self) -> list[str]:
         """Remove only the worktrees and checkouts this graph created. Returns what was removed."""
         removed = []
-        for p in self._created():
-            path = Path(p)
-            if path.exists():
-                _set_writable(path, True)
-                _git(self.repo, "worktree", "remove", "--force", str(path))
-            removed.append(p)
-        _git(self.repo, "worktree", "prune")
-        self.registry.unlink(missing_ok=True)
+        if not self.registry.parent.is_dir():
+            return removed
+        with _locked(self.registry):
+            for p in self._created():
+                path = Path(p)
+                if not self._ours(path):
+                    continue  # never outside `.worktrees/`, whatever the list says (runner hardening 1.3)
+                if path.exists():
+                    _set_writable(path, True)
+                    _git(self.repo, "worktree", "remove", "--force", str(path))
+                removed.append(p)
+            _git(self.repo, "worktree", "prune")
+            self.registry.unlink(missing_ok=True)
         return removed

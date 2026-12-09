@@ -99,6 +99,10 @@ def validated(args) -> tuple[list[Node], Limits]:
         check_graph(nodes, limits)
     except ValueError as e:
         raise CliError(str(e)) from None
+    if limits.allow_unprobed:
+        from agentgraph.runners.headless import grant_unprobed
+
+        grant_unprobed(nodes)
     entry = getattr(args, "entry", None)
     if entry is not None and entry not in {n.name for n in nodes}:
         raise CliError(f"unknown entry agent {entry!r}; agents: {sorted(n.name for n in nodes)}")
@@ -364,7 +368,9 @@ def parser() -> argparse.ArgumentParser:
         p.add_argument("--allow-same-vendor", action="store_true", help="let a verifier share its implementer's vendor")
         p.add_argument("--allow-full", action="store_true", help="permit agents with full permission")
         p.add_argument(
-            "--allow-unprobed", action="store_true", help="permit edit/full on a CLI whose flags have no probe evidence"
+            "--allow-unprobed",
+            action="store_true",
+            help="run a CLI whose flags have no probe evidence (codex, gemini, opencode, an unprobed claude version), at any level",
         )
         p.add_argument("--json", action="store_true", help="with --dry-run: print the plan as JSON")
 

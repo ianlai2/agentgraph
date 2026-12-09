@@ -8,6 +8,8 @@ not failed, and its SHA the one the current handoff names. A graph with no verif
 import json
 from dataclasses import dataclass, field
 
+import pytest
+
 from agentgraph.core import Node, RunResult
 
 from .conftest import FnRunner, act, drive, records
@@ -123,9 +125,12 @@ def test_a_verdict_that_does_not_say_whether_a_gate_ran_blocks_final(make_orc):
     assert any("gate" in (r["detail"] or "") for r in records(orc, row["id"]) if r["outcome"] == "invalid_action")
 
 
-def test_a_run_may_end_without_a_test_gate_and_says_so(make_orc):
-    orc = graph(make_orc, verifier("pass", gate="none"), finish_when_told)
+@pytest.mark.parametrize("gate", ["inconclusive", "none"])  # `none`: what records said before runner hardening
+def test_a_run_may_end_without_a_test_gate_and_says_so(make_orc, gate):
+    """Steering's addendum, point 1: a run that ends without a test gate is inconclusive, not a pass. It may still
+    end (D-away-19, the user's call), but its result says so, wherever it is read."""
+    orc = graph(make_orc, verifier("pass", gate=gate), finish_when_told)
     row = drive(orc, "g", "c")
-    assert (row["status"], row["result"]) == ("done", "shipped")
+    assert (row["status"], row["result"]) == ("done", "[inconclusive: no test gate ran] shipped")
     events = [dict(e) for e in orc.store.db.execute("SELECT kind, detail FROM events WHERE run_id=?", (row["id"],))]
     assert any("without a test gate" in e["detail"] for e in events), events

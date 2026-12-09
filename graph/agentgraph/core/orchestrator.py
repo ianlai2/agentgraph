@@ -32,6 +32,10 @@ class _LeaseLost(Exception):
 
 
 NO_GATE = "_ended_without_a_test_gate"  # set by _validate on an accepted `final`; read when it is applied
+# A verdict's gate: `pass`, `fail`, or `inconclusive` when no test gate ran (`none` in records made before
+# runner hardening). Only `fail` and NULL block `final`; a run that ends inconclusive says so in its result.
+NO_GATE_RAN = ("inconclusive", "none")
+INCONCLUSIVE = "[inconclusive: no test gate ran]"
 
 
 def check_graph(nodes: list[Node], limits: Limits) -> None:
@@ -402,6 +406,7 @@ class Orchestrator:
                 self.store.log(
                     run_id, "orchestrator", "note", "final accepted without a test gate (verifier had no test command)"
                 )
+                return self._finish(run_id, "done", f"{INCONCLUSIVE} {action['final']}")
             return self._finish(run_id, "done", action["final"])
         if over := self._over_budget(run_id):
             return self._finish(run_id, "failed", over)
@@ -489,8 +494,8 @@ class Orchestrator:
             got = dict(row)
         if got["verdict"] != "pass":
             return f"the latest verdict is {got['verdict']!r}, not 'pass'", None
-        if got["gate_result"] not in ("pass", "none"):  # NULL: the verifier never said whether a gate ran
-            return f"the latest verdict's test gate is {got['gate_result']!r}, not 'pass' or 'none'", None
+        if got["gate_result"] not in ("pass", *NO_GATE_RAN):  # NULL: the verifier never said whether a gate ran
+            return f"the latest verdict's test gate is {got['gate_result']!r}, not 'pass' or 'inconclusive'", None
         board = self._artifacts(run_id)
         for v in verifiers:
             for key in _requires(v):
@@ -529,7 +534,7 @@ class Orchestrator:
             why, gate = self._unverified(node, run_id, meta or {})
             if why:
                 raise InvalidAction(f"{node.name} may not finish the run yet: {why}")
-            if gate == "none":
+            if gate in NO_GATE_RAN:
                 action = {**action, NO_GATE: True}
         for a in action.get("artifacts", []):
             owners = self.producers.get(a["key"])

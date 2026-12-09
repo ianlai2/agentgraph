@@ -159,6 +159,13 @@ INLINE = [
     "sudo pytest",
     "git status",
     "pytest *",
+    # runner hardening 1.4: every word is checked, not only the first two
+    "python -u -c x",
+    "python -W ignore -c x",
+    "uv run python -c x",
+    "npx node -e x",
+    "uv run bash x.sh",
+    "uv run env pytest",
 ]
 
 
@@ -177,7 +184,17 @@ def test_a_test_command_that_widens_its_shell_rule_is_refused_when_built(tmp_pat
         )
 
 
-@pytest.mark.parametrize("cmd", [TEST, "uv run pytest -q", "npm test", "python -m pytest tests/test_x.py"])
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        TEST,
+        "uv run pytest -q",
+        "npm test",
+        "python -m pytest tests/test_x.py",
+        "python -m pytest -p no:randomly -c pytest.ini",  # the module's own -p and -c are not python's
+        "uv run python tests/run.py -c cfg",  # nor are a script's
+    ],
+)
 def test_an_ordinary_test_command_still_builds(tmp_path, cmd):
     cli_specs.build(
         "claude-cli", exe=["claude"], scratch=str(tmp_path), workdir=str(tmp_path), permission="edit", test_command=cmd

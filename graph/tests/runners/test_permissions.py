@@ -61,10 +61,10 @@ def test_running_agent_written_code_needs_the_opt_in(tmp_path, kind):
     """An agent that may edit a test and then run it runs code as you; so does a gate over its commit.
     Path scopes can't contain that, so it is `full`-class (review defect 3, D3)."""
     n = _agent_code_nodes()[kind]
-    with pytest.raises(ValueError) as e:
-        Orchestrator([n], str(tmp_path / "m.db"))
+    with pytest.raises(ValueError) as e:  # the verifier is codex: unprobed, so that opt-in is given here
+        Orchestrator([n], str(tmp_path / "m.db"), Limits(allow_unprobed=True))
     assert "builder" in str(e.value) and "--allow-full" in str(e.value) and "code" in str(e.value)
-    orc = Orchestrator([n], str(tmp_path / "ok.db"), Limits(allow_full=True))
+    orc = Orchestrator([n], str(tmp_path / "ok.db"), Limits(allow_full=True, allow_unprobed=True))
     orc.store.close()
     orc.records.close()
 
@@ -82,10 +82,11 @@ def test_an_edit_agent_without_a_test_command_needs_no_opt_in(tmp_path):
 
 
 @pytest.mark.parametrize("cli", ["codex-cli", "gemini-cli", "opencode-cli"])
-@pytest.mark.parametrize("permission", ["edit", "full"])
-def test_an_unprobed_cli_is_refused_above_read_only(tmp_path, cli, permission):
-    """Steering's re-review: no probe evidence for a CLI's flags means it may not edit, wrapped or not,
-    until the user says so with --allow-unprobed. `--allow-full` alone is not that."""
+@pytest.mark.parametrize("permission", ["read-only", "edit", "full"])
+def test_an_unprobed_cli_is_refused_at_every_level(tmp_path, cli, permission):
+    """Steering's re-review: no probe evidence for a CLI's flags means it may not run, wrapped or not, until
+    the user says so with --allow-unprobed. `--allow-full` alone is not that. Runner hardening 1.1: that
+    includes `read-only`, whose sandbox is the vendor's own mode, which nobody has probed either."""
     from agentgraph.runners.handoff import ImplementerHandoff
 
     for runner in (
@@ -99,15 +100,6 @@ def test_an_unprobed_cli_is_refused_above_read_only(tmp_path, cli, permission):
         [Node("worker", HeadlessRunner(cli, permission=permission, exe=[cli]), "")],
         str(tmp_path / "ok.db"),
         Limits(allow_full=True, allow_unprobed=True),
-    )
-    orc.store.close()
-    orc.records.close()
-
-
-@pytest.mark.parametrize("cli", ["codex-cli", "gemini-cli", "opencode-cli"])
-def test_an_unprobed_cli_may_read(tmp_path, cli):
-    orc = Orchestrator(
-        [Node("reader", HeadlessRunner(cli, permission="read-only", exe=[cli]), "")], str(tmp_path / "m.db")
     )
     orc.store.close()
     orc.records.close()
@@ -147,16 +139,17 @@ def test_a_runner_that_declares_nothing_gets_the_unsafe_answer(tmp_path, wrapped
 
 
 @pytest.mark.parametrize("version", ["2.1.999", None])
-def test_a_claude_version_nobody_probed_is_refused_above_read_only(tmp_path, version):
+def test_a_claude_version_nobody_probed_is_refused(tmp_path, version):
     """Steering's verification of `67c5697`, item 3: a version that differed from the pin only warned, so
     an unprobed claude release ran at `edit` on flags checked against another. Now a version outside the
-    probed set, or one that could not be read, is unprobed: read-only unless --allow-unprobed."""
-    runner = HeadlessRunner("claude-cli", permission="edit", exe=["claude"], cli_version=version)
-    with pytest.raises(ValueError, match="--allow-unprobed"):
-        Orchestrator([Node("worker", runner, "")], str(tmp_path / "m.db"), Limits(allow_full=True))
-    reader = HeadlessRunner("claude-cli", permission="read-only", exe=["claude"], cli_version=version)
-    for ok, limits in ((reader, Limits()), (runner, Limits(allow_unprobed=True))):
-        orc = Orchestrator([Node("worker", ok, "")], str(tmp_path / f"{id(ok)}.db"), limits)
+    probed set, or one that could not be read, is unprobed: refused at every level unless --allow-unprobed."""
+    for permission in ("read-only", "edit"):
+        runner = HeadlessRunner("claude-cli", permission=permission, exe=["claude"], cli_version=version)
+        with pytest.raises(ValueError, match="--allow-unprobed"):
+            Orchestrator([Node("worker", runner, "")], str(tmp_path / f"{permission}.db"), Limits(allow_full=True))
+        orc = Orchestrator(
+            [Node("worker", runner, "")], str(tmp_path / f"ok-{permission}.db"), Limits(allow_unprobed=True)
+        )
         orc.store.close()
         orc.records.close()
 

@@ -201,6 +201,7 @@ class HeadlessRunner:
         self._lock = threading.Lock()
         self._raw_count = 0
         self.notices: list[str] = []  # e.g. rejected session ids; surfaced as events by callers
+        self.allow_unprobed = False  # set by `grant_unprobed` when the graph runs with --allow-unprobed
 
     @property
     def runs_agent_code(self) -> bool:
@@ -216,9 +217,8 @@ class HeadlessRunner:
 
     @property
     def unprobed(self) -> bool:
-        """It may edit or run code through flags nobody has checked against the real CLI."""
-        if self.permission == "read-only":
-            return False
+        """It would run on flags nobody has checked against the real CLI: at any level, since `read-only` is
+        the vendor's own sandbox mode, unprobed like the rest (runner hardening 1.1)."""
         return not self.spec.probed or self.cli_version not in self.spec.probed_versions
 
     def command(self, ctx: RunContext, scratch: str = "<scratch>"):
@@ -235,6 +235,7 @@ class HeadlessRunner:
             session_id=sid,
             test_command=self.test_command,
             action_schema=ACTION_SCHEMA,
+            trust_workdir=self.allow_unprobed,
         )
 
     def _keep_raw(self, ctx: RunContext, stdout: str) -> None:
@@ -253,6 +254,7 @@ class HeadlessRunner:
         scratch = tempfile.mkdtemp(prefix="agentgraph-")
         try:
             inv = self.command(ctx, scratch)
+            _refuse_cmd_reparsing(inv.argv, ctx.workdir or scratch)
             if inv.rejected_session:
                 self.notices.append(f"rejected session id {inv.rejected_session!r}; started a fresh session")
             prompt = (f"{inp.system}\n\n" if inp.system else "") + render_prompt(inp) + REPLY_RULES
@@ -307,3 +309,32 @@ class HeadlessRunner:
             **p.extra,
         }
         return RunResult(action, meta)
+
+
+CMD_SHIMS = (".cmd", ".bat")
+CMD_METACHARS = "&%^!"
+
+
+def _refuse_cmd_reparsing(argv: list[str], cwd: str) -> None:
+    """Windows starts a `.cmd` or `.bat` (npm's CLI shims) through cmd.exe, which re-parses `&`, `%`, `^` and
+    `!` in its working directory and in arguments, quoted or not (runner hardening 1.5). Checked on every OS,
+    so a graph that works here does not break, or worse, on Windows."""
+    if not argv or not argv[0].lower().endswith(CMD_SHIMS):
+        return
+    for where, text in (("working directory", cwd), *(("argument", a) for a in argv[1:])):
+        if bad := sorted({c for c in text if c in CMD_METACHARS}):
+            raise RunnerError(
+                f"refusing to start {argv[0]} through cmd.exe: its {where} {text[:120]!r} contains {''.join(bad)}, "
+                "which cmd.exe would re-parse; move the work to a path without them"
+            )
+
+
+def grant_unprobed(nodes) -> None:
+    """What --allow-unprobed means to the runners: each headless runner, wrapped or not, may also tell its
+    CLI to trust the working directory (gemini's `--skip-trust`). `check_graph` only refuses; this grants."""
+    for n in nodes:
+        r = n.runner
+        while not isinstance(r, HeadlessRunner) and hasattr(r, "inner"):
+            r = r.inner
+        if isinstance(r, HeadlessRunner):
+            r.allow_unprobed = True

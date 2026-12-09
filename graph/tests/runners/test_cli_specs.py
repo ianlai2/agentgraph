@@ -53,11 +53,11 @@ CASES = {
     ],
     ("gemini-cli", "read-only", SID): [
         "gemini", "-p", "Follow the instructions on stdin.", "-o", "json", "-e", "none",
-        "--allowed-mcp-server-names", "none", "--skip-trust", "--approval-mode", "plan",
+        "--allowed-mcp-server-names", "none", "--approval-mode", "plan",
     ],
     ("gemini-cli", "edit", None): [
         "gemini", "-p", "Follow the instructions on stdin.", "-o", "json", "-e", "none",
-        "--allowed-mcp-server-names", "none", "--skip-trust", "--approval-mode", "auto_edit",
+        "--allowed-mcp-server-names", "none", "--approval-mode", "auto_edit",
     ],
     ("opencode-cli", "read-only", None): [
         "opencode", "run", "--pure", "--format", "json", "--dir", "/w", "--agent", "plan",
@@ -121,3 +121,25 @@ def test_unknown_cli_and_permission():
         build("cursor-cli", exe=["x"], scratch=S, workdir=W)
     with pytest.raises(ValueError, match="permission"):
         build("claude-cli", exe=["x"], scratch=S, workdir=W, permission="admin")
+
+
+def test_gemini_trusts_its_folder_only_with_the_unprobed_opt_in(tmp_path):
+    """Runner hardening 1.1: `--skip-trust` makes gemini load the folder's own settings and keep the approval mode
+    in a folder nobody trusted. That is part of running an unprobed CLI, so it needs --allow-unprobed."""
+    from agentgraph.core import Node
+    from agentgraph.core.types import RunContext
+    from agentgraph.runners import cli_specs
+    from agentgraph.runners.handoff import VerifierHandoff
+    from agentgraph.runners.headless import HeadlessRunner, grant_unprobed
+
+    def argv(**kw):
+        return cli_specs.build("gemini-cli", exe=["gemini"], scratch=str(tmp_path), workdir=str(tmp_path), **kw).argv
+
+    assert "--skip-trust" not in argv()
+    assert "--skip-trust" in argv(trust_workdir=True)
+    inner = HeadlessRunner("gemini-cli", exe=["gemini"])
+    node = Node("v", VerifierHandoff(inner, change_id="c"), "")
+    ctx = RunContext("r", "v", 1, str(tmp_path))
+    assert "--skip-trust" not in inner.command(ctx, str(tmp_path)).argv
+    grant_unprobed([node])  # what `--allow-unprobed` does, through the wrapper
+    assert "--skip-trust" in inner.command(ctx, str(tmp_path)).argv
