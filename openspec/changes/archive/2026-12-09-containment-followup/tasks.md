@@ -22,4 +22,4 @@
 
 ## 6. Finish
 
-- [ ] 6.1 Corrections, rules table, features map, check-all, CI green, morning reports
+- [x] 6.1 Corrections, rules table, features map, check-all, CI green, morning reports
