@@ -135,11 +135,12 @@ def test_a_stop_during_call_cleanup_still_records_the_call(tmp_path):
         run_id = orc.start_run("g", "a")
         await asyncio.wait_for(cleanup.wait(), 5)
         await orc.stop()
-        calls = orc.store.db.execute("SELECT calls FROM runs WHERE id=?", (run_id,)).fetchone()["calls"]
+        row = dict(orc.store.db.execute("SELECT calls, status, result FROM runs WHERE id=?", (run_id,)).fetchone())
         n = len(records(orc, run_id))
         orc.store.close()
         orc.records.close()
-        return calls, n
+        return row, n
 
-    calls, n = asyncio.run(go())
-    assert calls == n == 1
+    row, n = asyncio.run(go())
+    assert row["calls"] == n == 1
+    assert (row["status"], row["result"]) == ("done", "ok")  # the applied action's final is not lost

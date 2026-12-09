@@ -294,8 +294,16 @@ class Orchestrator:
             detail=err,
             same_vendor_override=self.limits.allow_same_vendor,
         )
-        if stopping:  # the messages keep their lease and are retried after a restart
+        if stopping and outcome != "ok":  # the messages keep their lease and are retried after a restart
             raise asyncio.CancelledError
+        try:
+            self._after(node, run_id, fence, outcome, err, action, woken, hops)
+        finally:
+            if stopping:  # the action was applied: its effects above are complete; now let the task end (C26)
+                raise asyncio.CancelledError
+
+    def _after(self, node: Node, run_id: str, fence, outcome: str, err: str, action: dict, woken: set[str], hops: int):
+        """Everything that follows a recorded call: retry or dead-letter, or log, finish and wake."""
         if outcome in ("cancelled", "lease_lost"):
             return
         if outcome != "ok":
