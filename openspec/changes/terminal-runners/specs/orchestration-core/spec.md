@@ -22,7 +22,7 @@ An agent SHALL only send messages to agents listed as its edges, or to `human` w
 - **THEN** the action is rejected and the run stays running
 
 ### Requirement: Messages are leased, and a lease is renewed while work continues
-A worker SHALL lease every message it takes. While its runner is still working, it SHALL renew the lease before expiry. If the worker stops renewing, the messages SHALL become claimable again once the lease expires.
+A worker SHALL lease every message it takes. While its runner is still working, it SHALL renew the lease before expiry. If the worker stops renewing, the messages SHALL become claimable again once the lease expires. A renewal or completion from a worker whose lease was reclaimed SHALL have no effect.
 
 #### Scenario: Long run keeps its lease
 - **GIVEN** a lease of 1 second and a runner that takes 3 seconds
@@ -33,6 +33,11 @@ A worker SHALL lease every message it takes. While its runner is still working, 
 - **GIVEN** a worker leased messages and then stopped renewing
 - **WHEN** the lease expires
 - **THEN** another worker claims and processes the same messages
+
+#### Scenario: Stale worker cannot complete reclaimed work
+- **GIVEN** worker A's lease expired, and worker B reclaimed the same messages
+- **WHEN** worker A's runner finally returns an action
+- **THEN** worker A's action is discarded, neither its messages nor its artifacts are written, and only worker B's outcome marks the messages done
 
 ### Requirement: Failed work is retried with backoff and then dead-lettered
 When a runner fails, the messages SHALL be retried after a delay that doubles with each attempt, up to the lease length. After the maximum number of attempts, the messages SHALL be marked dead and kept with the last error.
@@ -113,3 +118,16 @@ Each invocation SHALL append a run record with:
 - **GIVEN** a runner whose output is not a valid action
 - **WHEN** it is invoked
 - **THEN** a run record with outcome `invalid_action` is stored, and the messages are retried
+
+### Requirement: Verifiers use a different vendor from implementers
+An agent with the verifier role SHALL use a different vendor from every agent with the implementer role in the same graph. A graph that breaks this rule SHALL fail to load, unless the documented same-vendor override is set explicitly. When the override is set, every run record SHALL show that the override was in effect.
+
+#### Scenario: Same-vendor verifier refused
+- **GIVEN** an implementer and a verifier that both use vendor `anthropic`
+- **WHEN** the graph is loaded without the override
+- **THEN** loading fails with an error naming both agents and the override
+
+#### Scenario: Override allowed and recorded
+- **GIVEN** the same graph, loaded with the same-vendor override set
+- **WHEN** a run executes
+- **THEN** the run proceeds, and each run record shows the override was in effect

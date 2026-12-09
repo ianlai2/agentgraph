@@ -20,7 +20,10 @@ Phase 2.
   - **job:** a non-LLM runner for training and eval jobs, with a local
     subprocess backend that reports completion as an event.
   - **scripted:** kept for tests.
-- Leases get a heartbeat for long runs. Budgets add GPU-hours.
+- Leases get a heartbeat for long runs, with fencing so a reclaimed lease
+  can't double-write. Budgets add GPU-hours.
+- Add a vendor gate: a verifier must use a different vendor from the
+  implementer, unless a documented `--allow-same-vendor` override is set.
 - Each runner invocation appends a run record (runner, vendor, model, tokens,
   wall time, outcome class). This is the data side of self-improvement loop 1.
 - Add a `graph` CLI: `serve`, `start`, `ping`, `status --json`, `pause`,
@@ -37,7 +40,8 @@ Phase 2.
 ## Capabilities
 
 ### New Capabilities
-- `orchestration-core`: the mailbox, leases and heartbeat, retries,
+- `orchestration-core`: the mailbox, leases with heartbeat and fencing, the
+  vendor gate, retries,
   dead-lettering, budgets, stall detection, idempotency, edges, the human gate,
   cancellation, and run records.
 - `agent-runners`: the runner contract plus the headless, job and scripted runners.
@@ -68,8 +72,7 @@ None. No specs exist yet.
 
 ## Out of scope
 
-- The ML experiment-lifecycle graph, the vendor-difference gate and the
-  `verify-experiment` work. These are Phase 2, in agentic-starter.
+- The ML experiment-lifecycle graph and the `verify-experiment` work. These are Phase 2, in agentic-starter.
 - `ACPRunner`. It comes after the headless parity tests pass.
 - Self-improvement loops 2–4 (routing, `reflect`, skill evals) and the
   experiment registry. Phase 1 only records runs.

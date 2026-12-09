@@ -17,7 +17,7 @@ stays green after each task. Tick a task only when its test passes.
 ## 3. Core tests, each with a named mutant
 
 - [ ] 3.1 Edges and the finisher rule. Test: `tests/core/test_edges.py`.
-- [ ] 3.2 Leases plus a heartbeat (new behaviour, design D4). Test: `tests/core/test_leases.py`: a long run keeps its lease, and a crashed worker's messages are retried.
+- [ ] 3.2 Leases plus a heartbeat and fencing (new behaviour, design D4). Test: `tests/core/test_leases.py`: a long run keeps its lease and its runner is invoked once; a crashed worker's messages are retried; a stale worker's late action is discarded.
 - [ ] 3.3 Retry with backoff, then dead-lettering. Test: `tests/core/test_retry.py`.
 - [ ] 3.4 Budgets for messages, calls and GPU-hours (GPU-hours is new). Test: `tests/core/test_budgets.py`.
 - [ ] 3.5 Stall detection, where a run waiting on the human is not a stall. Test: `tests/core/test_stall.py`.
@@ -25,7 +25,8 @@ stays green after each task. Tick a task only when its test passes.
 - [ ] 3.7 Steering: pause, resume, reviving a stalled run, and refusing an ended run. Test: `tests/core/test_control.py`.
 - [ ] 3.8 Discarding output after cancel. Test: `tests/core/test_cancel.py`.
 - [ ] 3.9 Run records with outcome classes (new, design D5). Test: `tests/core/test_run_records.py`.
-- [ ] 3.10 `scripts/prove_tests.py`, with one named mutant per test in 3.1–3.9 (design D7), wired into CI. Test: the script reports that every mutant was killed, and exits non-zero if any survives.
+- [ ] 3.10 Vendor gate with the `--allow-same-vendor` override (design D9). Test: `tests/core/test_vendor_gate.py`: refused without the override, and allowed and recorded with it.
+- [ ] 3.11 `scripts/prove_tests.py`, with one named mutant per test in 3.1–3.10 (design D7), wired into CI. Mutants run in a temporary copy of `graph/`. Each mutant asserts that its target snippet occurs exactly once, and a missing target is reported separately from a surviving mutant. Test: the script reports that every mutant was killed, and exits non-zero if any survives or any target is missing.
 
 ## 4. Runners
 

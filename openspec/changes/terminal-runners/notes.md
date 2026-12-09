@@ -13,6 +13,7 @@ becomes a check at the highest layer that works, in this phase.
 | C3 | 2026-12-09 | own test run | `retry-policy` | About 13% of scripted runs stalled when 3 attempts with no backoff dead-lettered flaky calls | Backoff (pre-change); test 3.3 |
 | C4 | 2026-12-09 | own build | `env-proxy` | The Docker build assumed network access. pip inside the build couldn't reach PyPI through the session proxy | Not yet (first occurrence) |
 | C5 | 2026-12-09 | steering | `comms-delivery` | Steering messages were lost during a container restart, so work waited on a message that never arrived | Not a code check: now confirming receipt explicitly with steering |
+| C6 | 2026-12-09 | advisor review | `spec-gap` | Plan had an override test (`--allow-same-vendor`) but no gate to override, and leases had a heartbeat but no fencing | Added a vendor-gate requirement and lease fencing to the spec before coding |
 
 ## Decisions made while user away
 
@@ -24,10 +25,11 @@ user did not confirm that delegation in this session. So:
   only: no merge, no deploy, no paid services, no force-push other than
   `--force-with-lease` on this branch. Everything stays reviewable and
   revertible.
-- **D-away-2:** Steering review is the gate for continuing branch work. If
-  there's no reply 45 minutes after the PR link is sent, TDD proceeds on the
-  proposal as written. **User sign-off on the proposal is still pending** and
-  must be given before anything merges.
+- **D-away-2 (superseded at 06:20 UTC):** The user authorized implementation
+  directly in this session. They set the session goal "Finish Phase 1 (change
+  terminal-runners) per the steering session's plan … Never merge or deploy."
+  TDD starts now. **Merge approval is still the user's, and separate.**
+  Steering review findings are still applied as they arrive.
 - **D-away-3:** Layout changed to a self-contained `graph/` directory (design
   D1) at steering's request, so Phase 2 can vendor it by copying.
 - **D-away-4:** The real `claude`-CLI run is attempted once in the cloud.

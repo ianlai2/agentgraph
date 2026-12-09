@@ -93,8 +93,14 @@ features/  openspec/  AGENTS.md  .github/workflows/ci.yml   (repo-level, not ven
   `lease/3` seconds.
 - A crash stops the heartbeat, so the lease expires and the messages are
   retried.
+- **Fencing:** the claim stores the batch's `attempts` value as a fencing
+  token. The heartbeat and completion both update only rows that are still
+  `status='leased' AND attempts=<token>`. If no rows match, the lease was
+  reclaimed, so the worker discards its action and writes nothing. This is
+  what makes "invoked exactly once" testable.
 - **Rejected:** a very long fixed lease. It would delay recovery after a
-  crash by hours.
+  crash by hours. Also rejected: heartbeat without fencing, where a slow
+  worker could double-write after its lease was reclaimed.
 
 ### D5. Run records
 
@@ -121,6 +127,17 @@ features/  openspec/  AGENTS.md  .github/workflows/ci.yml   (repo-level, not ven
 - It runs in CI, so a test that no longer catches its mutant fails the build.
 - **Rejected:** a general mutation-testing tool. It is slow and noisy, and
   named mutants map one-to-one onto the spec scenarios.
+
+### D9. Vendor gate
+
+- Nodes get an optional `role` (`implementer` or `verifier`). Graph load
+  rejects a verifier sharing a vendor with any implementer, unless
+  `Limits.allow_same_vendor` is set.
+- The override is the `--allow-same-vendor` flag, or the
+  `AGENTGRAPH_ALLOW_SAME_VENDOR=1` environment variable, and every run record
+  shows it.
+- The full lifecycle graph is Phase 2. Phase 1 adds only the gate, so the
+  override can be tested.
 
 ### D8. CLI
 
