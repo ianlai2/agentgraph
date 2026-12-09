@@ -119,6 +119,11 @@ An operator SHALL be able to start a run, send an instruction to any agent, answ
 - **WHEN** the operator sends an instruction to that run
 - **THEN** the question is marked answered and the instruction is delivered
 
+#### Scenario: A message to an agent no worker serves is refused
+- **GIVEN** a database where a graph has registered its agents
+- **WHEN** an operator starts a run at, or sends an instruction to, an agent not among them
+- **THEN** the request is refused naming the agent, and no message is queued
+
 ### Requirement: Cancelling discards in-flight output
 When a run is cancelled while an agent is working, the agent's eventual action SHALL be discarded, and it SHALL NOT create messages or artifacts.
 
@@ -139,6 +144,16 @@ Each invocation SHALL append a run record, with the columns listed in design D5,
 - **GIVEN** a runner whose output is not a valid action
 - **WHEN** it is invoked
 - **THEN** a run record with outcome `invalid_action` is stored, and the messages are retried
+
+#### Scenario: A call in flight at shutdown is recorded
+- **GIVEN** an agent mid-call when the workers stop
+- **WHEN** the worker stops
+- **THEN** a run record with outcome `cancelled` is stored for that call, so there is one record per counted call
+
+#### Scenario: Verdicts and test gates are recorded
+- **GIVEN** a verifier that runs behind the handoff wrapper with a test command
+- **WHEN** it is invoked
+- **THEN** its run record carries the SHA it actually checked out, the test gate's result (`pass` or `fail`) and the verifier's verdict (`pass`, `fail` or `unclear`)
 
 ### Requirement: Verifiers use a different vendor from implementers
 An agent with the verifier role SHALL use a different vendor from every agent with the implementer role in the same graph. A graph that breaks this rule SHALL fail to load, unless the documented same-vendor override is set explicitly. When the override is set, every run record SHALL show that the override was in effect.

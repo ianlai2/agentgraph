@@ -20,6 +20,10 @@ The `graph` command SHALL provide `serve`, `start`, `ping`, `status`, `pause`, `
 - **WHEN** `graph ping <run> --to planner --message "x"` runs
 - **THEN** it exits non-zero and prints that the run has ended
 
+#### Scenario: Serve chooses the demo graph by mode
+- **WHEN** `graph serve --mode live` runs without `--graph`
+- **THEN** it serves the live demo graph (terminal-agent runners) with the live lease, and `--mode scripted` (the default, or `AGENTGRAPH_MODE`) serves the scripted demo; a graph given with `--graph` always keeps `--lease-seconds`
+
 ### Requirement: Graph definitions are loaded from a callable
 Commands that need the graph definition (`serve`, `start` and `--dry-run`) SHALL take `--graph <module>:<callable>`, a Python callable that returns the list of nodes, defaulting to the scripted example graph. They SHALL also accept `--allow-same-vendor` and `--allow-full`.
 

@@ -144,6 +144,16 @@ An implementer agent SHALL work in `.worktrees/<change-id>` on branch `<change-i
 - **WHEN** cleanup runs
 - **THEN** only the graph's worktrees and checkouts are removed, and the pre-existing worktree and its branch remain
 
+#### Scenario: The handoff travels as data written by code
+- **GIVEN** an implementer behind the handoff wrapper
+- **WHEN** its call ends
+- **THEN** the wrapper commits its changes under a fixed non-personal identity and writes a `handoff` artifact `{branch, sha}`; a verifier given a missing, garbled or non-hex SHA refuses before checking anything out
+
+#### Scenario: Wrappers keep every safety gate
+- **GIVEN** a runner wrapped for handoff
+- **WHEN** the graph is loaded or the run is cancelled
+- **THEN** the vendor gate and the `full` opt-in see the inner runner's vendor and permission, and the cancel event reaches the inner runner's process tree
+
 ### Requirement: Runner specs are validated before anything runs
 A runner spec (for example `claude-cli:sonnet`, `codex-cli:<model>`, `job:local`, `scripted`) SHALL be validated when the graph loads. Validation SHALL check that the runner exists, that the CLI is installed, and that its version matches the pin, or is reported as unpinned when it does not.
 
