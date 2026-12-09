@@ -8,9 +8,11 @@ containment rules themselves (`claude_settings("edit", ...)`, scoped to its work
 
 Every read under a writable root must come from the implementer handoff, which takes the agent's work
 by design and checks `.git` before any git call. Anything else fails the test, naming the read and the
-code that made it. The listing of what was read is pinned in READS, so a new read source is reviewed.
+code that made it. Every read must also be of a kind listed in READS, so a new read source is reviewed;
+the listing is a ceiling, since which reads happen varies by Python version and OS (C53).
 
-Not covered here, by design (D3): the test gate itself runs the implementer's commit (its tests,
+The claim is about agentgraph's own reads: what the gate process reads once started is left out, and
+cannot be covered, by design (D3): the test gate runs the implementer's commit (its tests,
 conftest and imports) as your OS user. That is why it needs `--allow-full`, and why its output reaches
 the verifier as untrusted data with the exit code observed by agentgraph.
 """
@@ -18,6 +20,7 @@ the verifier as untrusted data with the exit code observed by agentgraph.
 from __future__ import annotations
 
 import os
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -36,9 +39,20 @@ _EVENTS = {"open", "sqlite3.connect", "os.listdir", "os.scandir", "subprocess.Po
 _LOG: list[tuple[str, str, bool, str]] | None = None  # (event, path, in the handoff, where) while recording
 
 
+# Directory listings are one kind: Python 3.12's `Path.iterdir` calls os.listdir, 3.13's os.scandir (C53).
+_KIND = {"os.listdir": "list", "os.scandir": "list"}
+
+
+def _argv(args) -> list[str]:
+    """A process's arguments as a list. On Windows the audit event carries one command-line string (C53)."""
+    if isinstance(args, (str, bytes)):
+        return [w.strip('"') for w in shlex.split(os.fsdecode(args), posix=False)]
+    return [os.fsdecode(a) for a in (args or [])]
+
+
 def _paths(event: str, args: tuple) -> list[str]:
     if event == "subprocess.Popen":  # executable, args, cwd, env
-        argv = [str(a) for a in (args[1] or [])]
+        argv = _argv(args[1])
         out = [str(args[2])] if args[2] else [os.getcwd()]
         out += [argv[i + 1] for i, a in enumerate(argv[:-1]) if a == "-C"]  # git -C <path>
         return out
@@ -61,7 +75,7 @@ def _hook(event: str, args: tuple) -> None:
             where = f"{Path(code.co_filename).name}:{frame.f_lineno} {code.co_qualname}"
         frame = frame.f_back
     for p in _paths(event, args):
-        _LOG.append((event, os.path.realpath(p), handoff, where))
+        _LOG.append((_KIND.get(event, event), os.path.realpath(p), handoff, where))
 
 
 sys.addaudithook(_hook)  # an audit hook can't be removed; it does nothing unless _LOG is a list
@@ -205,7 +219,10 @@ def test_no_gate_reads_what_the_implementer_can_write(repo, tmp_path):
         return next((name for name, root in places.items() if under(p, [root])), "elsewhere")
 
     seen = {(ev, place(p), handoff) for ev, p, handoff, _ in log if place(p) != "elsewhere"}
-    assert seen == READS, sorted(seen ^ READS)
+    # Every read is of a reviewed kind; which of them happen varies by Python version and OS (C53), so the
+    # listing is a ceiling, and the reads every run must make keep the check from passing on an empty log.
+    assert seen <= READS, sorted(seen - READS)
+    assert seen >= ALWAYS, sorted(ALWAYS - seen)
 
 
 # (event, place, made by the implementer handoff). Reviewed: every read of the implementer's worktree is
@@ -222,18 +239,21 @@ READS = {
     ("open", "implementer-worktree", True),
     ("subprocess.Popen", "implementer-worktree", True),
     ("open", "repo", True),
-    ("os.scandir", "repo", True),
+    ("list", "repo", True),
     ("subprocess.Popen", "repo", True),
     ("open", "state", True),  # the registry, for the worktree it creates
     # The verifier: the branch head in the repo, then a fresh checkout of the handed-off commit, where the
     # test gate and `rev-parse HEAD` run and agent config is stripped. No implementer worktree.
     ("subprocess.Popen", "repo", False),
     ("subprocess.Popen", "verifier-checkout", False),
-    ("os.scandir", "verifier-checkout", False),
+    ("list", "verifier-checkout", False),
     # The job: its command and its metrics.json, in the job's own workdir.
     ("subprocess.Popen", "job-workdir", False),
     ("open", "job-workdir", False),
 }
+
+# Made on every OS and Python version: the run records, and the test gate started in the fresh checkout.
+ALWAYS = {("sqlite3.connect", "state", False), ("subprocess.Popen", "verifier-checkout", False)}
 
 
 def test_the_listing_fails_on_a_gate_that_runs_in_the_implementers_worktree(repo, tmp_path, monkeypatch):
@@ -249,3 +269,11 @@ def test_the_listing_fails_on_a_gate_that_runs_in_the_implementers_worktree(repo
     log, workdir = _handoff_run(repo, tmp_path)
     found = problems(log, writable_roots(workdir))
     assert any(p.startswith("subprocess.Popen") for p in found), found
+
+
+def test_a_git_path_is_found_in_either_form_of_a_process_event():
+    """C53: on Windows the audit event carries one command-line string, so `-C <path>` was never found."""
+    posix = ("git", ["git", "-C", "/w/feat", "rev-parse", "HEAD"], "/w", None)
+    windows = ("git", 'git -C "C:\\w x\\feat" rev-parse HEAD', None, None)
+    assert _paths("subprocess.Popen", posix) == ["/w", "/w/feat"]
+    assert _paths("subprocess.Popen", windows)[1:] == ["C:\\w x\\feat"]
