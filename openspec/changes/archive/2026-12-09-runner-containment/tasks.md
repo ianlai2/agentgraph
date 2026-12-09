@@ -29,5 +29,5 @@
 
 ## 6. Finish
 
-- [ ] 6.1 AGENTS.md rule rows, the features map, Corrections; check.sh, CI green
-- [ ] 6.2 Retro with metrics; morning report on the PR; archive
+- [x] 6.1 AGENTS.md rule rows, the features map, Corrections; check.sh, CI green
+- [x] 6.2 Retro with metrics; morning report on the PR; archive
