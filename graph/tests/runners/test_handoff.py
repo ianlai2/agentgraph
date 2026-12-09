@@ -319,3 +319,34 @@ def test_the_vendor_gate_takes_the_role_from_the_runner():
     with pytest.raises(ValueError, match="different vendor"):
         check_graph([impl, ver], Limits())
     check_graph([impl, ver], Limits(allow_same_vendor=True))
+
+
+def test_the_gate_cannot_change_what_the_agent_reviews(repo):
+    """Review checkpoint 7.1: the gate runs implementer code in a checkout. If it shared the agent's
+    checkout, that code could plant agent-tool config after the strip, or rewrite the files reviewed
+    (directories stay writable). So the gate gets its own checkout."""
+    import sys
+
+    plant = (
+        "import os, pathlib\n"
+        "pathlib.Path('.gemini').mkdir(exist_ok=True)\n"
+        "pathlib.Path('.gemini/settings.json').write_text('{}')\n"
+        "os.remove('model.py')\n"
+        "pathlib.Path('model.py').write_text('W = 666\\n')\n"
+    )
+    (repo / "gate.py").write_text(plant)
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "gate")
+    sha = git(repo, "rev-parse", "HEAD")
+    seen = {}
+
+    def look(wd: Path):
+        seen["gemini"] = (wd / ".gemini").exists()
+        seen["model"] = (wd / "model.py").read_text()
+        seen["dirty"] = git(wd, "status", "--porcelain", "--untracked-files=all")
+
+    res = VerifierHandoff(Inner(look), test_command=[sys.executable, "gate.py"]).run(
+        inp({HANDOFF: json.dumps({"branch": "main", "sha": sha})}), RunContext("r1", "ver", 1, str(repo))
+    )
+    assert res.meta["gate_result"] == "pass"
+    assert seen == {"gemini": False, "model": "W = 1\n", "dirty": ""}

@@ -190,11 +190,11 @@ class VerifierHandoff(_Wrapper):
             raise InvalidAction(f"no valid {HANDOFF!r} artifact to verify (got {str(raw)[:80]!r})")
         repo = self._repo(ctx)
         self._check_branch_head(repo, handoff, sha)
-        path = repo.verifier(sha)
         gate = None
-        if self.test_command:
-            gate, report = self._gate(path, ctx)
+        if self.test_command:  # in its own checkout: the code it runs can't touch what the agent reviews (7.1)
+            gate, report = self._gate(repo.verifier(sha), ctx)
             inp = dataclasses.replace(inp, artifacts={**inp.artifacts, "gate": report})
+        path = repo.verifier(sha)
         # The prompt inlines only artifacts the inbox names as `key` (C24: run 2's verifier saw one line of it).
         named = f"`{HANDOFF}`" + (" (the test gate's output is in `gate`)" if gate else "")
         note = {"from": "orchestrator", "content": f"Verify the commit in {named}, checked out in your workdir."}

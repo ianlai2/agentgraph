@@ -39,12 +39,17 @@ A job left running by a crashed worker SHALL be killed when its messages are rec
 ## ADDED Requirements
 
 ### Requirement: Agents ignore configuration from the checkout they work in
-A headless runner SHALL NOT load permission settings, hooks or MCP configuration from its working directory, because an agent may have written it. A verifier's checkout SHALL have agent-tool configuration (`.claude`, `.gemini`, `.codex`, `opencode.json`, `.mcp.json`) removed before its agent runs; `HEAD` SHALL still equal the handed-off SHA, and the removed paths SHALL be recorded.
+A headless runner SHALL NOT load permission settings, hooks or MCP configuration from its working directory, because an agent may have written it. A verifier's checkout SHALL have agent-tool configuration (`.claude`, `.gemini`, `.codex`, `opencode.json`, `.mcp.json`) removed before its agent runs; `HEAD` SHALL still equal the handed-off SHA, and the removed paths SHALL be recorded. A test gate SHALL run in a separate checkout, so the code it runs cannot change the agent's.
 
 #### Scenario: A committed hook does not run
 - **GIVEN** a checkout whose `.claude/settings.json` grants `Bash` and adds a hook
 - **WHEN** a `claude` child runs there at `read-only` or `edit`
 - **THEN** the hook does not run and the grant does not apply
+
+#### Scenario: The gate cannot change what the agent reviews
+- **GIVEN** a gate whose code plants `.gemini/settings.json` and rewrites a tracked file
+- **WHEN** the verifier runs
+- **THEN** the agent's checkout has neither change and is clean at the SHA
 
 ### Requirement: The test gate runs with a throwaway home
 A verifier's test gate SHALL run with every home and CLI configuration variable (`HOME`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `XDG_*`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GEMINI_CLI_HOME`, `OPENCODE_CONFIG_DIR`) pointing at a throwaway directory that is removed afterwards, and without `HOMEDRIVE` or `HOMEPATH`. Because the gate runs agent-written code, a node with a gate SHALL need the full opt-in.

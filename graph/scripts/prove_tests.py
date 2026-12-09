@@ -913,6 +913,27 @@ MUTANTS += [
             )
         ],
     ),
+    Mutant(
+        "gate-shares-the-agents-checkout",
+        "tests/runners/test_handoff.py::test_the_gate_cannot_change_what_the_agent_reviews",
+        [
+            (
+                "agentgraph/runners/handoff.py",
+                "        gate = None\n        if self.test_command:",
+                "        gate = None\n        path = repo.verifier(sha)\n        if self.test_command:",
+            ),
+            (
+                "agentgraph/runners/handoff.py",
+                "gate, report = self._gate(repo.verifier(sha), ctx)",
+                "gate, report = self._gate(path, ctx)",
+            ),
+            (
+                "agentgraph/runners/handoff.py",
+                '            inp = dataclasses.replace(inp, artifacts={**inp.artifacts, "gate": report})\n        path = repo.verifier(sha)\n',
+                '            inp = dataclasses.replace(inp, artifacts={**inp.artifacts, "gate": report})\n',
+            ),
+        ],
+    ),
 ]
 
 # Test files with no mutant, and why. tests/test_prove_tests.py::test_every_test_file_has_a_mutant
