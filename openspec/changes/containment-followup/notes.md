@@ -16,3 +16,15 @@
 | C36 | `pytest ... \| tail -1 && git commit` committed 1.1 with `test_features_map` red. `tail`'s exit code hid pytest's, which is the third hidden-failure chain (C34 was the second). Caught before any push, and the commit was amended locally. | a check's failure hidden by a pipe | Checks now write to a log file and print `exit=$?` before anything acts on them | Not mechanical in this repo. `scripts/check-all.sh` runs with `set -e` without pipes, so a push gated on it is safe. The hole is ad-hoc commands, and the rule is: never pipe a check whose exit decides a write. |
 | C37 | `test_long_run_keeps_its_lease_and_runs_once` flaked in the vendored job at `0065377`: the run happened twice. The test leased for 0.3 s with a heartbeat every 0.1 s, so one stall of over 0.3 s on a loaded runner let a second worker take the message. No code on that path had changed since the last green run. | a timing test with almost no margin over scheduler jitter | Reran the failed job. The test now uses a 0.6 s lease and 1.5 s of work, and the `no-heartbeat` mutant still dies. | None new. The mutant run checks the test still bites. |
 | C38 | `open(p,'w').write(open(p).read() + row)` truncated `features/agent-runners.md` and the spec delta before reading them. | an edit script that opens for write before it reads | Restored both from HEAD and redid the edit, reading first | The features-map test and `openspec validate` both failed on it before the commit, so the existing checks cover this |
+
+## 2026-12-09 11:20 UTC
+- **Done:** 1.1, 2.1, 3.1, 4.1, 4.2, 5.1 and 5.2, each test-first with mutants. `check-all` at `313ef7b`: 322 tests, 84 repo tests, and 157 of 157 mutants killed. Draft PR #4 is stacked on PR #3. The PR #1 and PR #3 morning reports are updated.
+- **D-away-20:** steering restored the real `claude` allowance for this change, and I ran one toy-graph run. It used the same limits as Phase 1: replay rehearsal in the suite first, a temp clone, 12 calls, 900 s, and `--allow-same-vendor --allow-full`. This is the first end-to-end run under `--restricted` with a real login. **Result: done in 4 calls, about 29 s, 96.9k tokens.**
+  - The verifier saw the handoff SHA (`8be65e2`); gate `pass`, verdict `pass`; one record per call; nobody answered for the human.
+  - The implementer's one denial was a Bash heredoc that rewrote `model.py`. `--restricted` allows only the test command, and the agent then used Edit.
+  - Evidence: `evidence/6.1-claude-real-run.json` and `evidence/raw-real/` (redacted, checked for key and token patterns).
+  - Note: the scratchpad's `raw-real/` directory already held files from Phase 1, so files read mid-run can be stale. The four files here are all from this run (11:21:44 to 11:22:09).
+- **Next:** 6.1. Read CI on PR #4, then archive, then send steering the one-liner.
+- **Watch out:**
+  - the probe's control test command is now `python3 -m platform`, because `git` is refused at build;
+  - the toy graph's implementer test command `python -m unittest` passes the new scope check.
