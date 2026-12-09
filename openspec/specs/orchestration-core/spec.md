@@ -22,7 +22,7 @@ An agent SHALL only send messages to agents listed as its edges, or to `human` w
 - **THEN** the action is rejected and the run stays running
 
 ### Requirement: Messages are leased, and a lease is renewed while work continues
-A worker SHALL lease every message it takes. While its runner is still working, it SHALL renew the lease before expiry. If the worker stops renewing, the messages SHALL become claimable again once the lease expires. A renewal or completion from a worker whose lease was reclaimed SHALL have no effect. A failed renewal SHALL be retried only while the next try can land before expiry; otherwise the worker SHALL stop its runner as a lost lease, even if logging fails, and SHALL NOT apply its result.
+A worker SHALL lease every message it takes. While its runner is still working, it SHALL renew the lease before expiry. If the worker stops renewing, the messages SHALL be claimable again once the lease expires. A renewal or completion from a worker whose lease was reclaimed SHALL have no effect. A failed renewal SHALL be retried only if, timed after it returns, the next try lands before expiry; else the runner SHALL stop as a lost lease, even if logging fails, and its result SHALL be discarded.
 
 #### Scenario: A renewal that fails stops the runner
 - **GIVEN** a runner is working and every lease renewal raises an error
@@ -155,7 +155,7 @@ A retried action that produces the same message SHALL NOT enqueue it twice. An a
 - **THEN** only one unanswered question exists
 
 ### Requirement: Humans can steer a run
-An operator SHALL be able to start a run, send an instruction to any agent, answer a question, and pause, resume or cancel a run. Paused runs SHALL NOT be claimed by workers. Sending an instruction to a stalled run SHALL revive it. Steering an ended run SHALL be refused.
+An operator SHALL be able to start a run, send an instruction to any agent, answer a question, and pause, resume or cancel a run. Only a running run SHALL be paused; resuming SHALL set a paused or stalled run running. Paused runs SHALL NOT be claimed by workers. Sending an instruction to a stalled run SHALL revive it. Steering an ended run SHALL be refused.
 
 #### Scenario: Pause holds work
 - **GIVEN** a paused run with a queued message

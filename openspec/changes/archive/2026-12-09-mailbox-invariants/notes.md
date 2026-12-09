@@ -54,3 +54,9 @@ check at the highest layer that works.
 - **Item 4:** the old `lease_until is not None` check could not fail either: the column defaults to 0. The new invariant checks `lease_until > 0` for a leased message, and `attempts == 0` for a queued one.
 - **Items 3 and 4:** the machine now reaches "complete from before a restart" both current (6.2%) and refused (8.6%), and "claim dead-lettered a last attempt" (8.1%). Pinned as named tests anyway (C40).
 - **C40 again:** these edits changed the derandomized seed, and `mbx-call-budget-not-checked` and `mbx-spend-budget-not-checked-before-the-call` survived the machine. Both now target pinned sequences: `test_the_call_budget_stops_the_next_call` and `test_a_spending_budget_is_checked_before_the_call`. The 9 other `mbx-*` mutants on the machine were killed in the same run. Twice rule: C40 has now happened twice, so every new mutant on the machine gets a pinned sequence from the start (done for items 3 and 4).
+
+## 2026-12-09 — steering's re-verification of `9c7b703`, four items (tasks.md section 5)
+
+- Fixed on `runner-hardening`, as steering asked, so they ship in that push.
+- **Item 2, a choice:** `asyncio.to_thread` alone would have run the renewal on the shared connection from another thread, and its `BEGIN IMMEDIATE ... COMMIT` would interleave with the event loop's own statements on that connection. The renewal opens its own connection per call instead (`Store.own_tx`). One renewal every lease/3 per in-flight call makes that cheap. A cancelled heartbeat's thread can still finish one renewal; its UPDATE is fenced on `status='leased' AND attempts=?`, so after the apply it changes nothing.
+- **Item 3, the spec gap closed:** the spec now says only a running run can be paused, and resuming sets a paused or stalled run running. That is what `control.py` does. The machine asserts both directions against the spec's table, written by hand.

@@ -5,6 +5,7 @@ import dataclasses
 import json
 import os
 import sqlite3
+import sys
 import time
 from pathlib import Path
 
@@ -48,7 +49,7 @@ def check_graph(nodes: list[Node], limits: Limits) -> None:
         # A runner that does not declare these gets the unsafe answer (verification of 67c5697, item 2).
         if getattr(n.runner, "unprobed", True) and not limits.allow_unprobed:
             raise ValueError(
-                f"agent {n.name!r} runs {n.runner.name} above read-only, and "
+                f"agent {n.name!r} runs {n.runner.name}, and "
                 f"{getattr(n.runner, 'unprobed_why', 'it does not declare `unprobed`')}; enable it explicitly with --allow-unprobed "
                 "(Limits.allow_unprobed=True)"
             )
@@ -240,11 +241,12 @@ class Orchestrator:
                 self.store.log(batch[0]["run_id"], node.name, "worker_error", repr(e)[:500])
 
     def _log_quietly(self, run_id: str, agent: str, kind: str, detail: str) -> None:
-        """Log an event, or give up silently: for paths that must go on even when the database is locked."""
+        """Log an event, or say on stderr that it could not: for paths that must go on even when the database
+        is locked (re-verification of 9c7b703, item 4)."""
         try:
             self.store.log(run_id, agent, kind, detail)
-        except Exception:  # noqa: BLE001, S110
-            pass
+        except Exception as e:  # noqa: BLE001 - the caller's work must go on
+            print(f"agentgraph: could not log {kind} for run {run_id} ({agent}): {e!r}"[:300], file=sys.stderr)
 
     async def _heartbeat(self, run_id: str, fence: list[tuple[int, int]], ctx: RunContext, why: dict, until: float):
         """Extend the lease every lease/3 while the runner works; stop the runner if the run
@@ -253,10 +255,11 @@ class Orchestrator:
         valid_until = until  # when the lease from the claim, or the last renewal that worked, runs out
         while True:
             await asyncio.sleep(every)
-            t = self.clock()
-            try:
-                renewed, ended = self._renew(run_id, fence)
+            started = self.clock()
+            try:  # in a thread: SQLite can block for its busy timeout (re-verification of 9c7b703, item 2)
+                renewed, ended = await asyncio.to_thread(self._renew, run_id, fence)
             except Exception as e:  # noqa: BLE001 - a lease we cannot renew is a lease we may have lost (review, 2)
+                t = self.clock()  # after the call, which may have blocked past the lease (re-verification, item 1)
                 if t + every < valid_until:  # the next try still lands before it runs out (verification, item 2)
                     self._log_quietly(run_id, ctx.agent, "heartbeat_error", f"{e!r}; retrying"[:500])
                     continue
@@ -264,7 +267,7 @@ class Orchestrator:
                 ctx.cancel.set()
                 self._log_quietly(run_id, ctx.agent, "heartbeat_error", repr(e)[:500])
                 return
-            valid_until = t + self.limits.lease_seconds
+            valid_until = started + self.limits.lease_seconds  # the renewal set at least this
             if ended:
                 why["reason"] = "cancelled"
                 ctx.cancel.set()
@@ -277,7 +280,7 @@ class Orchestrator:
     def _renew(self, run_id: str, fence: list[tuple[int, int]]) -> tuple[int, bool]:
         """Extend the batch's leases; returns (messages renewed, whether the run has ended)."""
         now = self.clock()
-        with self.store.tx() as db:
+        with self.store.own_tx() as db:
             st = db.execute("SELECT status FROM runs WHERE id=?", (run_id,)).fetchone()["status"]
             if st not in LIVE:
                 return 0, True

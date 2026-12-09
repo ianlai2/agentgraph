@@ -43,11 +43,10 @@ MAX_TOKENS = 250
 MAX_GPU = 1.0
 COSTS = {"free": {}, "tokens": {"tokens_in": 100, "tokens_out": 50}, "gpu": {"gpu_hours": 0.4}}  # per call
 # Run transitions, written by hand from the spec (orchestration-core, "Operators steer runs"), not copied from
-# `core/control.py` (verification of 153ff60, item 7). The spec says an operator can pause, resume or cancel a
-# run, and that steering an ended run is refused. It does not say whether a stalled run can be resumed or a
-# paused one paused again, so neither answer is asserted (sent to steering as a gap in the spec).
-SPEC_ALLOWS = {"paused": {"running"}, "running": {"paused"}, "cancelled": LIVE}  # must succeed from these
-ENDED = {"done", "failed", "cancelled"}  # must be refused from these
+# `core/control.py` (verification of 153ff60, item 7): only a running run can be paused; resuming sets a paused
+# or stalled run running; any live run can be cancelled; steering an ended run is refused. Every other
+# transition must be refused (re-verification of 9c7b703, item 3).
+SPEC_ALLOWS = {"paused": {"running"}, "running": {"paused", "stalled"}, "cancelled": LIVE}
 
 
 class Mailbox(RuleBasedStateMachine):
@@ -152,7 +151,7 @@ class Mailbox(RuleBasedStateMachine):
             assert before not in SPEC_ALLOWS[status], f"{before} -> {status} was refused"
             assert self.run_status(run) == before
         else:
-            assert before not in ENDED, f"{before} -> {status} was allowed"
+            assert before in SPEC_ALLOWS[status], f"{before} -> {status} was allowed"
             assert self.run_status(run) == status
 
     @rule()
@@ -503,5 +502,18 @@ def test_a_spending_budget_is_checked_before_the_call():
             m.time_passes(3.0)  # past the retry's backoff
         run = m.db.execute("SELECT calls, tokens, status FROM runs").fetchone()
         assert tuple(run) == (2, 300, "failed")
+    finally:
+        m.teardown()
+
+
+def test_a_paused_run_cannot_be_paused_again():
+    """Only the spec's transitions succeed (re-verification of 9c7b703, item 3; pinned, C40)."""
+    m = Mailbox()
+    try:
+        m.start("a")
+        m.steer(0, "paused")
+        m.steer(0, "paused")  # asserts the refusal, and that a success would be outside the spec's table
+        m.steer(0, "running")
+        assert m.run_status(m.runs[0]) == "running"
     finally:
         m.teardown()

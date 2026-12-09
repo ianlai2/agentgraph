@@ -101,3 +101,35 @@ def test_a_paused_runs_expired_last_lease_waits_for_the_resume(tmp_path):
     finally:
         orc.store.close()
         orc.records.close()
+
+
+def test_a_run_dead_lettered_on_the_claim_path_ends_stalled(tmp_path):
+    """Steering's re-verification of 9c7b703, item 4: the choice recorded for item 6, as a test. A run whose only
+    message the claim dead-letters ends `stalled`, the same as one dead-lettered by `_fail_batch`."""
+    import asyncio
+
+    from agentgraph.core import Orchestrator
+
+    from .conftest import StepClock, fast_limits
+
+    clock = StepClock()
+    limits = fast_limits(clock=clock, max_attempts=1, lease_seconds=10.0)
+    orc = Orchestrator([Node("a", FnRunner(lambda i, c: act()), "")], str(tmp_path / "m.db"), limits)
+    try:
+        run = orc.start_run("g", "a")
+        orc._claim("a")  # its worker dies holding the only attempt
+        clock.advance(11.0 + limits.stall_seconds)
+        assert orc._claim("a") == []  # dead-lettered here
+
+        async def go():
+            orc.start()
+            try:
+                return await orc.wait(run, timeout=5)
+            finally:
+                await orc.stop()
+
+        row = asyncio.run(go())
+        assert row["status"] == "stalled" and "1 dead-lettered" in row["result"]
+    finally:
+        orc.store.close()
+        orc.records.close()

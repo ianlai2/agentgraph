@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import sqlite3
 import time
 from collections.abc import Callable
@@ -54,6 +55,17 @@ class Store:
 
     def tx(self):
         return _Tx(self.db)
+
+    @contextlib.contextmanager
+    def own_tx(self):
+        """A transaction on a connection of its own, for use from another thread: the shared connection's
+        transactions would interleave with the event loop's statements (heartbeat renewals)."""
+        db = connect(self.path)
+        try:
+            with _Tx(db):
+                yield db
+        finally:
+            db.close()
 
     def log(self, run_id, agent, kind, detail=""):
         self.db.execute(

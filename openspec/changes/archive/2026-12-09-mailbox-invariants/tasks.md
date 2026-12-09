@@ -42,3 +42,10 @@ variant. CI stays green after each task.
 - [x] 4.6 A run dead-lettered on the claim path ends `stalled`, the same as one dead-lettered by `_fail_batch`. Choice recorded in `notes.md` and the spec.
 - [x] 4.7 The state machine's transition table is written from the spec, not copied from `control.py`.
 - [x] 4.8 The lost-lease test steals through `_claim` with the step clock.
+
+## 5. Steering's re-verification of `9c7b703` (fixed on `runner-hardening`, pushed with it)
+
+- [x] 5.1 The heartbeat reads the clock after the renewal returns. Test: `tests/core/test_leases.py::test_a_renewal_that_blocks_past_the_lease_and_then_fails_cancels`, seen failing first. Mutant: `heartbeat-reads-the-clock-before-the-renewal`.
+- [x] 5.2 The renewal runs in a thread, on a connection of its own (`Store.own_tx`): the shared connection's transactions would interleave with the event loop's. Test: `test_the_renewal_runs_off_the_event_loop`, seen failing first. Mutant: `heartbeat-renews-on-the-event-loop`.
+- [x] 5.3 `steer`'s success branch asserts the source is in the spec's table; the spec now states the transitions. Test: `tests/core/test_mailbox_invariants.py::test_a_paused_run_cannot_be_paused_again`. Mutant: `mbx-a-paused-run-can-be-paused-again`.
+- [x] 5.4 A log line that cannot be written goes to stderr. Test: the stderr assertion in `test_a_heartbeat_whose_error_log_also_fails_still_cancels_the_runner`, seen failing first. Mutant: `a-lost-log-line-is-silent`. The claim path's `stalled` end is a test now: `tests/core/test_retry.py::test_a_run_dead_lettered_on_the_claim_path_ends_stalled` (it passed at once: it pins a recorded choice, it does not fix anything).
