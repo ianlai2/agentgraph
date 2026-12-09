@@ -11,7 +11,7 @@ import pytest
 
 from agentgraph.core import BudgetExceeded, Node, RunContext, RunnerError
 from agentgraph.runners import job as job_mod
-from agentgraph.runners.job import PIDFILE, JobRunner, kill_orphan
+from agentgraph.runners.job import JobRunner, kill_orphan, record_path
 from agentgraph.runners.procs import pid_alive
 from agentgraph.runners.scripted import ScriptedRunner
 from tests.core.conftest import drive, records
@@ -49,7 +49,7 @@ def test_successful_job_reports_metrics(tmp_path, make_orc):
 def test_failed_job_raises_with_exit_code_and_is_retried(tmp_path, make_orc):
     job = JobRunner([PY, "-c", "import sys; sys.stderr.write('CUDA out of memory'); sys.exit(1)"], "analyst")
     with pytest.raises(RunnerError) as e:
-        job.run(inp(), RunContext("r", "trainer", workdir=str(tmp_path)))
+        job.run(inp(), RunContext("r", "trainer", workdir=str(tmp_path), state_dir=str(tmp_path / "state")))
     assert "exited 1" in str(e.value) and "CUDA out of memory" in str(e.value)
     orc = make_orc(
         [
@@ -67,7 +67,12 @@ def test_gpu_budget_reached_mid_job_kills_it(tmp_path):
     job = JobRunner([PY, "-c", "import time; time.sleep(30)"], "analyst", gpus=3600, poll=0.05)
     t0 = time.monotonic()
     with pytest.raises(BudgetExceeded):
-        job.run(inp(), RunContext("r", "trainer", workdir=str(tmp_path), gpu_hours_remaining=0.5))
+        job.run(
+            inp(),
+            RunContext(
+                "r", "trainer", workdir=str(tmp_path), state_dir=str(tmp_path / "state"), gpu_hours_remaining=0.5
+            ),
+        )
     assert time.monotonic() - t0 < 10
 
 
@@ -94,9 +99,15 @@ def _spawn_orphan() -> subprocess.Popen:
     return subprocess.Popen(ORPHAN_ARGV, **kw)
 
 
-def _write_record(workdir, pid: int, **extra: Any) -> None:
-    rec = {"pid": pid, "argv": ORPHAN_ARGV, "run_id": "r", "attempt": 1, **extra}
-    (workdir / PIDFILE).write_text(json.dumps(rec))
+def rec(tmp_path):
+    """The record a job for run `r`, agent `trainer` keeps in the state directory (followup 5.1)."""
+    return record_path(RunContext("r", "trainer", state_dir=str(tmp_path / "state")))
+
+
+def _write_record(tmp_path, pid: int, **extra: Any) -> None:
+    record = {"pid": pid, "argv": ORPHAN_ARGV, "run_id": "r", "attempt": 1, **extra}
+    rec(tmp_path).parent.mkdir(parents=True, exist_ok=True)
+    rec(tmp_path).write_text(json.dumps(record))
 
 
 def _reap(proc: subprocess.Popen) -> None:
@@ -121,10 +132,13 @@ def test_orphan_is_killed_before_the_retry_starts(tmp_path):
     )
     job = JobRunner([PY, "-c", check], "analyst")
     try:
-        res = job.run(inp(), RunContext("r", "trainer", attempt=2, workdir=str(tmp_path), env=None))
+        res = job.run(
+            inp(),
+            RunContext("r", "trainer", attempt=2, workdir=str(tmp_path), state_dir=str(tmp_path / "state"), env=None),
+        )
         report = json.loads(res.action["send"][0]["content"])
         assert report["metrics"] == {"orphan_alive": False}
-        assert not pid_alive(orphan.pid) and not (tmp_path / PIDFILE).exists()
+        assert not pid_alive(orphan.pid) and not rec(tmp_path).exists()
     finally:
         _reap(orphan)
 
@@ -135,10 +149,10 @@ def test_orphan_with_another_start_time_is_not_killed(tmp_path):
     orphan = _spawn_orphan()
     _write_record(tmp_path, orphan.pid, start_time=-1)  # no real process starts at -1
     try:
-        assert kill_orphan(str(tmp_path)) is False
+        assert kill_orphan(rec(tmp_path)) is False
         time.sleep(0.5)
         assert pid_alive(orphan.pid) and orphan.poll() is None
-        assert not (tmp_path / PIDFILE).exists()
+        assert not rec(tmp_path).exists()
     finally:
         _reap(orphan)
 
@@ -161,10 +175,10 @@ def test_unverifiable_orphan_is_left_alone(tmp_path, monkeypatch, caplog, record
         monkeypatch.setattr(job_mod, "_start_time", lambda pid: None, raising=False)
     try:
         with caplog.at_level(logging.WARNING, logger="agentgraph.runners.job"):
-            killed = kill_orphan(str(tmp_path))
+            killed = kill_orphan(rec(tmp_path))
         time.sleep(0.5)
         assert pid_alive(orphan.pid) and orphan.poll() is None
-        assert killed is False and not (tmp_path / PIDFILE).exists()
+        assert killed is False and not rec(tmp_path).exists()
         assert "not killing" in caplog.text
     finally:
         _reap(orphan)
@@ -177,11 +191,24 @@ def test_windows_orphan_needs_its_creation_time(tmp_path):
         real = job_mod._start_time(orphan.pid)
         assert isinstance(real, int) and real > 0
         _write_record(tmp_path, orphan.pid, start_time=real + 1)  # tampered
-        assert kill_orphan(str(tmp_path)) is False
+        assert kill_orphan(rec(tmp_path)) is False
         assert pid_alive(orphan.pid) and orphan.poll() is None
         _write_record(tmp_path, orphan.pid, start_time=real)  # accurate
-        assert kill_orphan(str(tmp_path)) is True
+        assert kill_orphan(rec(tmp_path)) is True
         orphan.wait(timeout=10)
         assert not pid_alive(orphan.pid)
     finally:
         _reap(orphan)
+
+
+def test_the_orphan_record_is_kept_out_of_the_jobs_working_directory(tmp_path):
+    """Steering's re-review, risk 10: the record sat in the workdir, where an agent sharing it could forge
+    one aimed at another process. It now lives in agentgraph's state directory, beside the mailbox,
+    which the graph keeps outside every workdir (7.2). A job with nowhere safe to put it is refused."""
+    work = workdir(tmp_path)
+    look = "import json, os; json.dump(sorted(os.listdir('.')), open('seen.json', 'w'))"
+    ctx = RunContext("r", "trainer", workdir=str(work), state_dir=str(tmp_path / "state"))
+    JobRunner([PY, "-c", look], "analyst").run(inp(), ctx)
+    assert json.loads((work / "seen.json").read_text()) == []  # nothing of agentgraph's in the workdir
+    with pytest.raises(RunnerError, match="state directory"):
+        JobRunner([PY, "-c", "pass"], "analyst").run(inp(), RunContext("r", "trainer", workdir=str(work)))

@@ -290,7 +290,7 @@ MUTANTS += [
     Mutant(
         "orphans-left-running",
         "tests/runners/test_job.py::test_orphan_is_killed_before_the_retry_starts",
-        [(JOB, "if kill_orphan(ctx.workdir):", "if False:")],
+        [(JOB, "if kill_orphan(rec_path):", "if False:")],
     ),
     Mutant(
         "verifier-checkout-writable",
@@ -1093,6 +1093,33 @@ MUTANTS += [
         "gate-not-reserved",
         "tests/runners/test_handoff.py::test_without_a_test_command_the_verifier_sees_no_gate_and_records_none",
         [(HANDOFF_, "frozenset({VERDICT, GATE})", "frozenset({VERDICT})")],
+    ),
+    Mutant(
+        "job-record-back-in-the-workdir",
+        "tests/runners/test_job.py::test_the_orphan_record_is_kept_out_of_the_jobs_working_directory",
+        [
+            (
+                "agentgraph/runners/job.py",
+                'return Path(ctx.state_dir, "jobs", name)',
+                "return Path(ctx.workdir or ctx.state_dir, name)",
+            )
+        ],
+    ),
+    Mutant(
+        "job-runs-without-a-state-dir",
+        "tests/runners/test_job.py::test_the_orphan_record_is_kept_out_of_the_jobs_working_directory",
+        [
+            (
+                "agentgraph/runners/job.py",
+                "    if not ctx.state_dir:\n        raise RunnerError(",
+                "    if False:\n        raise RunnerError(",
+            )
+        ],
+    ),
+    Mutant(
+        "orchestrator-gives-jobs-no-state-dir",
+        "tests/runners/test_job.py::test_successful_job_reports_metrics",
+        [(ORC, ", gpu_left, state_dir=self.state_dir)", ", gpu_left)")],
     ),
 ]
 

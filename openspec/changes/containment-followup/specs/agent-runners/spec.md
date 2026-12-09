@@ -31,3 +31,11 @@ The verifier's checkout SHALL have no `AGENTS.md`, `CLAUDE.md`, `GEMINI.md` or a
 - **GIVEN** a handoff commit with `AGENTS.md`, `sub/CLAUDE.md` and `.Gemini/settings.json`
 - **WHEN** the verifier runs with a test gate
 - **THEN** the agent's checkout has none of them, and the gate's checkout has `AGENTS.md`
+
+### Requirement: The job pidfile lives outside the job's working directory
+A job's orphan record SHALL be written to agentgraph's state directory, not to any directory an agent may write.
+
+#### Scenario: The pidfile is not in the workdir
+- **GIVEN** a running job
+- **WHEN** its record is written
+- **THEN** no record file is in the job's working directory

@@ -108,6 +108,9 @@ class RunContext:
     gpu_hours_remaining: float | None = None
     env: dict[str, str] | None = None
     cancel: threading.Event = field(default_factory=threading.Event)
+    # agentgraph's own state beside the mailbox, outside every workdir (7.2): where a job keeps its
+    # orphan record, so no agent can forge one (followup 5.1). None outside an orchestrator.
+    state_dir: str | None = None
 
     def cancelled(self) -> bool:
         """True once the run is cancelled, the lease is lost, or the orchestrator shuts down."""

@@ -130,6 +130,7 @@ class Orchestrator:
         self.clock = limits.clock
         runs_db = runs_db or os.path.join(os.path.dirname(os.path.abspath(db_path)), "runs.db")
         _check_data_outside_workdirs(nodes, [db_path, runs_db])
+        self.state_dir = os.path.join(os.path.dirname(os.path.abspath(db_path)), "state")
         self.store = Store(db_path, self.clock)
         self.records = RunRecords(runs_db, self.clock)
         self.control = Control(self.store)
@@ -272,7 +273,7 @@ class Orchestrator:
             "\n".join(dict.fromkeys(m["error"] for m in batch if m["error"])),
         )
         gpu_left = None if self.limits.max_gpu_hours is None else self.limits.max_gpu_hours - (run["gpu_hours"] or 0)
-        ctx = RunContext(run_id, node.name, max(t for _, t in fence), node.workdir, gpu_left)
+        ctx = RunContext(run_id, node.name, max(t for _, t in fence), node.workdir, gpu_left, state_dir=self.state_dir)
         self.store.log(run_id, node.name, "invoke", json.dumps([m["sender"] for m in batch]))
 
         why: dict[str, str] = {}

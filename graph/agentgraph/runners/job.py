@@ -4,7 +4,8 @@
 - Same process-tree ownership, output cap and environment allowlist as headless runners.
 - GPU-hours = wall hours x declared GPUs, enforced while the job runs: the tree is killed when the
   job reaches the run's remaining GPU-hours.
-- Orphans: the job's pid and start time are recorded in `<workdir>/.agentgraph-job.json`. A retry
+- Orphans: the job's pid and start time are recorded in agentgraph's state directory (beside the
+  mailbox, outside every workdir, so no agent can forge one: followup 5.1), one file per run and agent. A retry
   kills a still-live orphan from that record before starting, but only if the live process has the
   recorded start time (and command line, where the OS shows it). Fail closed: if the start time
   can't be read on this OS (macOS and others), or the record has none, nothing is killed; the record
@@ -16,6 +17,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -28,7 +30,17 @@ from agentgraph.core.types import AgentInput, BudgetExceeded, RunContext, Runner
 from .env import child_env, redact
 from .procs import DEFAULT_CAP, ProcessTree, ProcResult, pid_alive, run_tree
 
-PIDFILE = ".agentgraph-job.json"
+_SAFE = re.compile(r"[^A-Za-z0-9._-]")
+
+
+def record_path(ctx: RunContext) -> Path:
+    """Where this run and agent's job record lives: the same file across retries, never in a workdir."""
+    if not ctx.state_dir:
+        raise RunnerError("a job needs agentgraph's state directory for its orphan record; run it under a graph")
+    name = f"{_SAFE.sub('_', ctx.run_id)}-{_SAFE.sub('_', ctx.agent)}.json"
+    return Path(ctx.state_dir, "jobs", name)
+
+
 log = logging.getLogger(__name__)
 
 
@@ -97,13 +109,12 @@ def _kill_tree(pid: int) -> None:
         time.sleep(0.3)
 
 
-def kill_orphan(workdir: str) -> bool:
+def kill_orphan(rec_path: Path) -> bool:
     """Kill a job left running by a crashed worker, if its record is still accurate. True if killed.
 
     Never kills on doubt: an unreadable start time, or an old record without one, leaves the process
     alone with a logged warning, since the pid may now belong to an unrelated process.
     """
-    rec_path = Path(workdir, PIDFILE)
     if not rec_path.exists():
         return False
     try:
@@ -164,7 +175,9 @@ class JobRunner:
     def run(self, inp: AgentInput, ctx: RunContext) -> RunResult:
         if not ctx.workdir:
             raise RunnerError("a job needs a working directory (set Node.workdir)")
-        if kill_orphan(ctx.workdir):
+        rec_path = record_path(ctx)
+        rec_path.parent.mkdir(parents=True, exist_ok=True)
+        if kill_orphan(rec_path):
             pass  # recorded by the caller through the attempt number; the job restarts clean
         t0 = time.monotonic()
         over = {"budget": False}
@@ -179,7 +192,7 @@ class JobRunner:
             return ctx.cancelled()
 
         def record(tree: ProcessTree) -> None:
-            Path(ctx.workdir or ".", PIDFILE).write_text(
+            rec_path.write_text(
                 json.dumps(
                     {
                         "pid": tree.pid,
@@ -202,7 +215,7 @@ class JobRunner:
                 on_start=record,
             )
         finally:
-            Path(ctx.workdir, PIDFILE).unlink(missing_ok=True)
+            rec_path.unlink(missing_ok=True)
         used = gpu_hours()
         meta = {"vendor": self.vendor, "model": None, "gpu_hours": round(used, 6)}
         if over["budget"]:
