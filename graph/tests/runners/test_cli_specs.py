@@ -20,7 +20,24 @@ def files(inv) -> dict[str, str]:
 
 
 def argv(cli, **kw):
+    kw.setdefault("platform", "linux")  # the Windows-only flags have their own test
     return [posix(a) for a in build(cli, exe=[SPECS[cli].exe], scratch=S, workdir=W, **kw).argv]
+
+
+@pytest.mark.parametrize(("perm", "sid"), [("read-only", None), ("edit", None), ("edit", SID), ("full", None)])
+def test_codex_on_windows_runs_in_the_elevated_sandbox(perm, sid):
+    """Order C (the user's decision): without `windows.sandbox`, codex 0.175.0 runs Windows commands unsandboxed.
+    Every contained level asks for the elevated sandbox; `full` bypasses the sandbox and asks for nothing."""
+    win = argv("codex-cli", permission=perm, session_id=sid, platform="win32")
+    other = argv("codex-cli", permission=perm, session_id=sid)
+    flag = ["-c", "windows.sandbox=elevated"]
+    has = any(win[i : i + 2] == flag for i in range(len(win)))
+    assert has == (perm != "full"), win
+    assert not any(other[i : i + 2] == flag for i in range(len(other)))
+    if has:
+        i = next(i for i in range(len(win)) if win[i : i + 2] == flag)
+        win = win[:i] + win[i + 2 :]
+    assert win == other  # nothing else differs
 
 
 CASES = {

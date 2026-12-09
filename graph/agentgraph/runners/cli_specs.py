@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -55,6 +56,10 @@ SPECS: dict[str, CliSpec] = {
     "gemini-cli": CliSpec("gemini-cli", "gemini", "google", "0.73.0", None),
     "opencode-cli": CliSpec("opencode-cli", "opencode", "opencode", "1.19.6", re.compile(r"^ses_[A-Za-z0-9]{6,64}$")),
 }
+
+
+# codex-cli 0.175.0 (the pin): `[windows] sandbox = "elevated"` (codex-rs config/src/types.rs:205-214).
+CODEX_WINDOWS_SANDBOX = "windows.sandbox=elevated"
 
 
 @dataclass
@@ -171,6 +176,7 @@ def build(
     test_command: str | None = None,
     action_schema: dict | None = None,
     trust_workdir: bool = False,
+    platform: str = sys.platform,
 ) -> Invocation:
     """Build the argv and generated files for one invocation. `scratch` is a private temp dir."""
     if cli not in SPECS:
@@ -213,6 +219,11 @@ def build(
             sandbox = ["-c", f"sandbox_mode={'read-only' if permission == 'read-only' else 'workspace-write'}"]
         else:
             sandbox = ["-s", "read-only" if permission == "read-only" else "workspace-write"]
+        if permission != "full" and platform == "win32":
+            # Without it codex 0.175.0 runs Windows commands with no sandbox at all (codex-rs core/src/config/
+            # windows_sandbox_config.rs:119): only its approval prompts, which exec rejects, stood in the way.
+            # The user chose the elevated sandbox (order C); its machine-wide setup is set out in the PR.
+            sandbox += ["-c", CODEX_WINDOWS_SANDBOX]
         mm = ["-m", model] if model else []
         if resume:
             argv = [*exe, "exec", "resume", *common, *sandbox, *mm, str(session_id), "-"]

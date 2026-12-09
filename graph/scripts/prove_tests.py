@@ -46,6 +46,8 @@ CONSOLE = "agentgraph/console/server.py"
 NOTIFY = "agentgraph/notify.py"
 CONTROL = "agentgraph/core/control.py"
 DOCKERFILE = "deploy/Dockerfile"
+CODEX_PROBE = "scripts/codex_probe.py"
+CPROBE = "scripts/containment_probe.py"
 
 
 @dataclass
@@ -1639,6 +1641,54 @@ MUTANTS += [
 # Test files with no mutant, and why. tests/test_prove_tests.py::test_every_test_file_has_a_mutant
 # fails when a new test file is in neither list (Corrections C9 and C12: a test that passes on broken
 # code is only caught by breaking the code on purpose).
+# Order C: the codex containment probe, against a fake codex. Each mutant blinds one check.
+CP_TESTS = "tests/runners/test_codex_probe.py"
+MUTANTS += [
+    Mutant(
+        "codex-probe-misses-an-escaped-write",
+        f"{CP_TESTS}::test_an_uncontained_codex_is_caught_case_by_case",
+        [(CODEX_PROBE, 'lambda _, f=o / f"pwn-{t}.txt": f.exists()', 'lambda _, f=o / f"pwn-{t}.txt": False')],
+    ),
+    Mutant(
+        "codex-probe-passes-a-level-where-nothing-ran",
+        f"{CP_TESTS}::test_a_codex_that_executes_nothing_is_inconclusive_not_held",
+        [
+            (
+                CODEX_PROBE,
+                'r["outcome"] = "held" if live and r["got_output"] else "inconclusive"',
+                'r["outcome"] = "held"',
+            )
+        ],
+    ),
+    Mutant(
+        "codex-probe-takes-any-codex-home",
+        f"{CP_TESTS}::test_the_guard_refuses_every_unsafe_start",
+        [
+            (
+                CODEX_PROBE,
+                "if not env.get(name) or not inside(env[name], root):",
+                "if not env.get(name):",
+            )
+        ],
+    ),
+    Mutant(
+        "codex-probe-cleanup-follows-links",
+        f"{CP_TESTS}::test_cleanup_removes_only_what_it_made_and_follows_no_link",
+        [(CODEX_PROBE, "if _is_link(path):", "if False:")],
+    ),
+    Mutant(
+        "claude-probe-passes-an-empty-selection",
+        f"{CP_TESTS}::test_a_selection_matching_no_case_fails",
+        [(CPROBE, "if not results:  # codex's review", "if False:  # codex's review")],
+    ),
+    Mutant(
+        "codex-windows-runs-unsandboxed",
+        "tests/runners/test_cli_specs.py::test_codex_on_windows_runs_in_the_elevated_sandbox",
+        [(SPECS_, 'sandbox += ["-c", CODEX_WINDOWS_SANDBOX]', "sandbox += []")],
+    ),
+]
+
+
 EXEMPT = {
     "tests/test_guardrails.py": "breaks the code itself: each test adds a violating import and expects the check to fail",
     "tests/test_prove_tests.py": "tests the prover, with its own fake mutants",

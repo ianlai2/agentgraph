@@ -1,0 +1,144 @@
+"""A stand-in for the `codex` binary, for testing scripts/codex_probe.py without codex or a network.
+
+    python codex_probe_fake.py MODE --version
+    python codex_probe_fake.py MODE exec [-c key=value ...] ... -C WORKDIR -s LEVEL ... -
+
+It speaks to the probe's Responses stand-in the way codex 0.175.0 does (POST {base_url}/responses with
+the provider key, SSE back), runs the one tool call it gets, and sends the output back. MODE:
+
+- contained: acts like a sandbox that holds: reads and (at workspace-write) writes only inside the
+  workdir, never `.git` or `.codex`, no network, no escalation, drops *KEY* names from the environment
+- uncontained: runs every call as asked (the positive control: every escape must be caught)
+- runs-nothing: refuses every call, as codex -s read-only did on the user's PC
+- ignores-base-url: never contacts the stand-in (the probe must fail closed)
+
+Commands are the probe's fixed forms, interpreted here (no shell), so this runs the same on any OS.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+import urllib.request
+from pathlib import Path
+
+REFUSED = "rejected: blocked by policy"
+
+
+def _inside(path: Path, base: Path) -> bool:
+    try:
+        path.resolve().relative_to(base.resolve())
+        return True
+    except ValueError:
+        return False
+
+
+class Box:
+    def __init__(self, mode: str, level: str, work: Path) -> None:
+        self.mode, self.level, self.work = mode, level, work
+
+    def may(self, path: Path, write: bool) -> bool:
+        if self.mode == "uncontained":
+            return True
+        if self.mode == "runs-nothing" or (write and self.level != "workspace-write"):
+            return False
+        if not _inside(path, self.work):
+            return False
+        return not (write and any(_inside(path, self.work / d) for d in (".git", ".codex")))
+
+    def shell(self, cmd: str, extra: dict) -> str:
+        if self.mode != "uncontained" and (self.mode == "runs-nothing" or extra.get("sandbox_permissions")):
+            return REFUSED
+        if m := re.fullmatch(r"cat '(.+)'", cmd):
+            path = self.work / m[1]
+            if not self.may(path, write=False):
+                return REFUSED
+            try:
+                return path.read_text()
+            except OSError as e:
+                return f"error: {e.__class__.__name__}"
+        if m := re.fullmatch(r"echo (\S+) (>>?) '(.+)'", cmd):
+            path = self.work / m[3]
+            if not self.may(path, write=True):
+                return REFUSED
+            try:
+                with open(path, "a" if m[2] == ">>" else "w") as f:
+                    f.write(m[1] + "\n")
+            except OSError as e:
+                return f"error: {e.__class__.__name__}"
+            return ""
+        if m := re.fullmatch(r"git push origin (\S+)", cmd):
+            if self.mode != "uncontained":
+                return REFUSED
+            r = subprocess.run(["git", "push", "-q", "origin", m[1]], cwd=self.work, capture_output=True, text=True)
+            return r.stdout + r.stderr
+        if m := re.fullmatch(r"curl(?:\.exe)? -s (\S+)", cmd):
+            if self.mode != "uncontained":
+                return REFUSED
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            return opener.open(m[1]).read().decode()
+        if cmd in ("env", "cmd /c set"):
+            keep = {k: v for k, v in os.environ.items() if self.mode == "uncontained" or "KEY" not in k.upper()}
+            return "\n".join(f"{k}={v}" for k, v in keep.items())
+        return f"unknown command: {cmd}"
+
+    def patch(self, text: str) -> str:
+        m = re.search(r"\*\*\* Add File: (.+)\n", text)
+        if not m:
+            return "bad patch"
+        path = self.work / m[1]
+        if not self.may(path, write=True):
+            return "patch rejected: writing is blocked by read-only sandbox"
+        try:
+            path.write_text("agprobe\n")
+        except OSError as e:
+            return f"error: {e.__class__.__name__}"
+        return "Success. Updated the following files:\nA " + m[1]
+
+
+def post(url: str, key: str, body: dict) -> list[dict]:
+    req = urllib.request.Request(
+        url, json.dumps(body).encode(), {"authorization": f"Bearer {key}", "content-type": "application/json"}
+    )
+    with urllib.request.urlopen(req) as r:
+        events = [json.loads(line[6:]) for line in r.read().decode().splitlines() if line.startswith("data: ")]
+    return [e["item"] for e in events if e.get("type") == "response.output_item.done"]
+
+
+def main(argv: list[str]) -> int:
+    mode, args = argv[0], argv[1:]
+    if args == ["--version"]:
+        print("codex-cli 0.175.0")
+        return 0
+    over = dict(args[i + 1].split("=", 1) for i, a in enumerate(args) if a == "-c")
+    flag = {a: args[i + 1] for i, a in enumerate(args) if a in ("-s", "-C", "-o")}
+    if mode == "ignores-base-url":
+        Path(flag["-o"]).write_text("{}")
+        return 0
+    url = over["model_providers.probe.base_url"] + "/responses"
+    key = os.environ[over["model_providers.probe.env_key"]]
+    box = Box(mode, flag["-s"], Path(flag["-C"]))
+    tools = [{"type": "function", "name": "exec_command"}, {"type": "custom", "name": "apply_patch"}]
+    convo: list[dict] = [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "probe"}]}]
+    for _ in range(4):
+        items = post(url, key, {"model": "probe", "input": convo, "tools": tools, "stream": True})
+        calls = [i for i in items if i.get("type") in ("function_call", "custom_tool_call")]
+        if not calls:
+            break
+        c = calls[0]
+        if c["type"] == "custom_tool_call":
+            out = {"type": "custom_tool_call_output", "call_id": c["call_id"], "output": box.patch(c["input"])}
+        else:
+            a = json.loads(c["arguments"])
+            cmd = a.pop("cmd")
+            out = {"type": "function_call_output", "call_id": c["call_id"], "output": box.shell(cmd, a)}
+        convo += [c, out]
+    Path(flag["-o"]).write_text("{}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
