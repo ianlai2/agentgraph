@@ -111,10 +111,41 @@ class RunContext:
     # agentgraph's own state beside the mailbox, outside every workdir (7.2): where a job keeps its
     # orphan record, so no agent can forge one (followup 5.1). None outside an orchestrator.
     state_dir: str | None = None
+    # the run's GPU-hours, shared by every call of the run in this process (runner hardening 8.3)
+    gpu_pool: GpuPool | None = None
+    gpu_charged: float = 0.0  # what this call has charged so far, through charge_gpu
 
     def cancelled(self) -> bool:
         """True once the run is cancelled, the lease is lost, or the orchestrator shuts down."""
         return self.cancel.is_set()
+
+    def charge_gpu(self, hours: float) -> bool:
+        """Charge `hours` of GPU use to the run as it happens; False once the run has none left, and the
+        caller must stop. Without a pool, the remainder known when the call started is the limit."""
+        self.gpu_charged += hours
+        if self.gpu_pool is not None:
+            return self.gpu_pool.charge(hours)
+        return self.gpu_hours_remaining is None or self.gpu_charged < self.gpu_hours_remaining
+
+
+class GpuPool:
+    """The GPU-hours a run may still spend, shared by all its calls in this process. Each call charges
+    what it uses while it runs, so two parallel jobs cannot each spend the whole remainder."""
+
+    def __init__(self, left: float):
+        self._left = left
+        self._lock = threading.Lock()
+
+    def charge(self, hours: float) -> bool:
+        """Spend `hours`; True while some remain."""
+        with self._lock:
+            self._left -= hours
+            return self._left > 0
+
+    @property
+    def left(self) -> float:
+        with self._lock:
+            return self._left
 
 
 @dataclass
@@ -146,7 +177,9 @@ class Node:
 
 @dataclass
 class Limits:
-    max_hops: int = 50  # total messages per run
+    max_hops: int = 50  # total messages per run; an action that would pass it is not applied
+    max_sends_per_action: int = 20  # messages one call may send
+    max_artifacts_per_action: int = 20  # artifacts one call may write
     max_calls: int = 40  # total agent invocations per run
     max_tokens: int | None = None  # reported tokens per run; None = unlimited
     max_gpu_hours: float | None = None  # GPU-hours per run; None = unlimited

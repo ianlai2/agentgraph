@@ -16,6 +16,7 @@ from .store import Store
 from .types import (
     AgentInput,
     EdgeViolation,
+    GpuPool,
     InvalidAction,
     Limits,
     Node,
@@ -25,11 +26,16 @@ from .types import (
     RunResult,
 )
 
+HOP_LIMIT = "hop_limit"  # the action would have passed max_hops, so none of it was applied
 LIVE = ("running", "paused")  # run states in which an in-flight action may still be applied
 
 
 class _LeaseLost(Exception):
     """Raised inside the apply transaction when the fencing token no longer matches."""
+
+
+class _OverHops(Exception):
+    """Raised inside the apply transaction when the action would pass the run's hop limit."""
 
 
 NO_GATE = "_ended_without_a_test_gate"  # set by _validate on an accepted `final`; read when it is applied
@@ -138,6 +144,7 @@ class Orchestrator:
         runs_db = runs_db or os.path.join(os.path.dirname(os.path.abspath(db_path)), "runs.db")
         _check_data_outside_workdirs(nodes, [db_path, runs_db])
         self.state_dir = os.path.join(os.path.dirname(os.path.abspath(db_path)), "state")
+        self._gpu: dict[str, GpuPool] = {}  # per run, shared by its parallel calls (runner hardening 8.3)
         register_secret_file(os.path.join(os.path.dirname(os.path.abspath(db_path)), TOKEN_FILE))
         self.store = Store(db_path, self.clock)
         self.records = RunRecords(runs_db, self.clock)
@@ -323,8 +330,13 @@ class Orchestrator:
             node.can_finish,
             "\n".join(dict.fromkeys(m["error"] for m in batch if m["error"])),
         )
-        gpu_left = None if self.limits.max_gpu_hours is None else self.limits.max_gpu_hours - (run["gpu_hours"] or 0)
-        ctx = RunContext(run_id, node.name, max(t for _, t in fence), node.workdir, gpu_left, state_dir=self.state_dir)
+        gpu_left, pool = None, None
+        if self.limits.max_gpu_hours is not None:
+            pool = self._gpu_pool(run_id)
+            gpu_left = pool.left
+        ctx = RunContext(
+            run_id, node.name, max(t for _, t in fence), node.workdir, gpu_left, state_dir=self.state_dir, gpu_pool=pool
+        )
         self.store.log(run_id, node.name, "invoke", json.dumps([m["sender"] for m in batch]))
 
         why: dict[str, str] = {}
@@ -364,7 +376,7 @@ class Orchestrator:
             outcome = why["reason"]
         elif outcome == "ok":
             outcome, woken, hops = self._apply(node, run_id, fence, action)
-        self._account(run_id, meta)
+        self._account(run_id, meta, ctx)
         self.records.append(
             run_id=run_id,
             agent=node.name,
@@ -388,6 +400,10 @@ class Orchestrator:
         """Everything that follows a recorded call: retry or dead-letter, or log, finish and wake."""
         if outcome in ("cancelled", "lease_lost"):
             return
+        if outcome == HOP_LIMIT:
+            return self._finish(
+                run_id, "failed", f"hop limit ({self.limits.max_hops}) reached: the last action was not applied"
+            )
         if outcome != "ok":
             return self._fail_batch(node, run_id, fence, err, retry=outcome != PreconditionMissing.outcome)
 
@@ -412,8 +428,6 @@ class Orchestrator:
             return self._finish(run_id, "done", action["final"])
         if over := self._over_budget(run_id):
             return self._finish(run_id, "failed", over)
-        if hops > self.limits.max_hops:
-            return self._finish(run_id, "failed", f"hop limit ({self.limits.max_hops}) exceeded")
         for t in woken:
             self._wake[t].set()
 
@@ -450,13 +464,25 @@ class Orchestrator:
                     if s["to"] in self._wake:
                         woken.add(s["to"])
                 hops = db.execute("SELECT hops FROM runs WHERE id=?", (run_id,)).fetchone()["hops"]
+                if hops > self.limits.max_hops:  # checked before the commit: none of the action lands
+                    raise _OverHops()
         except _LeaseLost:
             return "lease_lost", set(), 0
+        except _OverHops:
+            return HOP_LIMIT, set(), 0
         return "ok", woken, hops
 
-    def _account(self, run_id: str, meta: dict) -> None:
+    def _gpu_pool(self, run_id: str) -> GpuPool:
+        if run_id not in self._gpu:  # nothing of this run is in flight here yet, so the database is current
+            used = self.store.db.execute("SELECT gpu_hours FROM runs WHERE id=?", (run_id,)).fetchone()["gpu_hours"]
+            self._gpu[run_id] = GpuPool(float(self.limits.max_gpu_hours or 0) - (used or 0))
+        return self._gpu[run_id]
+
+    def _account(self, run_id: str, meta: dict, ctx: RunContext | None = None) -> None:
         tokens = int(meta.get("tokens_in") or 0) + int(meta.get("tokens_out") or 0)
         gpu = float(meta.get("gpu_hours") or 0.0)
+        if ctx is not None and ctx.gpu_pool is not None and gpu > ctx.gpu_charged:
+            ctx.gpu_pool.charge(gpu - ctx.gpu_charged)  # reported but not charged while it ran
         if tokens or gpu:
             self.store.db.execute(
                 "UPDATE runs SET tokens=tokens+?, gpu_hours=gpu_hours+? WHERE id=?", (tokens, gpu, run_id)
@@ -467,6 +493,9 @@ class Orchestrator:
         lim = self.limits
         if lim.max_tokens is not None and run["tokens"] >= lim.max_tokens:
             return f"token budget ({lim.max_tokens}) exhausted: {run['tokens']} used"
+        pool = self._gpu.get(run_id)
+        if lim.max_gpu_hours is not None and pool is not None and pool.left <= 0 < lim.max_gpu_hours - run["gpu_hours"]:
+            return f"GPU-hours budget ({lim.max_gpu_hours}) exhausted by calls still running"
         if lim.max_gpu_hours is not None and run["gpu_hours"] >= lim.max_gpu_hours:
             return f"GPU-hours budget ({lim.max_gpu_hours}) exhausted: {run['gpu_hours']:.2f} used"
         return None
@@ -519,6 +548,12 @@ class Orchestrator:
         for key, kind in (("send", list), ("artifacts", list)):
             if not isinstance(action.get(key, []), kind):
                 raise InvalidAction(f"{key!r} must be a list")
+        for key, most in (
+            ("send", self.limits.max_sends_per_action),
+            ("artifacts", self.limits.max_artifacts_per_action),
+        ):
+            if len(action.get(key, [])) > most:
+                raise InvalidAction(f"{key!r} has {len(action[key])} entries; one action may have at most {most}")
         for s in action.get("send", []):
             if not isinstance(s, dict) or not isinstance(s.get("to"), str) or not isinstance(s.get("content"), str):
                 raise InvalidAction("each send needs string 'to' and 'content'")

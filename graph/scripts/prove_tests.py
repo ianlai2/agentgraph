@@ -1546,6 +1546,21 @@ MUTANTS += [
         "tests/cli/test_serve.py::test_serve_never_prints_the_token",
         [("agentgraph/cli.py", "(sign in with the token in {where})", "(sign in with the token: {token})")],
     ),
+    Mutant(
+        "hop-limit-checked-after-apply",
+        "tests/core/test_budgets.py::test_an_action_that_would_pass_the_hop_limit_is_not_applied",
+        [(ORC, "                    raise _OverHops()", "                    pass")],
+    ),
+    Mutant(
+        "no-per-action-cap",
+        "tests/core/test_budgets.py::test_one_action_may_send_and_write_only_so_much",
+        [(ORC, "            if len(action.get(key, [])) > most:", "            if False:")],
+    ),
+    Mutant(
+        "gpu-pool-not-shared",
+        "tests/core/test_budgets.py::test_parallel_calls_share_the_runs_gpu_hours",
+        [(ORC, "state_dir=self.state_dir, gpu_pool=pool", "state_dir=self.state_dir, gpu_pool=None")],
+    ),
 ]
 
 # Test files with no mutant, and why. tests/test_prove_tests.py::test_every_test_file_has_a_mutant

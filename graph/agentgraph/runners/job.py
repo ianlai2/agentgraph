@@ -189,8 +189,16 @@ class JobRunner:
         def gpu_hours() -> float:
             return self.gpus * (time.monotonic() - t0) / 3600.0
 
+        charged = [0.0]
+
+        def charge() -> bool:  # charge the run's shared pool as the job goes, not once it ends (8.3)
+            now = gpu_hours()
+            ok = ctx.charge_gpu(now - charged[0])
+            charged[0] = now
+            return ok
+
         def stop() -> bool:
-            if ctx.gpu_hours_remaining is not None and self.gpus and gpu_hours() >= ctx.gpu_hours_remaining:
+            if self.gpus and not charge():
                 over["budget"] = True
                 return True
             return ctx.cancelled()
@@ -220,7 +228,9 @@ class JobRunner:
             )
         finally:
             rec_path.unlink(missing_ok=True)
-        used = gpu_hours()
+        if self.gpus:
+            charge()
+        used = charged[0] if self.gpus else 0.0
         meta = {"vendor": self.vendor, "model": None, "gpu_hours": round(used, 6)}
         if over["budget"]:
             raise BudgetExceeded(f"job killed at {used:.3f} GPU-hours: the run's GPU-hours budget is used up")

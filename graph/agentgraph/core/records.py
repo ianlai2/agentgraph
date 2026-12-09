@@ -20,6 +20,7 @@ OUTCOMES = (
     "precondition_missing",
     "cancelled",
     "lease_lost",
+    "hop_limit",
 )
 
 RECORDS_SQL = """
