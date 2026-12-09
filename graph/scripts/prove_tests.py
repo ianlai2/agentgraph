@@ -290,13 +290,7 @@ MUTANTS += [
     Mutant(
         "gpu-budget-only-after-the-job",
         "tests/runners/test_job.py::test_gpu_budget_reached_mid_job_kills_it",
-        [
-            (
-                JOB,
-                "if ctx.gpu_hours_remaining is not None and self.gpus and gpu_hours() >= ctx.gpu_hours_remaining:",
-                "if False:",
-            )
-        ],
+        [(JOB, "            if self.gpus and not charge():", "            if False:")],
     ),
     Mutant(
         "orphans-left-running",
@@ -740,13 +734,7 @@ MUTANTS += [
     Mutant(
         "orphan-ignores-start-time",
         "tests/runners/test_job.py::test_orphan_with_another_start_time_is_not_killed",
-        [
-            (
-                JOB,
-                'return live == want and (seen is None or seen == rec.get("argv"))',
-                'return seen is None or seen == rec.get("argv")',
-            )
-        ],
+        [(JOB, "    if live != want:\n        return False", "    if False:\n        return False")],
         platform="posix",
     ),
     Mutant(
@@ -1206,7 +1194,7 @@ MUTANTS += [
     Mutant(
         "orchestrator-gives-jobs-no-state-dir",
         "tests/runners/test_job.py::test_successful_job_reports_metrics",
-        [(ORC, ", gpu_left, state_dir=self.state_dir)", ", gpu_left)")],
+        [(ORC, "gpu_left, state_dir=self.state_dir, gpu_pool=pool", "gpu_left, state_dir=None, gpu_pool=pool")],
     ),
     Mutant(
         "verifier-change-id-optional",
@@ -1584,7 +1572,13 @@ MUTANTS += [
     Mutant(
         "windows-child-runs-before-its-job",
         "tests/runners/test_procs.py::test_a_windows_child_runs_only_once_it_is_in_its_job",
-        [(PROCS, "        job.assign(proc)\n        job.resume(proc)", "        job.resume(proc)\n        job.assign(proc)")],
+        [
+            (
+                PROCS,
+                "        job.assign(proc)\n        job.resume(proc)",
+                "        job.resume(proc)\n        job.assign(proc)",
+            )
+        ],
     ),
     Mutant(
         "windows-child-not-started-suspended",
@@ -1595,6 +1589,36 @@ MUTANTS += [
         "windows-failed-assign-leaves-the-child",
         "tests/runners/test_procs.py::test_a_windows_child_runs_only_once_it_is_in_its_job",
         [(PROCS, "        proc.kill()  # TerminateProcess", "        pass  # TerminateProcess")],
+    ),
+    Mutant(
+        "orphan-image-not-checked",
+        "tests/runners/test_job.py::test_an_orphan_is_checked_and_killed_while_it_is_held",
+        [(JOB, "    return seen == wanted", "    return True")],
+    ),
+    Mutant(
+        "orphan-without-an-image-killed",
+        "tests/runners/test_job.py::test_an_orphan_is_checked_and_killed_while_it_is_held",
+        [(JOB, "return None if held.strict else True", "return True")],
+    ),
+    Mutant(
+        "orphan-leader-not-stopped",
+        "tests/runners/test_job.py::test_a_linux_orphan_leader_is_stopped_before_its_group_is_killed",
+        [(JOB, "        signal.pidfd_send_signal(self.fd, signal.SIGSTOP)", "        pass  # no stop")],
+    ),
+    Mutant(
+        "metrics-read-whole",
+        "tests/runners/test_job.py::test_metrics_are_capped_redacted_and_read_only_from_a_regular_file",
+        [(JOB, "    if st.st_size > METRICS_CAP:", "    if False:")],
+    ),
+    Mutant(
+        "metrics-unredacted",
+        "tests/runners/test_job.py::test_metrics_are_capped_redacted_and_read_only_from_a_regular_file",
+        [(JOB, "    text = redact(path.read_bytes()", "    text = (lambda t, limit: t)(path.read_bytes()")],
+    ),
+    Mutant(
+        "metrics-follows-links",
+        "tests/runners/test_job.py::test_metrics_are_capped_redacted_and_read_only_from_a_regular_file",
+        [(JOB, "    if not stat.S_ISREG(st.st_mode):", "    if False:")],
     ),
 ]
 

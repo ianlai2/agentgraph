@@ -2,9 +2,11 @@
 
 import json
 import logging
+import os
 import subprocess
 import sys
 import time
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -172,7 +174,7 @@ def test_unverifiable_orphan_is_left_alone(tmp_path, monkeypatch, caplog, record
     _write_record(tmp_path, orphan.pid, **extra)
     monkeypatch.setattr(job_mod, "_cmdline", lambda pid: None)  # as off Linux: no command line either
     if reader == "none":
-        monkeypatch.setattr(job_mod, "_start_time", lambda pid: None, raising=False)
+        monkeypatch.setattr(job_mod, "_proc_start_time", lambda pid: None)
     try:
         with caplog.at_level(logging.WARNING, logger="agentgraph.runners.job"):
             killed = kill_orphan(rec(tmp_path))
@@ -184,7 +186,7 @@ def test_unverifiable_orphan_is_left_alone(tmp_path, monkeypatch, caplog, record
         _reap(orphan)
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="Windows reader: OpenProcess + GetProcessTimes")
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows reader: OpenProcess, GetProcessTimes, image name")
 def test_windows_orphan_needs_its_creation_time(tmp_path):
     orphan = _spawn_orphan()
     try:
@@ -193,7 +195,15 @@ def test_windows_orphan_needs_its_creation_time(tmp_path):
         _write_record(tmp_path, orphan.pid, start_time=real + 1)  # tampered
         assert kill_orphan(rec(tmp_path)) is False
         assert pid_alive(orphan.pid) and orphan.poll() is None
-        _write_record(tmp_path, orphan.pid, start_time=real)  # accurate
+        image = job_mod._image(orphan.pid)
+        assert image and image.endswith(".exe")
+        _write_record(tmp_path, orphan.pid, start_time=real, image="c:\\elsewhere\\python.exe")  # another program
+        assert kill_orphan(rec(tmp_path)) is False
+        assert pid_alive(orphan.pid) and orphan.poll() is None
+        _write_record(tmp_path, orphan.pid, start_time=real)  # no image recorded: can't be told apart
+        assert kill_orphan(rec(tmp_path)) is False
+        assert pid_alive(orphan.pid) and orphan.poll() is None
+        _write_record(tmp_path, orphan.pid, start_time=real, image=image)  # accurate
         assert kill_orphan(rec(tmp_path)) is True
         orphan.wait(timeout=10)
         assert not pid_alive(orphan.pid)
@@ -212,3 +222,85 @@ def test_the_orphan_record_is_kept_out_of_the_jobs_working_directory(tmp_path):
     assert json.loads((work / "seen.json").read_text()) == []  # nothing of agentgraph's in the workdir
     with pytest.raises(RunnerError, match="state directory"):
         JobRunner([PY, "-c", "pass"], "analyst").run(inp(), RunContext("r", "trainer", workdir=str(work)))
+
+
+class _FakeHeld(job_mod._Held):
+    def __init__(self, log: list[str], start: int | None, image: str | None, strict: bool = True):
+        self.log, self._start, self._image, self.strict = log, start, image, strict
+
+    def start_time(self):
+        return self._start
+
+    def identity(self):
+        return "image", self._image
+
+    def kill_tree(self):
+        self.log.append("kill")
+
+    def close(self):
+        self.log.append("close")
+
+
+@pytest.mark.parametrize(
+    ("held", "record", "killed"),
+    [
+        ((7, "c:\\py\\python.exe"), {"start_time": 7, "image": "c:\\py\\python.exe"}, True),
+        ((7, "c:\\py\\python.exe"), {"start_time": 7, "image": "c:\\other\\tool.exe"}, False),  # another program
+        ((7, "c:\\py\\python.exe"), {"start_time": 7}, False),  # no image recorded: can't be told apart
+        ((7, None), {"start_time": 7, "image": "c:\\py\\python.exe"}, False),  # image unreadable
+        ((8, "c:\\py\\python.exe"), {"start_time": 7, "image": "c:\\py\\python.exe"}, False),  # reused pid
+        (None, {"start_time": 7, "image": "c:\\py\\python.exe"}, False),  # this OS can't hold a process
+    ],
+)
+def test_an_orphan_is_checked_and_killed_while_it_is_held(tmp_path, held, record, killed):
+    """Runner hardening 5.4: the orphan was checked by pid and then killed by pid, so between the two
+    the pid could pass to another process; on Windows only its start time was checked. Now the process
+    is held open (pidfd, process handle) from the check through the kill, and Windows also checks the
+    image path. Anything unverifiable is left alone."""
+    log: list[str] = []
+    _write_record(tmp_path, os.getpid(), **record)  # a live pid; the fake never signals it
+    hold = (lambda pid: None) if held is None else (lambda pid: _FakeHeld(log, *held))
+    assert kill_orphan(rec(tmp_path), hold=hold) is killed
+    assert log == ([] if held is None else ["kill", "close"] if killed else ["close"])
+    assert not rec(tmp_path).exists()
+
+
+@pytest.mark.skipif(not hasattr(os, "pidfd_open"), reason="Linux pidfds")
+def test_a_linux_orphan_leader_is_stopped_before_its_group_is_killed(tmp_path, monkeypatch):
+    """A stopped leader can't exit, so its pid (the group id) can't be reused while the group is killed."""
+    orphan = _spawn_orphan()
+    states: list[str] = []
+    real = os.killpg
+
+    def killpg(pgid, sig):
+        states.append(Path(f"/proc/{pgid}/stat").read_text().rsplit(")", 1)[1].split()[0])
+        return real(pgid, sig)
+
+    monkeypatch.setattr(job_mod.os, "killpg", killpg)
+    try:
+        _write_record(tmp_path, orphan.pid, start_time=job_mod._start_time(orphan.pid))
+        assert kill_orphan(rec(tmp_path)) is True
+        assert states == ["T"]  # stopped
+        orphan.wait(timeout=10)
+    finally:
+        _reap(orphan)
+
+
+def test_metrics_are_capped_redacted_and_read_only_from_a_regular_file(tmp_path):
+    """Runner hardening 5.5: metrics.json was read whole, unredacted, and through a symlink, then sent on
+    in a message: a job (or an agent sharing its workdir) could ship any readable file or a token."""
+    m = tmp_path / "metrics.json"
+    token = "sk-" + "a1b2c3d4" * 4
+    m.write_text(json.dumps({"loss": 0.1, "note": f"key {token}"}))
+    got = job_mod.read_metrics(m)
+    assert isinstance(got, dict) and got["loss"] == 0.1 and token not in json.dumps(got)
+    m.write_text(json.dumps({"pad": "x" * (job_mod.METRICS_CAP + 1)}))
+    assert "at most" in json.dumps(job_mod.read_metrics(m))
+    secret = tmp_path / "elsewhere.txt"
+    secret.write_text('{"stolen": true}')
+    m.unlink()
+    try:
+        m.symlink_to(secret)
+    except OSError:
+        pytest.skip("this platform won't create a symlink without privileges")
+    assert job_mod.read_metrics(m) == {"refused": "metrics.json is not a regular file"}

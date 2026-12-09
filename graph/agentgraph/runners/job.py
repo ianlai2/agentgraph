@@ -7,9 +7,12 @@
 - Orphans: the job's pid and start time are recorded in agentgraph's state directory (beside the
   mailbox, outside every workdir, so no agent can forge one: followup 5.1), one file per run and agent. A retry
   kills a still-live orphan from that record before starting, but only if the live process has the
-  recorded start time (and command line, where the OS shows it). Fail closed: if the start time
-  can't be read on this OS (macOS and others), or the record has none, nothing is killed; the record
-  is dropped and a warning logged.
+  recorded start time (and command line on Linux, image path on Windows). The process is opened
+  first and held while it is checked and killed (runner hardening 5.4): a pidfd on Linux, a process
+  handle on Windows, so its pid can't pass to another process between the check and the kill. Fail
+  closed: if the process can't be held or its start time read on this OS (macOS and others), or the
+  record lacks what this OS checks, nothing is killed; the record is dropped and a warning logged.
+- metrics.json is read only if it is a regular file of at most 64 KiB, and redacted (5.5).
 """
 
 from __future__ import annotations
@@ -18,7 +21,9 @@ import json
 import logging
 import os
 import re
+import select
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -52,32 +57,128 @@ def _cmdline(pid: int) -> list[str] | None:
     return [p.decode(errors="replace") for p in raw.split(b"\0") if p]
 
 
-def _win_start_time(pid: int) -> int | None:
-    import ctypes
-    from ctypes import wintypes
+METRICS_CAP = 64 * 1024  # bytes of metrics.json a job may report
 
-    k32 = ctypes.WinDLL("kernel32")  # pyright: ignore[reportAttributeAccessIssue]
-    k32.OpenProcess.restype = wintypes.HANDLE
-    k32.CloseHandle.argtypes = [wintypes.HANDLE]
-    h = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
-    if not h:
-        return None
-    try:
+
+class _Held:
+    """A live process opened so it stays this process until closed. Implemented per OS below."""
+
+    strict = False  # True: the OS-specific identity must be present on both sides to match
+
+    def start_time(self) -> int | None: ...
+    def identity(self) -> tuple[str, object]: ...  # (record field, live value or None)
+    def kill_tree(self) -> None: ...
+    def close(self) -> None: ...
+
+
+class _PidfdProcess(_Held):
+    """Linux: a pidfd names exactly one process, whatever later happens to its pid."""
+
+    def __init__(self, pid: int):
+        self.pid = pid
+        self.fd = os.pidfd_open(pid)  # pyright: ignore[reportAttributeAccessIssue]
+
+    def start_time(self) -> int | None:
+        return _proc_start_time(self.pid)
+
+    def identity(self) -> tuple[str, object]:
+        return "argv", _cmdline(self.pid)
+
+    def exited(self) -> bool:
+        return bool(select.select([self.fd], [], [], 0)[0])  # a pidfd turns readable when its process exits
+
+    def kill_tree(self) -> None:
+        # Stopped, the leader cannot exit, so its pid, which is the group id, stays its own while the
+        # group is killed. The stop lands asynchronously: wait for it, and if the leader exits first,
+        # leave its group alone, since its id may now be reused. SIGKILL ends stopped processes too.
+        signal.pidfd_send_signal(self.fd, signal.SIGSTOP)  # pyright: ignore[reportAttributeAccessIssue]
+        deadline = time.monotonic() + 2.0
+        while not self.exited() and _proc_state(self.pid) not in ("T", "t"):
+            if time.monotonic() > deadline:
+                log.warning("job orphan pid %s did not stop; not killing its group", self.pid)
+                return
+            time.sleep(0.01)
+        if self.exited():
+            return
+        os.killpg(self.pid, signal.SIGKILL)
+
+    def close(self) -> None:
+        os.close(self.fd)
+
+
+class _WinProcess(_Held):
+    """Windows: while this handle is open, the pid cannot be given to another process."""
+
+    strict = True
+
+    def __init__(self, pid: int):
+        import ctypes
+        from ctypes import wintypes
+
+        self.ctypes, self.wintypes = ctypes, wintypes
+        self.k32 = ctypes.WinDLL("kernel32", use_last_error=True)  # pyright: ignore[reportAttributeAccessIssue]
+        self.k32.OpenProcess.restype = wintypes.HANDLE
+        self.k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        self.k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        self.pid = pid
+        self.h = self.k32.OpenProcess(0x1000 | 0x0001, False, pid)  # QUERY_LIMITED_INFORMATION | TERMINATE
+        if not self.h:
+            raise ProcessLookupError(pid)
+
+    def start_time(self) -> int | None:
+        ctypes, wintypes = self.ctypes, self.wintypes
         created, exited, kernel, user = (wintypes.FILETIME() for _ in range(4))
-        ok = k32.GetProcessTimes(
-            wintypes.HANDLE(h), ctypes.byref(created), ctypes.byref(exited), ctypes.byref(kernel), ctypes.byref(user)
+        ok = self.k32.GetProcessTimes(
+            wintypes.HANDLE(self.h),
+            ctypes.byref(created),
+            ctypes.byref(exited),
+            ctypes.byref(kernel),
+            ctypes.byref(user),
         )
         if not ok:
             return None
         return (created.dwHighDateTime << 32) | created.dwLowDateTime  # creation FILETIME
-    finally:
-        k32.CloseHandle(h)
+
+    def identity(self) -> tuple[str, object]:
+        ctypes, wintypes = self.ctypes, self.wintypes
+        buf = ctypes.create_unicode_buffer(32768)
+        size = wintypes.DWORD(len(buf))
+        ok = self.k32.QueryFullProcessImageNameW(wintypes.HANDLE(self.h), 0, buf, ctypes.byref(size))
+        return "image", (buf.value.lower() if ok else None)
+
+    def kill_tree(self) -> None:
+        # The handle we hold keeps the pid ours, so taskkill reaches this tree; the leader is also
+        # terminated through the handle itself, in case taskkill cannot run.
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(self.pid)], capture_output=True)
+        self.k32.TerminateProcess(self.wintypes.HANDLE(self.h), 1)
+
+    def close(self) -> None:
+        self.k32.CloseHandle(self.h)
 
 
-def _start_time(pid: int) -> int | None:
-    """When the process started, as an int comparable only with itself; None if this OS won't say."""
+def _hold(pid: int) -> _Held | None:
+    """Open the process so it can be checked and killed as one; None if this OS can't (fail closed).
+    Raises ProcessLookupError if it is gone."""
     if sys.platform == "win32":
-        return _win_start_time(pid)
+        return _WinProcess(pid)
+    if not hasattr(os, "pidfd_open"):
+        return None  # macOS and others: no way to hold a process by pid
+    try:
+        return _PidfdProcess(pid)
+    except OSError as e:
+        if isinstance(e, ProcessLookupError):
+            raise
+        return None  # a kernel without pidfds
+
+
+def _proc_state(pid: int) -> str:
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+    except (OSError, IndexError):
+        return ""
+
+
+def _proc_start_time(pid: int) -> int | None:
     try:
         stat = Path(f"/proc/{pid}/stat").read_text()
     except OSError:
@@ -88,33 +189,56 @@ def _start_time(pid: int) -> int | None:
         return None
 
 
-def _same_process(pid: int, rec: dict) -> bool | None:
-    """True if the live pid is the recorded job, False if it is not, None if that can't be told."""
-    live, want = _start_time(pid), rec.get("start_time")
+def _start_time(pid: int) -> int | None:
+    """When the process started, as an int comparable only with itself; None if this OS won't say."""
+    if sys.platform == "win32":
+        try:
+            held = _WinProcess(pid)
+        except OSError:
+            return None
+        try:
+            return held.start_time()
+        finally:
+            held.close()
+    return _proc_start_time(pid)
+
+
+def _image(pid: int) -> str | None:
+    """Windows: the full image path of the process, lowercased; None elsewhere."""
+    if sys.platform != "win32":
+        return None
+    try:
+        held = _WinProcess(pid)
+    except OSError:
+        return None
+    try:
+        return held.identity()[1]  # type: ignore[return-value]
+    finally:
+        held.close()
+
+
+def _same_process(held: _Held, rec: dict) -> bool | None:
+    """True if the held process is the recorded job, False if it is not, None if that can't be told."""
+    live, want = held.start_time(), rec.get("start_time")
     if not isinstance(live, int) or not isinstance(want, int):
         return None
-    seen = _cmdline(pid)
-    return live == want and (seen is None or seen == rec.get("argv"))
+    if live != want:
+        return False
+    field, seen = held.identity()
+    wanted = rec.get(field)
+    if seen is None or wanted is None:
+        return None if held.strict else True  # Linux without /proc cmdline: the start time decides
+    return seen == wanted
 
 
-def _kill_tree(pid: int) -> None:
-    if sys.platform == "win32":
-        subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True)
-        return
-    for sig in (signal.SIGTERM, signal.SIGKILL):
-        try:
-            os.killpg(pid, sig)  # the job led its own process group
-        except ProcessLookupError:
-            break
-        time.sleep(0.3)
-
-
-def kill_orphan(rec_path: Path) -> bool:
+def kill_orphan(rec_path: Path, hold: Callable[[int], _Held | None] | None = None) -> bool:
     """Kill a job left running by a crashed worker, if its record is still accurate. True if killed.
 
-    Never kills on doubt: an unreadable start time, or an old record without one, leaves the process
-    alone with a logged warning, since the pid may now belong to an unrelated process.
+    Never kills on doubt: a process that can't be held, an unreadable start time or image, or an old
+    record without them, leaves the process alone with a logged warning, since the pid may now belong
+    to an unrelated process.
     """
+    hold = hold or _hold
     if not rec_path.exists():
         return False
     try:
@@ -124,15 +248,45 @@ def kill_orphan(rec_path: Path) -> bool:
         rec_path.unlink(missing_ok=True)
         return False
     killed = False
+    held = None
     if pid_alive(pid):
-        same = _same_process(pid, rec)
-        if same is None:
-            log.warning("job orphan pid %s in %s: start time unverifiable, not killing it", pid, rec_path)
-        elif same:
-            _kill_tree(pid)
-            killed = True
+        try:
+            held = hold(pid)
+        except ProcessLookupError:
+            held = None
+        else:
+            if held is None:
+                log.warning("job orphan pid %s in %s: this OS can't hold the process, not killing it", pid, rec_path)
+    if held is not None:
+        try:
+            same = _same_process(held, rec)
+            if same is None:
+                log.warning("job orphan pid %s in %s: start time or image unverifiable, not killing it", pid, rec_path)
+            elif same:
+                held.kill_tree()  # while still held: the pid cannot have passed to another process
+                killed = True
+        finally:
+            held.close()
     rec_path.unlink(missing_ok=True)
     return killed
+
+
+def read_metrics(path: Path) -> object:
+    """The job's metrics.json, if it is a regular file (not a link out of the workdir) of at most
+    METRICS_CAP bytes; redacted, since it travels in a message (runner hardening 5.5)."""
+    try:
+        st = path.lstat()
+    except OSError:
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        return {"refused": f"{path.name} is not a regular file"}
+    if st.st_size > METRICS_CAP:
+        return {"refused": f"{path.name} is {st.st_size} bytes; at most {METRICS_CAP} are read"}
+    text = redact(path.read_bytes()[:METRICS_CAP].decode("utf-8", errors="replace"), limit=METRICS_CAP)
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        return {"unparseable": text[:500]}
 
 
 class LocalBackend:
@@ -209,6 +363,7 @@ class JobRunner:
                     {
                         "pid": tree.pid,
                         "start_time": _start_time(tree.pid),
+                        "image": _image(tree.pid),
                         "argv": self.command,
                         "run_id": ctx.run_id,
                         "attempt": ctx.attempt,
@@ -243,13 +398,7 @@ class JobRunner:
         if res.returncode != 0:
             tail = res.stderr[-2000:]
             raise RunnerError(f"job exited {res.returncode}: {redact(tail)}")
-        metrics = None
-        mpath = Path(ctx.workdir, self.metrics_file)
-        if mpath.exists():
-            try:
-                metrics = json.loads(mpath.read_text(encoding="utf-8"))
-            except json.JSONDecodeError:
-                metrics = {"unparseable": mpath.read_text(encoding="utf-8", errors="replace")[:500]}
+        metrics = read_metrics(Path(ctx.workdir, self.metrics_file))
         report = {
             "exit_code": 0,
             "metrics": metrics,
