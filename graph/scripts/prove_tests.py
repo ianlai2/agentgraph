@@ -576,6 +576,11 @@ MUTANTS += [
         ],
     ),
     Mutant(
+        "verifier-prompt-hides-the-gate",
+        "tests/runners/test_handoff.py::test_verifier_runs_the_test_gate_itself_and_shows_the_agent",
+        [(HANDOFF_, "inbox=[note, *inp.inbox]", "inbox=inp.inbox")],
+    ),
+    Mutant(
         "coordinator-can-wake-the-verifier",
         "tests/runners/test_toy_graph.py::test_only_the_implementer_can_wake_the_verifier",
         [

@@ -127,6 +127,10 @@ class VerifierHandoff(_Wrapper):
         if self.test_command:
             gate, report = self._gate(path, ctx)
             inp = dataclasses.replace(inp, artifacts={**inp.artifacts, "gate": report})
+        # The prompt inlines only artifacts the inbox names as `key` (C24: run 2's verifier saw one line of it).
+        named = f"`{HANDOFF}`" + (" (the test gate's output is in `gate`)" if gate else "")
+        note = {"from": "orchestrator", "content": f"Verify the commit in {named}, checked out in your workdir."}
+        inp = dataclasses.replace(inp, inbox=[note, *inp.inbox])
         res = self.inner.run(inp, dataclasses.replace(ctx, workdir=str(path)))
         seen = _git(path, "rev-parse", "HEAD")  # what the verifier actually looked at
         verdict = next((a["content"] for a in res.action.get("artifacts", []) if a.get("key") == VERDICT), "")

@@ -1,0 +1,287 @@
+{
+ "result": "pass: run done in 4 calls (coordinator -> implementer -> verifier -> coordinator), handoff SHA = verifier SHA, test gate pass, verdict pass",
+ "nested_auth": "works: claude 2.1.340 `claude -p` children authenticated with the D10 allowlist environment only (no session tokens forwarded)",
+ "independent_check": "I ran `python -m unittest` in a fresh worktree of a1da878 (the handed-off commit): Ran 7 tests, OK. verify-graph's tests_pass check says 'not run' because --tests was not given (the main checkout does not hold the change)",
+ "finding": "C24 hidden-input: the verifier saw only the first line of the `gate` artifact (the prompt inlines only artifacts the inbox names); fixed after this run",
+ "previous_run": "8.2-claude-real-run-1-failed.json (graph-topology, C23)",
+ "raw_outputs": "raw-run-2/",
+ "untested_live": [
+  "codex-cli",
+  "gemini-cli",
+  "opencode-cli"
+ ],
+ "note_mode": "'mode' is verify-graph's default and is ignored when --graph is given; every runner was claude-cli:sonnet.",
+ "schema": 1,
+ "created": "2026-12-09T08:23:31Z",
+ "git_sha": "6e23d577c8e2ef0afef18eb3b4b9314f08d4a1d9",
+ "git_dirty": false,
+ "python": "3.13.18",
+ "platform": "Linux 6.18.44-fc-v1422 x86_64",
+ "clis": [
+  {
+   "cli": "claude-cli",
+   "exe": "/opt/node22/bin/claude",
+   "version": "2.1.340",
+   "pinned": "2.1.340",
+   "matches_pin": true
+  },
+  {
+   "cli": "codex-cli",
+   "exe": "/opt/node22/bin/codex",
+   "version": "0.175.0",
+   "pinned": "0.175.0",
+   "matches_pin": true
+  },
+  {
+   "cli": "gemini-cli",
+   "exe": "/opt/node22/bin/gemini",
+   "version": "0.73.0",
+   "pinned": "0.73.0",
+   "matches_pin": true
+  },
+  {
+   "cli": "opencode-cli",
+   "exe": "/opt/node22/bin/opencode",
+   "version": "1.19.6",
+   "pinned": "1.19.6",
+   "matches_pin": true
+  }
+ ],
+ "mode": "scripted",
+ "graph": "agentgraph.examples.toy_ml_graph:graph",
+ "agents": [
+  {
+   "agent": "coordinator",
+   "runner": "claude-cli",
+   "vendor": "anthropic"
+  },
+  {
+   "agent": "implementer",
+   "runner": "claude-cli",
+   "vendor": "anthropic"
+  },
+  {
+   "agent": "verifier",
+   "runner": "claude-cli",
+   "vendor": "anthropic"
+  }
+ ],
+ "entry": "coordinator",
+ "run": {
+  "id": "d9774951dc44",
+  "goal": "Add a function r2_score(xs, ys, w, b) to model.py that returns the coefficient of determination of the line w*x+b on the data, with a unittest for it. All tests must pass with `python -m unittest`.",
+  "outcome": "done",
+  "status": "done",
+  "result": "r2_score(xs, ys, w, b) was added to model.py with an R2ScoreTest unittest class, committed as a1da8783b306b3e4cafb2f35e0622eddee1ac77f on branch toy-change. The verifier passed it after checking the code and tests (1 - SS_res/SS_tot, ValueError on empty or mismatched input, a defined SS_tot==0 case). It could not run `python -m unittest` itself, so I have not seen the suite pass independently.",
+  "hops": 4,
+  "calls": 4,
+  "tokens": 217131,
+  "gpu_hours": 0.0,
+  "seconds": 32.1,
+  "asks": [],
+  "artifacts": {
+   "handoff": {
+    "author": "implementer",
+    "content": "{\"branch\": \"toy-change\", \"sha\": \"a1da8783b306b3e4cafb2f35e0622eddee1ac77f\"}"
+   },
+   "verdict": {
+    "author": "verifier",
+    "content": "pass: r2_score is correct (1 - SS_res/SS_tot, ValueError on empty or mismatched input, defined SS_tot==0 case) and R2ScoreTest covers it. The test count of 7 matches the code, but I couldn't run the suite or see the gate's full output."
+   }
+  },
+  "trace": [
+   {
+    "ts": 1796804613.7952724,
+    "agent": "user",
+    "kind": "start",
+    "detail": "-> coordinator: Add a function r2_score(xs, ys, w, b) to model.py that returns the coefficient of determination of the line w*x+b on the data, with a unittest for it. All tests must pass with `python -m unittest`."
+   },
+   {
+    "ts": 1796804613.7973359,
+    "agent": "coordinator",
+    "kind": "invoke",
+    "detail": "[\"user\"]"
+   },
+   {
+    "ts": 1796804618.6244028,
+    "agent": "coordinator",
+    "kind": "act",
+    "detail": "{\"notes\": \"Sent implementation instructions to the implementer.\", \"send\": [\"implementer\"], \"artifacts\": []}"
+   },
+   {
+    "ts": 1796804618.6268938,
+    "agent": "implementer",
+    "kind": "invoke",
+    "detail": "[\"coordinator\"]"
+   },
+   {
+    "ts": 1796804632.6011984,
+    "agent": "implementer",
+    "kind": "act",
+    "detail": "{\"notes\": \"Added r2_score to model.py and R2ScoreTest to test_model.py; all 7 tests pass.\", \"send\": [\"verifier\"], \"artifacts\": [\"handoff\"]}"
+   },
+   {
+    "ts": 1796804632.6026783,
+    "agent": "verifier",
+    "kind": "invoke",
+    "detail": "[\"implementer\"]"
+   },
+   {
+    "ts": 1796804642.9245315,
+    "agent": "verifier",
+    "kind": "act",
+    "detail": "{\"notes\": \"Read the r2_score code and its tests. I couldn't run the suite (Bash was denied), and the gate artifact was truncated in my view.\", \"send\": [\"coordinator\"], \"artifacts\": [\"verdict\"]}"
+   },
+   {
+    "ts": 1796804642.9259226,
+    "agent": "coordinator",
+    "kind": "invoke",
+    "detail": "[\"verifier\"]"
+   },
+   {
+    "ts": 1796804645.8948605,
+    "agent": "coordinator",
+    "kind": "act",
+    "detail": "{\"notes\": \"Verifier passed; finishing with summary naming the handoff commit.\", \"send\": [], \"artifacts\": []}"
+   },
+   {
+    "ts": 1796804645.896401,
+    "agent": "orchestrator",
+    "kind": "done",
+    "detail": "r2_score(xs, ys, w, b) was added to model.py with an R2ScoreTest unittest class, committed as a1da8783b306b3e4cafb2f35e0622eddee1ac77f on branch toy-change. The verifier passed it after checking the code and tests (1 - SS_res/SS_tot, ValueError on empty or mismatched input, a defined SS_tot==0 case). It could not run `python -m unittest` itself, so I have not seen the suite pass independently."
+   }
+  ],
+  "records": [
+   {
+    "id": 1,
+    "run_id": "d9774951dc44",
+    "agent": "coordinator",
+    "attempt": 1,
+    "ts": 1796804618.6239026,
+    "runner": "claude-cli",
+    "vendor": "anthropic",
+    "model": "sonnet",
+    "cli_version": "2.1.340",
+    "session_id": "1717e1c8-6f9d-4e33-b670-6dc71305868d",
+    "sha": null,
+    "tokens_in": 19800,
+    "tokens_out": 564,
+    "gpu_hours": null,
+    "wall_seconds": 4.825,
+    "outcome": "ok",
+    "detail": "",
+    "same_vendor_override": 1,
+    "gate_result": null,
+    "verdict": null,
+    "correction_class": null
+   },
+   {
+    "id": 2,
+    "run_id": "d9774951dc44",
+    "agent": "implementer",
+    "attempt": 1,
+    "ts": 1796804632.6007323,
+    "runner": "claude-cli",
+    "vendor": "anthropic",
+    "model": "sonnet",
+    "cli_version": "2.1.340",
+    "session_id": "6eee5c86-5597-4309-bc42-c88c44b648c5",
+    "sha": "a1da8783b306b3e4cafb2f35e0622eddee1ac77f",
+    "tokens_in": 109167,
+    "tokens_out": 2269,
+    "gpu_hours": null,
+    "wall_seconds": 13.972,
+    "outcome": "ok",
+    "detail": "",
+    "same_vendor_override": 1,
+    "gate_result": null,
+    "verdict": null,
+    "correction_class": null
+   },
+   {
+    "id": 3,
+    "run_id": "d9774951dc44",
+    "agent": "verifier",
+    "attempt": 1,
+    "ts": 1796804642.9242156,
+    "runner": "claude-cli",
+    "vendor": "anthropic",
+    "model": "sonnet",
+    "cli_version": "2.1.340",
+    "session_id": "d405d54b-d84d-442a-9d37-ad4d1be00e55",
+    "sha": "a1da8783b306b3e4cafb2f35e0622eddee1ac77f",
+    "tokens_in": 62988,
+    "tokens_out": 731,
+    "gpu_hours": null,
+    "wall_seconds": 10.32,
+    "outcome": "ok",
+    "detail": "",
+    "same_vendor_override": 1,
+    "gate_result": "pass",
+    "verdict": "pass",
+    "correction_class": null
+   },
+   {
+    "id": 4,
+    "run_id": "d9774951dc44",
+    "agent": "coordinator",
+    "attempt": 1,
+    "ts": 1796804645.894197,
+    "runner": "claude-cli",
+    "vendor": "anthropic",
+    "model": "sonnet",
+    "cli_version": "2.1.340",
+    "session_id": "1717e1c8-6f9d-4e33-b670-6dc71305868d",
+    "sha": null,
+    "tokens_in": 21403,
+    "tokens_out": 209,
+    "gpu_hours": null,
+    "wall_seconds": 2.966,
+    "outcome": "ok",
+    "detail": "",
+    "same_vendor_override": 1,
+    "gate_result": null,
+    "verdict": null,
+    "correction_class": null
+   }
+  ]
+ },
+ "tests": null,
+ "checks": [
+  {
+   "name": "run_done",
+   "ok": true,
+   "detail": "done"
+  },
+  {
+   "name": "one_record_per_call",
+   "ok": true,
+   "detail": "4 records, 4 calls"
+  },
+  {
+   "name": "nobody_answered_for_the_human",
+   "ok": true,
+   "detail": "0 human messages"
+  },
+  {
+   "name": "tests_pass",
+   "ok": true,
+   "detail": "not run"
+  },
+  {
+   "name": "verifier_saw_the_handoff_sha",
+   "ok": true,
+   "detail": "a1da8783b306b3e4cafb2f35e0622eddee1ac77f vs a1da8783b306b3e4cafb2f35e0622eddee1ac77f"
+  },
+  {
+   "name": "verdict_recorded",
+   "ok": true,
+   "detail": "pass"
+  },
+  {
+   "name": "verdict_agrees_with_test_gate",
+   "ok": true,
+   "detail": "verdict pass, gate pass"
+  }
+ ]
+}

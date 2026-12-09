@@ -21,6 +21,7 @@ from agentgraph.core import (
     RunResult,
     check_graph,
 )
+from agentgraph.core.prompt import render_prompt
 from agentgraph.runners.handoff import HANDOFF, VERDICT, ImplementerHandoff, VerifierHandoff
 from agentgraph.runners.headless import HeadlessRunner
 
@@ -199,3 +200,6 @@ def test_verifier_runs_the_test_gate_itself_and_shows_the_agent(repo, check, gat
     assert res.meta["gate_result"] == gate
     shown = calls[0].artifacts["gate"]
     assert shown.splitlines()[1] == f"exit {0 if gate == 'pass' else 3}"
+    # C24: the prompt inlines only artifacts the inbox names, so the gate and handoff must be named
+    prompt = render_prompt(calls[0])
+    assert f"--- artifact `gate` ---\n{shown}" in prompt and f"--- artifact `{HANDOFF}` ---" in prompt
