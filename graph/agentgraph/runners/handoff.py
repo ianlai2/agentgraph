@@ -151,7 +151,7 @@ class VerifierHandoff(_Wrapper):
         report = f"$ {' '.join(self.test_command)}\nexit {code}\n{redact(tail, os.environ)}"
         return ("pass" if r.returncode == 0 and not r.timed_out else "fail"), report
 
-    def _check_branch_head(self, repo: Worktrees, handoff: dict, sha: str) -> None:
+    def _check_branch_head(self, repo: Worktrees, handoff: Any, sha: str) -> None:
         """The SHA must be the head of the change's branch (defect 6). Not retried: a stale handoff
         stays stale, and a forged one names a commit nobody handed off."""
         branch = handoff.get("branch")

@@ -48,3 +48,11 @@ Before checking anything out, a verifier SHALL confirm that the handoff names a 
 - **GIVEN** a handoff whose SHA is an older commit, names another branch, or names a branch that does not exist
 - **WHEN** the verifier is invoked
 - **THEN** it raises a missing precondition naming the branch and head, and its agent is not run
+
+### Requirement: The version probe gets only the child environment
+Every `--version` probe of an agent CLI, at start and in `verify_graph`'s doctor, SHALL run with the child-environment allowlist, never the operator's whole environment.
+
+#### Scenario: A token in the environment does not reach the probe
+- **GIVEN** an API key and a service token in the operator's environment
+- **WHEN** a CLI's version is probed
+- **THEN** the probed process sees neither

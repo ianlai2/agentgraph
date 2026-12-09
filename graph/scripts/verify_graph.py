@@ -39,6 +39,7 @@ sys.path.insert(0, str(GRAPH))
 from agentgraph.cli import GRAPHS, load_graph  # noqa: E402
 from agentgraph.core import HUMAN, Limits, Orchestrator, check_graph  # noqa: E402
 from agentgraph.runners.cli_specs import SPECS  # noqa: E402
+from agentgraph.runners.env import child_env  # noqa: E402
 
 SCHEMA = 1
 LIVE = ("running", "paused")
@@ -59,7 +60,7 @@ def doctor() -> dict:
         version = None
         if exe:
             try:
-                out = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=20)
+                out = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=20, env=child_env())
                 m = re.search(r"(\d+\.\d+\.\d+)", out.stdout + out.stderr)
                 version = m.group(1) if m else None
             except (OSError, subprocess.TimeoutExpired):

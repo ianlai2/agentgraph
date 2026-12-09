@@ -808,6 +808,22 @@ MUTANTS += [
         "tests/runners/test_handoff.py::test_the_verifier_checks_the_handoff_against_the_branch_head",
         [("agentgraph/runners/handoff.py", "if not head.startswith(sha):", "if False:")],
     ),
+    Mutant(
+        "version-probe-gets-the-whole-environment",
+        "tests/runners/test_version_probe.py::test_check_cli_probes_with_the_child_environment",
+        [
+            (
+                RSPECS,
+                'run_tree([exe, "--version"], timeout=20, env=child_env())',
+                'run_tree([exe, "--version"], timeout=20, env=None)',
+            )
+        ],
+    ),
+    Mutant(
+        "doctor-probe-gets-the-whole-environment",
+        "tests/runners/test_version_probe.py::test_verify_graphs_doctor_probes_with_the_child_environment",
+        [("scripts/verify_graph.py", "timeout=20, env=child_env())", "timeout=20)")],
+    ),
 ]
 
 # Test files with no mutant, and why. tests/test_prove_tests.py::test_every_test_file_has_a_mutant

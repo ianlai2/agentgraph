@@ -10,6 +10,7 @@ import shutil
 from dataclasses import dataclass
 
 from .cli_specs import SPECS
+from .env import child_env
 from .headless import HeadlessRunner
 from .procs import run_tree
 
@@ -29,7 +30,7 @@ def check_cli(agent: str, runner: str, path: str | None = None) -> CliCheck:
     exe = shutil.which(spec.exe, path=path)
     if not exe:
         raise ValueError(f"agent {agent!r}: runner {runner} needs the `{spec.exe}` CLI, which is not on PATH")
-    res = run_tree([exe, "--version"], timeout=20, env=None)
+    res = run_tree([exe, "--version"], timeout=20, env=child_env())  # never your whole environment
     m = VERSION.search(res.stdout + res.stderr)
     version = m.group(1) if m else None
     warning = None
