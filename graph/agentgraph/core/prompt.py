@@ -5,10 +5,11 @@ from .types import AgentInput
 
 
 def render_prompt(inp: AgentInput, inline_limit: int = 12000) -> str:
-    """Progressive disclosure: every agent sees an index of the board, but only
-    artifacts referenced as `key` in its new messages are inlined in full."""
+    """Progressive disclosure: every agent sees an index of the board, but only artifacts
+    referenced as `key` in its new messages, or in its own system prompt (what its role always
+    depends on, C24), are inlined in full."""
     inbox = "\n".join(f"[from {m['from']}] {m['content']}" for m in inp.inbox)
-    wanted = {k for k in inp.artifacts if f"`{k}`" in inbox}
+    wanted = {k for k in inp.artifacts if f"`{k}`" in inbox or f"`{k}`" in inp.system}
     index = (
         "\n".join(f"- `{k}` ({len(v)} chars): {v[:80].splitlines()[0] if v else ''}" for k, v in inp.artifacts.items())
         or "(none)"

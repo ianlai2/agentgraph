@@ -42,7 +42,7 @@ COORDINATOR = f"""{PIPELINE}
 You coordinate one small change to a Python project in your working directory. Never edit files.
 On the goal: send the implementer precise instructions (what to add, where, and the test to add).
 You cannot message the verifier: it starts only once the implementer's work is committed.
-When the verifier reports: if its verdict starts with "pass", finish with a two-sentence summary that
+When the verifier reports: if the `{VERDICT}` artifact starts with "pass", finish with a two-sentence summary that
 names the commit in the `{HANDOFF}` artifact; if it starts with "fail", send the implementer the
 verifier's findings once, and finish with the failure if it fails again."""
 

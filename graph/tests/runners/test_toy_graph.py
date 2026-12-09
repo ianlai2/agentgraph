@@ -85,3 +85,25 @@ def test_only_the_implementer_can_wake_the_verifier():
         "verifier": ["coordinator"],
     }
     assert nodes["verifier"].runner.requires == {"handoff": ["branch", "sha"]}  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize(
+    ("role", "needs"),
+    [("coordinator", ["handoff", "verdict"]), ("verifier", ["handoff", "gate"]), ("implementer", [])],
+)
+def test_every_role_sees_in_full_the_artifacts_its_decision_depends_on(role, needs):
+    """C24, for every role: the prompt inlines what the role's gate or verdict needs, even if no message names it."""
+    from agentgraph.core import AgentInput, render_prompt
+    from agentgraph.examples.toy_ml_graph import build
+    from agentgraph.runners.scripted import ScriptedRunner
+
+    nodes = {n.name: n for n in build(lambda a, p: ScriptedRunner(lambda i: {}, latency=(0, 0)))}
+    board = {k: f"first line of {k}\n" + f"{k} detail line\n" * 40 for k in ("handoff", "gate", "verdict", "other")}
+    node = nodes[role]
+    inp = AgentInput(
+        "r", "goal", role, node.system, [{"from": "x", "content": "go on"}], board, node.can_message, False
+    )
+    prompt = render_prompt(inp)
+    for key in needs:
+        assert board[key] in prompt, f"{role} does not see `{key}` in full"
+    assert board["other"] not in prompt  # progressive disclosure still holds for everything else

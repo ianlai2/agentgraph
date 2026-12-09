@@ -1,0 +1,3 @@
+# 9.1 full verification at 444d02843c450fb3c46f2af5dd0aa9585b770142 (2026-12-09T08:25:30Z)
+
+$ graph/scripts/check.sh

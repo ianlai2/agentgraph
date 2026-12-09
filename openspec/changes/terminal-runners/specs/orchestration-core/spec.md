@@ -70,6 +70,11 @@ A runner MAY declare the artifacts (and JSON fields) it needs. The orchestrator 
 - **WHEN** the verifier's message is claimed
 - **THEN** the message is dead after one attempt with the reason, the run's call count stays 0, no run record is written, and the run ends as stalled
 
+#### Scenario: A role sees in full the artifacts its prompt names
+- **GIVEN** an agent whose system prompt names artifacts as `handoff` and `verdict`, and a board with those and others
+- **WHEN** its prompt is rendered for a message that names none of them
+- **THEN** `handoff` and `verdict` are inlined in full, and the other artifacts appear only in the index
+
 #### Scenario: A missing precondition is not retried
 - **GIVEN** a runner that fails with `precondition_missing`
 - **WHEN** its message is processed with a maximum of 5 attempts

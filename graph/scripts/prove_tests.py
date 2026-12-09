@@ -581,6 +581,11 @@ MUTANTS += [
         [(HANDOFF_, "inbox=[note, *inp.inbox]", "inbox=inp.inbox")],
     ),
     Mutant(
+        "role-prompt-dependencies-not-inlined",
+        "tests/runners/test_toy_graph.py::test_every_role_sees_in_full_the_artifacts_its_decision_depends_on",
+        [("agentgraph/core/prompt.py", ' or f"`{k}`" in inp.system}', "}")],
+    ),
+    Mutant(
         "coordinator-can-wake-the-verifier",
         "tests/runners/test_toy_graph.py::test_only_the_implementer_can_wake_the_verifier",
         [
