@@ -149,7 +149,7 @@ Permissions (each level maps to distinct flags):
   orchestrator process writes it, so it adds no second writer per file.
 - Columns: run, agent, attempt, timestamp, runner, vendor, model, CLI
   version, session id, git SHA, tokens in and out, GPU-hours, wall time,
-  outcome class, same-vendor override, plus nullable `gate_result`, `verdict`
+  outcome class (including `lease_lost`), same-vendor override, plus nullable `gate_result`, `verdict`
   and `correction_class` for Phase 2's lifecycle graph and loops.
 - **Rejected:** one table in the mailbox database (the earlier choice). The
   mailbox is reset and deleted freely; the records are the long-lived data

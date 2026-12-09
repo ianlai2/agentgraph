@@ -1,0 +1,10 @@
+{
+  "provenance": "real",
+  "cli": "claude",
+  "version": "2.1.340",
+  "captured": "2026-12-09T06:47Z",
+  "argv": ["claude", "-p", "--output-format", "json", "--setting-sources", "project", "--strict-mcp-config", "--settings", "<tmp>/settings.json", "--model", "haiku"],
+  "stdin": "prompt asking for a fixed Action JSON",
+  "env": "D10 allowlist only (PATH, HOME, LANG, TERM, TMPDIR, proxy and CA variables); no session tokens",
+  "result": "exit 0; OAuth login worked with the clean environment and the containment flags; --settings carried the permissions"
+}

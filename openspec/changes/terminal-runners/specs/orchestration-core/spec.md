@@ -128,7 +128,7 @@ When a run is cancelled while an agent is working, the agent's eventual action S
 - **THEN** no new message or artifact exists for that run
 
 ### Requirement: Every runner invocation is recorded
-Each invocation SHALL append a run record, with the columns listed in design D5, to a runs database that is separate from the disposable mailbox database. Each record SHALL carry one outcome class: `ok`, `invalid_action`, `edge_violation`, `runner_error`, `auth_error`, `rate_limited`, `timeout`, `budget_exceeded` or `cancelled`.
+Each invocation SHALL append a run record, with the columns listed in design D5, to a runs database that is separate from the disposable mailbox database. Each record SHALL carry one outcome class: `ok`, `invalid_action`, `edge_violation`, `runner_error`, `auth_error`, `rate_limited`, `timeout`, `budget_exceeded`, `cancelled` or `lease_lost` (the action was discarded because another worker had reclaimed the lease).
 
 #### Scenario: Records outlive the mailbox
 - **GIVEN** a finished run with run records

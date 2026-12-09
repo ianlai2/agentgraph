@@ -1,0 +1,24 @@
+{
+ "provenance": "real-unauthenticated",
+ "captured": "2026-12-09T06:47Z",
+ "env": "D10 allowlist, HOME set to an empty temp dir",
+ "cli": "opencode",
+ "version": "1.19.6",
+ "argv": [
+  "opencode",
+  "run",
+  "--pure",
+  "--format",
+  "json",
+  "--dir",
+  "<dir>",
+  "--agent",
+  "plan",
+  "-f",
+  "<tmp>/prompt.md",
+  "--",
+  "Follow the instructions in the attached file."
+ ],
+ "exit": null,
+ "result": "no output for 60 s, ignored SIGTERM from timeout(1), needed SIGKILL. Without the -- separator, -f swallowed the message as a second file. Ok/shape fixtures for opencode stay 'documented'."
+}

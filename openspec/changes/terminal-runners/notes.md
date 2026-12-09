@@ -59,10 +59,12 @@ user did not confirm that delegation in this session. So:
 - **D-away-7:** `claude --bare` was rejected for containment, because it
   ignores OAuth and would move runs onto paid API billing.
   `--setting-sources project --strict-mcp-config` is used instead (D3).
-- **D-away-8:** In the cloud, `claude` authenticates through session
-  environment variables, so the child environment allowlist has an explicit
-  extension (`AGENTGRAPH_CHILD_ENV_ALLOW`). API keys and agentgraph's own
-  tokens are always denied (D10).
+- **D-away-8:** The child environment allowlist has an explicit extension
+  (`AGENTGRAPH_CHILD_ENV_ALLOW`) for site-specific needs. API keys and
+  agentgraph's own tokens are always denied (D10). It is **not** used to
+  forward this cloud session's ingress or messaging tokens to a child agent
+  to make nested auth pass: that would be the workaround the proposal rules
+  out. If the clean environment fails auth, the failure is the 8.2 result.
 - **D-away-9:** Steering sent a backlog after Phase 1 (items 2–7, then
   reserve items 8–12) and a stop rule (no new task after 12:30 UTC, a
   morning report on each open PR by 13:00 UTC). Each item is its own change
@@ -71,13 +73,25 @@ user did not confirm that delegation in this session. So:
 
 ## 2026-12-09 — Claude (agentgraph cloud session)
 
-- Done:
-  - Ran agentic-starter `scripts/adopt.sh` (commit 7b1abac).
-  - Wrote this change's proposal, design, spec deltas and tasks.
-  - Pinned the CLI versions from `--help`.
-- Next: steering review plus user approval of this change, then task 1.1.
+- Done (all pushed, CI green on ubuntu, windows and the vendored copy):
+  - Change written, reviewed by steering, review folded in (67e0e8f).
+  - 1.1–1.4: `graph/` package, uv, ruff, pyright, CI matrix, vendored-copy job.
+  - 2.1–2.2: SDK import ban, core layering contract.
+  - 3.1–3.12: runner contract in core, heartbeat and fencing, budgets, separate
+    `runs.db`, vendor gate, human gate, 24 named mutants all killed (c93bdc1).
+- Next: section 4. Order: probe real `claude` once with the D3 argv and the D10
+  environment (fixture marked `real`); smoke the other three CLIs
+  unauthenticated for `auth_error` fixtures; then 4.2 procs and 4.3 env as their
+  own commit, read the Windows result, then 4.4–4.11.
 - Watch out:
-  - Only `claude` is authenticated in the cloud container. Codex, gemini and
-    opencode are installed for `--help` only.
-  - Gemini can't resume by id (design D3).
-  - Nested `claude -p` inside this session runs on the user's OAuth login.
+  - uv in this container needs `export UV_SYSTEM_CERTS=1
+    SSL_CERT_FILE=/root/.ccr/ca-bundle.crt` and `unset UV_NATIVE_TLS`. Run from
+    `graph/`. All checks: `graph/scripts/check.sh`.
+  - Core tests use real time with short leases (0.3 s). If one flakes in CI,
+    widen the lease; don't re-run.
+  - Mutant targets must match the source exactly once. After editing
+    `orchestrator.py`, run `uv run python scripts/prove_tests.py`.
+  - Nested auth in the cloud rides on session tokens. Don't widen the child
+    allowlist to make it pass; record the failure (advisor, D-away-8 revised).
+  - Steering rules: no handoff, no merge or deploy, no review waits until
+    13:00 UTC, stop new work at 12:30 UTC, morning report on each open PR.
