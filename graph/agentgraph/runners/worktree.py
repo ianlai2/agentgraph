@@ -25,7 +25,7 @@ SHA = re.compile(r"^[0-9a-f]{7,40}$")
 AGENT_CONFIG = frozenset({".claude", ".gemini", ".codex", ".opencode", ".mcp.json", "opencode.json", "opencode.jsonc"})
 # Instructions a CLI reads from any directory it works in. Written by the implementer, they would steer
 # the verifier (followup 4.1). Names are matched case-insensitively: Windows and macOS load `.Gemini/`.
-AGENT_INSTRUCTIONS = frozenset({"agents.md", "claude.md", "claude.local.md", "gemini.md"})
+AGENT_INSTRUCTIONS = frozenset({"agents.md", "agents.override.md", "claude.md", "claude.local.md", "gemini.md"})
 _STRIP = AGENT_CONFIG | AGENT_INSTRUCTIONS
 
 

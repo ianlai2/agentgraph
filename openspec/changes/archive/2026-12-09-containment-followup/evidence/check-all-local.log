@@ -36,7 +36,7 @@ Contracts: 1 kept, 0 broken.
 ........................................................................ [ 64%]
 .................s...................................................... [ 85%]
 .................................................                        [100%]
-332 passed, 5 skipped in 96.19s (0:01:36)
+332 passed, 5 skipped in 93.30s (0:01:33)
 ::endgroup::
 ::group::uv run python scripts/prove_tests.py
 killed    edges-not-checked                tests/core/test_edges.py::test_message_to_non_neighbour_is_rejected

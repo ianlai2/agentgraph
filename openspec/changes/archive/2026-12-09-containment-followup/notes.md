@@ -47,5 +47,5 @@
   - `cli_specs.py` `scope_problems`: reads only the second word, so `Bash(python -u -c x:*)`, `Bash(uv run python -c x:*)` and `Bash(npx node -e x:*)` pass.
   - `handoff.py` (verifier prompt, gate output): implementer-controlled text reaches the verifier unlabelled.
   - `worktree.py` `cleanup`: the gate can rewrite `.worktrees/.agentgraph-created.json`, and cleanup then makes every listed path writable.
-  - `worktree.py` `AGENT_INSTRUCTIONS`: `AGENTS.override.md` is not stripped.
 - CI: GitHub Actions stopped starting jobs at `f74ea80` (account payments or spending limit). Last CI-verified head: `67c5697`. Everything after it is verified locally only, on Linux: `evidence/check-all-local-f74ea80.log`.
+- 12:35 UTC: `AGENTS.override.md` (any case, any depth) is now stripped from a verifier's checkout; the instruction-file test plants it and was seen failing first.
