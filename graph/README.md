@@ -1,9 +1,10 @@
 # agentgraph
 
-Asynchronous, durable graph orchestration for agents from any provider
-(Claude, OpenAI, Gemini, or your own). Agents ping each other through a shared mailbox
-and work without a central loop. You can watch and steer every run from any
-device.
+Asynchronous, durable graph orchestration for terminal coding agents. Each
+agent is a CLI you are already signed in to (Claude Code, Codex, Gemini CLI,
+OpenCode), driven headless, so there are no API keys. Agents ping each other
+through a shared mailbox and work without a central loop. You can watch and
+steer every run from any device.
 
 ```
               ┌──────────── console.py (phone / laptop / tablet) ───────────┐
@@ -12,12 +13,12 @@ device.
                                               │ HTTPS (behind Tailscale / CF Access)
 ┌─────────┐  ping  ┌─────────┐  ping  ┌───────▼───────┐
 │ planner │◄──────►│  coder  │◄──────►│   mailbox +   │  runs · messages (leased)
-│ (Claude)│        │ (OpenAI)│        │ artifact board│  artifacts · events · nodes
+│ claude  │        │  codex  │        │ artifact board│  artifacts · events · nodes
 └────┬────┘        └────▲────┘        │   (SQLite)    │
      │ ping             │ ping        └───────▲───────┘
 ┌────▼──────┐      ┌────┴─────┐               │
 │researcher │      │ reviewer │───────────────┘
-│ (Gemini)  │      │ (Claude) │
+│  gemini   │      │ opencode │
 └───────────┘      └──────────┘
 ```
 
@@ -27,7 +28,8 @@ device.
 |---|---|
 | **Graph** | Each `Node` lists the agents it may message. Edges are permissions, not a fixed pipeline: agents choose at runtime whom to ping, so flows can branch, loop and fan in. |
 | **Mailbox** | Every ping is a durable row. Workers *lease* messages, so if a worker crashes its messages are retried once the lease expires. A worker takes **all** queued messages for one (agent, run) at once, which groups bursts of pings together and lets results fan in. |
-| **Action contract** | Every provider must return the same JSON: `send` (pings), `artifacts` (shared board), `final`. Edges are checked before anything is written. |
+| **Runners** | Every agent has a runner with one contract (`run(input, context) -> action`): a headless terminal agent, a local job (training, evaluation), or a scripted stub for tests. Runners own their process trees, get only an allowlisted environment, and take their prompt on stdin, never on the command line. |
+| **Action contract** | Every runner must return the same JSON: `send` (pings), `artifacts` (shared board), `final`. Edges are checked before anything is written. |
 | **Artifacts** | Large content goes on the board, and messages refer to it by key. This keeps pings small and saves tokens. |
 | **`human` mailbox** | Agents that have `human` as an edge can ask you a question. The run waits for your answer instead of being marked stalled. |
 | **Guards** | Hop limit, per-run call budget, retry limit with dead-lettering, stall detection, idempotent sends, and a check that discards an agent's output if the run was cancelled while the agent was thinking. |
@@ -35,26 +37,50 @@ device.
 
 ## Run it locally
 
-Scripted demo with no API keys. It prints the trace of agents pinging each
-other, including retries after simulated provider timeouts:
+Scripted demo (no agents needed). It prints the trace of agents pinging each
+other, including retries after simulated timeouts:
 
 ```bash
-python -m agentgraph.examples.demo_graph
+uv sync --locked
+uv run python -m agentgraph.examples.demo_graph
 ```
 
 Workers, console and notifications in one process (the same thing the phone
-setups below run):
+setups below run), then a run started and inspected from another terminal:
 
 ```bash
-python -m agentgraph.serve
+uv run graph serve
+uv run graph start --goal "Build a rate limiter [approve]" --entry planner
+uv run graph status --json
+uv run graph ping <run-id> --to planner --message "ship it"
 ```
 
-It prints the console URL and the access token. Start a run whose goal
-includes `[approve]` to see an agent ask you before it ships.
+`serve` prints the console URL and the access token. A goal with `[approve]`
+makes an agent ask you before it ships. Every command takes `--db PATH`
+(default `AGENTGRAPH_DB` or `data/agentgraph.db`), `start` and `serve` take
+`--graph module:callable` for your own graph, and `--dry-run` validates and
+prints each agent's exact command line without running or writing anything.
+
+### Live mode: real terminal agents
+
+```bash
+uv run graph --dry-run serve --mode live --json   # check every CLI and see its argv
+uv run graph serve --mode live
+```
+
+Live mode drives the CLIs on this machine as yourself: `claude`, `codex`,
+`gemini` and `opencode`, each signed in with your own subscription. agentgraph
+never calls an LLM API and never passes API keys or tokens to the agents (they
+get an allowlisted environment). Choose each agent's CLI and model with
+`AGENTGRAPH_MODELS`, e.g.
+`planner=claude-cli:opus,coder=codex-cli:<model>,researcher=gemini-cli:<model>`.
+A missing CLI fails at start, naming the agent. A verifier on the same vendor as
+the implementer it checks is refused unless you pass `--allow-same-vendor`, and
+the `full` permission (no sandbox) needs `--allow-full`.
 
 ## Use it from your phone
 
-Both setups run `agentgraph/serve.py` and give you the same console. It works as a
+Both setups run `graph serve` and give you the same console. It works as a
 home-screen app (open it in the phone's browser, then **Share → Add to Home
 Screen** on iPhone or **⋮ → Add to Home screen** on Android). The first time,
 paste the access token on the sign-in screen. Home-screen apps on iPhone
@@ -112,18 +138,9 @@ You need a Fly.io account and `flyctl` installed
 7. Open `https://agentgraph-yourname.fly.dev` on your phone, sign in with
    the token and add it to your home screen.
 
-To switch to real models, set the keys, change `AGENTGRAPH_MODE` to `"live"`
-in `fly.toml`, and optionally set `AGENTGRAPH_MODELS` to mix providers:
-
-```bash
-fly secrets set ANTHROPIC_API_KEY=... OPENAI_API_KEY=... GEMINI_API_KEY=...
-```
-
-Then deploy again:
-
-```bash
-fly deploy -c deploy/fly.toml --ha=false
-```
+The Fly image runs scripted mode. Live mode needs the agent CLIs installed and
+signed in where the workers run, which this image does not do; run live
+workers on your own machine (Option B) instead.
 
 ### Option B: your Windows PC + Tailscale (private)
 
@@ -143,8 +160,9 @@ fly deploy -c deploy/fly.toml --ha=false
    ```
 
 5. Edit `agentgraph.env`: set `PUBLIC_URL` to that address and `NTFY_TOPIC`
-   to a long random name. For real models also set `AGENTGRAPH_MODE=live`
-   and your API keys. Restart `deploy/start-windows.bat`.
+   to a long random name. For real agents also set `AGENTGRAPH_MODE=live`
+   (the CLIs you are signed in to on this PC; no API keys). Restart
+   `deploy/start-windows.bat`.
 6. On your phone, with Tailscale connected, open the address, sign in and
    add it to your home screen.
 7. Keep the PC awake (**Settings → System → Power → Sleep: Never** when plugged
@@ -172,8 +190,8 @@ with `NTFY_TOKEN`.
 
 Every API call needs the bearer token, compared in constant time. Writes also
 require a JSON body, so a cross-site form can't forge a request. Anyone with
-the token can steer your agents, which in live mode means spending API credit
-on your keys. Treat the token like a password and change it if it leaks: set
+the token can steer your agents, which in live mode means spending your agent
+subscriptions' usage and letting agents edit files in their working directories. Treat the token like a password and change it if it leaks: set
 a new `MONITOR_TOKEN`, or delete `console_token` and restart.
 
 ## Files
@@ -182,11 +200,14 @@ a new `MONITOR_TOKEN`, or delete `console_token` and restart.
 |---|---|
 | `agentgraph/core/` | Orchestrator, durable mailbox, `Control` (steering), prompt rendering (stdlib only) |
 | `agentgraph/runners/` | Runners: headless terminal agents (claude, codex, gemini, opencode), local jobs, scripted stubs |
-| `agentgraph/serve.py` | Deployment entry point: workers + console + notifications |
+| `agentgraph/cli.py` | The `graph` command: start, ping, pause, resume, cancel, status, serve, `--dry-run` |
+| `agentgraph/serve.py` | `python -m agentgraph.serve`, same as `graph serve` (used by the Dockerfile and the Windows launcher) |
 | `agentgraph/console/server.py` | Phone-friendly web console and API |
 | `agentgraph/notify.py` | ntfy push notifications |
-| `agentgraph/examples/demo_graph.py` | The example graph: scripted agents plus live model wiring (`AGENTGRAPH_MODELS`) |
-| `Dockerfile`, `fly.toml` | Cloud deployment |
+| `agentgraph/examples/demo_graph.py` | The example graph: scripted agents plus live runner wiring (`AGENTGRAPH_MODELS`) |
+| `deploy/Dockerfile`, `deploy/fly.toml`, `scripts/docker_smoke.sh` | Cloud deployment and its smoke test |
+| `scripts/check.sh`, `scripts/prove_tests.py` | All checks, and the named mutants that show each test fails on broken code |
+| `scripts/verify_graph.py` | One graph run with evidence JSON (the `verify-graph` skill) |
 | `deploy/start-windows.bat`, `deploy/agentgraph.env.example` | Windows / Tailscale setup |
 
 ## Using GitHub as well
@@ -238,4 +259,4 @@ leverage is to give agents tools through a code-execution sandbox (`search` +
   NATS JetStream once workers run on several hosts.
 - Polling → `LISTEN/NOTIFY` or stream subscriptions for instant wake-ups.
 - Console polling → Server-Sent Events (SSE).
-- Add per-run cost tracking from provider usage fields to the `runs` row.
+- Add per-run cost tracking from the CLIs' usage fields to the `runs` row.

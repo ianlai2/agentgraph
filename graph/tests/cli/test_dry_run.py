@@ -49,3 +49,23 @@ def test_dry_run_still_validates(tmp_path):
 
 
 _ = (FIX, REPLAY)
+
+
+def test_dry_run_json_is_pure_json_and_the_flag_works_after_the_command(tmp_path):
+    db = tmp_path / "m.db"
+    p = graph_cli(
+        "start",
+        "--dry-run",
+        "--graph",
+        "tests.cli.graphs:chatty_graph",
+        "--json",
+        "--goal",
+        "g",
+        "--entry",
+        "planner",
+        db=db,
+    )
+    assert p.returncode == 0, p.stderr
+    assert [a["agent"] for a in json.loads(p.stdout)["agents"]] == ["planner", "coder"]
+    assert "live runners" in p.stderr
+    assert not db.exists()

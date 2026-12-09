@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import importlib
 import json
 import os
@@ -75,7 +76,8 @@ def load_graph(spec: str) -> list[Node]:
     fn = getattr(mod, fn_name, None)
     if not callable(fn):
         raise CliError(f"{mod_name!r} has no callable {fn_name!r}")
-    nodes = fn()
+    with contextlib.redirect_stdout(sys.stderr):  # a graph's own chatter must not corrupt --json output
+        nodes = fn()
     if not isinstance(nodes, list) or not all(isinstance(n, Node) for n in nodes):
         raise CliError(f"{spec} must return a list of Node")
     return nodes
@@ -340,6 +342,11 @@ def parser() -> argparse.ArgumentParser:
     ap.add_argument("--runs-db", help="run-records database (default: runs.db next to the mailbox)")
     ap.add_argument("--dry-run", action="store_true", help="validate and print what would happen; write nothing")
     sub = ap.add_subparsers(dest="cmd", required=True)
+    common = argparse.ArgumentParser(add_help=False)  # also accepted after the command
+    common.add_argument("--db", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+    common.add_argument(
+        "--dry-run", action="store_true", default=argparse.SUPPRESS, help="validate and print; write nothing"
+    )
 
     def graph_opts(p):
         p.add_argument("--graph", help="module:callable returning the nodes (default: the demo graph for --mode)")
@@ -350,13 +357,13 @@ def parser() -> argparse.ArgumentParser:
         p.add_argument("--allow-full", action="store_true", help="permit agents with full permission")
         p.add_argument("--json", action="store_true", help="with --dry-run: print the plan as JSON")
 
-    p = sub.add_parser("start", help="start a run")
+    p = sub.add_parser("start", help="start a run", parents=[common])
     p.add_argument("--goal", required=True)
     p.add_argument("--entry", required=True, help="the agent that gets the goal")
     graph_opts(p)
     p.set_defaults(fn=cmd_start)
 
-    p = sub.add_parser("ping", help="send an instruction to an agent (answers open questions)")
+    p = sub.add_parser("ping", help="send an instruction to an agent (answers open questions)", parents=[common])
     p.add_argument("run")
     p.add_argument("--to", required=True)
     p.add_argument("--message", required=True)
@@ -367,16 +374,16 @@ def parser() -> argparse.ArgumentParser:
         ("resume", "running", "resume"),
         ("cancel", "cancelled", "cancel"),
     ):
-        p = sub.add_parser(name, help=f"{verb} a run")
+        p = sub.add_parser(name, help=f"{verb} a run", parents=[common])
         p.add_argument("run")
         p.set_defaults(fn=cmd_set(status, verb))
 
-    p = sub.add_parser("status", help="show runs")
+    p = sub.add_parser("status", help="show runs", parents=[common])
     p.add_argument("run", nargs="?")
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=cmd_status)
 
-    p = sub.add_parser("serve", help="run workers, the web console and notifications")
+    p = sub.add_parser("serve", help="run workers, the web console and notifications", parents=[common])
     graph_opts(p)
     p.add_argument("--host", help="default: HOST or 127.0.0.1")
     p.add_argument("--port", type=int, help="default: PORT or 8765; 0 picks a free port")

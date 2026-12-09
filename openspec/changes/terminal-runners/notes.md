@@ -79,6 +79,18 @@ user did not confirm that delegation in this session. So:
   on a stacked branch. Phase 1 comes first and is not rushed. Rule: no
   handoff to another session.
 
+- **D-away-10:** The verify-graph skill orders its steps Doctor, Launch,
+  Drive, Evidence, Cleanup (task 7.3 listed Launch first). Checking the CLIs
+  before starting anything is the safer order; `tests/repo/test_skills.py`
+  pins it.
+- **D-away-11:** `verify_graph.py` never answers a question to the human. It
+  stops the drive with outcome `needs_human` and records the question, so a
+  person can answer with `graph ping`. This follows the standing rule, and a
+  mutant shows the test catches a drive that carries on past the question.
+- **D-away-12:** The console, the CLI and the orchestrator now refuse a
+  message to an agent no worker serves, once a graph has registered its nodes
+  (C14). The check is skipped on a database no graph has opened yet, so
+  `graph start` against a fresh database still works.
 ## 2026-12-09 — Claude (agentgraph cloud session)
 
 - Done (all pushed, CI green on ubuntu, windows and the vendored copy):

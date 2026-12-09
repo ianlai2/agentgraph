@@ -61,9 +61,9 @@ Evidence for sections 8 and 9 goes in `openspec/changes/terminal-runners/evidenc
 
 ## 7. Docs and process
 
-- [ ] 7.1 Fill in the AGENTS.md Project section and add the table mapping each rule to its enforcement. Test: `tests/repo/test_rules_table.py` asserts that every row's enforcement (a test, lint rule or CI step) exists.
-- [ ] 7.2 `features/` map: feature → code → tests → spec requirement. Test: `tests/repo/test_features_map.py` asserts that every referenced path exists and every spec requirement appears.
-- [ ] 7.3 `verify-graph` skill (`.agents/skills/verify-graph/SKILL.md` and a real copy in `.claude/skills/verify-graph/`: Launch, Doctor, Drive, Evidence, Cleanup), plus `graph/scripts/verify_graph.py`, which writes evidence JSON (git SHA, CLI versions, run trace, test summary). Test: `graph/tests/test_verify_graph.py` runs the script in scripted mode and asserts the evidence fields; `tests/repo/test_skills.py` asserts both skill copies are real files with identical content.
+- [x] 7.1 Fill in the AGENTS.md Project section and add the table mapping each rule to its enforcement. Test: `tests/repo/test_rules_table.py` asserts that every row's enforcement (a test, lint rule or CI step) exists.
+- [x] 7.2 `features/` map: feature → code → tests → spec requirement. Test: `tests/repo/test_features_map.py` asserts that every referenced path exists and every spec requirement appears.
+- [x] 7.3 `verify-graph` skill (`.agents/skills/verify-graph/SKILL.md` and a real copy in `.claude/skills/verify-graph/`: Launch, Doctor, Drive, Evidence, Cleanup), plus `graph/scripts/verify_graph.py`, which writes evidence JSON (git SHA, CLI versions, run trace, test summary). Test: `graph/tests/test_verify_graph.py` runs the script in scripted mode and asserts the evidence fields; `tests/repo/test_skills.py` asserts both skill copies are real files with identical content.
 
 ## 8. End to end
 

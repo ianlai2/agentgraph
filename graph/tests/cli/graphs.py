@@ -16,3 +16,9 @@ def headless_graph():
         Node("planner", planner, "Plan.", ["coder"], permission="edit"),
         Node("coder", coder, "Code.", can_finish=True),
     ]
+
+
+def chatty_graph():
+    """Like live_graph, prints while it is built; that must not corrupt `--json` output."""
+    print("live runners: planner=claude-cli:opus")
+    return headless_graph()

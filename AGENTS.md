@@ -8,16 +8,58 @@ defaults (Superpowers says so itself).
 
 ## Project
 
-<!-- Fill this in per project. Keep it short; agents can read the code. -->
+- **What it is:** agentgraph, a durable agent-graph orchestrator. A SQLite mailbox
+  routes work between agents, and each agent is a terminal coding agent (Claude
+  Code, Codex, Gemini CLI, OpenCode) driven headless through its CLI, never through
+  an LLM API.
+- **Stack:** Python 3.11+, stdlib only at runtime; dev tools via `uv` (pytest,
+  ruff, pyright, import-linter). The product lives in `graph/`, which is
+  self-contained so it can be vendored.
+- **Install:** `cd graph && uv sync --locked`
+- **Test (all):** `graph/scripts/check.sh` (ruff, format, pyright, import-linter,
+  pytest, named mutants), then `uv run --project graph pytest tests/repo`
+- **Test (one file):** `cd graph && uv run pytest tests/core/test_leases.py`
+- **Lint / typecheck:** `cd graph && uv run ruff check . && uv run ruff format --check . && uv run pyright && uv run lint-imports`
+- **Build / run:** `cd graph && uv run graph serve` (console on
+  http://127.0.0.1:8765), `uv run graph start --goal "..." --entry planner`,
+  `uv run graph --dry-run start ...` to see the exact agent command lines
+- **Never do:** call an LLM API or SDK from `graph/`; give child agents API keys or
+  session tokens; answer the graph's questions to a human yourself; import
+  runners, console, CLI or notify code from `agentgraph.core`; merge or deploy
+  without the user
 
-- **What it is:** TODO, one or two sentences
-- **Stack:** TODO
-- **Install:** `TODO`
-- **Test (all):** `TODO`
-- **Test (one file):** `TODO`
-- **Lint / typecheck:** `TODO`
-- **Build / run:** `TODO`
-- **Never do:** TODO (e.g. edit generated files, touch `prod` config)
+### Rules and their enforcement
+
+Every rule here is checked mechanically. `tests/repo/test_rules_table.py`
+fails if an enforcement in this table no longer exists. Kinds: `test:` a pytest
+node (path from the repo root), `ruff:` a lint rule in `graph/pyproject.toml`,
+`importlinter:` a layering contract, `ci:` a job in `.github/workflows/ci.yml`,
+`script:` a file that must exist.
+
+| Rule | Enforcement |
+|---|---|
+| agentgraph never calls LLM APIs; agents are driven through vendor CLIs | `ruff:TID251`; `test:graph/tests/test_guardrails.py::test_sdk_import_banned`; `test:graph/tests/test_guardrails.py::test_sdk_ban_proven_on_real_case` |
+| `agentgraph.core` knows nothing of runners, console, CLI, notify or serve | `importlinter:core is stdlib-only`; `test:graph/tests/test_guardrails.py::test_core_layering` |
+| `graph/` passes its own checks when copied out alone | `ci:vendored` |
+| Every test is shown failing on deliberately broken code | `script:graph/scripts/prove_tests.py`; `test:graph/tests/test_prove_tests.py::test_every_test_file_has_a_mutant_or_a_reason` |
+| Linux and Windows both pass | `ci:graph` |
+| The deploy image builds, answers `/healthz` and stops cleanly | `ci:docker`; `script:graph/scripts/docker_smoke.sh` |
+| Child agents never inherit API keys or session tokens | `test:graph/tests/runners/test_env.py::test_secrets_are_not_inherited_even_when_allowlisted`; `test:graph/tests/runners/test_env.py::test_a_real_child_sees_only_the_allowlist` |
+| Prompts never travel on the command line | `test:graph/tests/runners/test_cli_specs.py::test_prompt_goes_on_stdin_or_an_attached_file` |
+| A runner's whole process tree dies on timeout or cancel, and nothing else does | `test:graph/tests/runners/test_procs.py::test_timeout_kills_the_tree`; `test:graph/tests/runners/test_procs.py::test_only_the_runners_own_tree_is_killed` |
+| `full` permission needs an explicit opt-in | `test:graph/tests/runners/test_permissions.py::test_full_without_opt_in_is_refused` |
+| A verifier uses a different vendor from the implementer it checks | `test:graph/tests/core/test_vendor_gate.py::test_same_vendor_verifier_refused` |
+| Questions to the human are only ever answered by a human | `test:graph/tests/core/test_human_gate.py::test_question_to_human_is_never_claimed_by_an_agent` |
+| A stale worker cannot complete work it lost the lease on | `test:graph/tests/core/test_leases.py::test_stale_worker_cannot_complete_reclaimed_work` |
+| Runs stop at their budgets | `test:graph/tests/core/test_budgets.py::test_call_budget`; `test:graph/tests/core/test_budgets.py::test_gpu_hours_budget` |
+| A verifier sees exactly the handed-off commit, read-only | `test:graph/tests/runners/test_worktree.py::test_verifier_sees_exactly_the_handed_off_sha` |
+| `features/` maps every spec requirement to code and tests | `test:tests/repo/test_features_map.py::test_every_requirement_is_mapped` |
+| Skill copies for each harness are real files with the same content | `test:tests/repo/test_skills.py::test_skill_copies_are_identical_real_files` |
+| OpenSpec changes and specs validate | `ci:openspec` |
+
+Not mechanically enforced (judgement, checked in review): review with a
+different provider from the author; the Corrections log and twice rule in each
+change's `notes.md`.
 
 ## How work happens here
 

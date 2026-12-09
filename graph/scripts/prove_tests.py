@@ -36,6 +36,7 @@ RSPECS = "agentgraph/runners/specs.py"
 JOB = "agentgraph/runners/job.py"
 WT = "agentgraph/runners/worktree.py"
 CLI = "agentgraph/cli.py"
+VERIFY = "scripts/verify_graph.py"
 DEMO = "agentgraph/examples/demo_graph.py"
 HEADLESS_ = "agentgraph/runners/headless.py"
 CONSOLE = "agentgraph/console/server.py"
@@ -419,6 +420,26 @@ MUTANTS += [
         "path-checked-before-spec-form",
         "tests/test_migration.py::test_old_models_env_fails_at_graph_load",
         [(DEMO, "        parse_spec(name, spec)\n", "        pass\n")],
+    ),
+    Mutant(
+        "verify-drives-past-a-question",
+        "tests/test_verify_graph.py::test_a_question_for_the_human_stops_the_drive_unanswered",
+        [(VERIFY, "            if asks:\n                break", "            if False:\n                break")],
+    ),
+    Mutant(
+        "verify-ignores-failing-tests",
+        "tests/test_verify_graph.py::test_failing_tests_fail_the_verification",
+        [(VERIFY, '            doc["tests"] is None or doc["tests"]["exit_code"] == 0,\n', "            True,\n")],
+    ),
+    Mutant(
+        "verify-leaves-the-mailbox",
+        "tests/test_verify_graph.py::test_the_mailbox_is_removed_unless_kept",
+        [(VERIFY, "            shutil.rmtree(tmp, ignore_errors=True)\n", "")],
+    ),
+    Mutant(
+        "graph-chatter-corrupts-json",
+        "tests/cli/test_dry_run.py::test_dry_run_json_is_pure_json_and_the_flag_works_after_the_command",
+        [(CLI, "contextlib.redirect_stdout(sys.stderr)", "contextlib.nullcontext()")],
     ),
 ]
 
