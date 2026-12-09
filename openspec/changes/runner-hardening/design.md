@@ -36,8 +36,10 @@ inline-code flag, is refused. So is any word that names a no-scope program (a sh
 ## D5. Console token (item 5)
 
 - The token file is created with `os.open(..., O_CREAT|O_EXCL|O_WRONLY, 0o600)`.
-- `register_token_file(data_dir)` (in `runners/env.py`) registers a readable token for redaction. Every CLI command
-  that opens a database calls it, not only `serve`.
+- `register_secret_file(path)` (in `core/redaction.py`) registers a readable token for redaction. `Orchestrator.__init__`
+  calls it for the token beside its mailbox, so every process that runs agents on that database redacts it, not only
+  `serve` (`verify_graph.py` and any script driving an orchestrator included). Commands that only read the mailbox
+  show text that was redacted when it was written.
 - `MONITOR_TOKEN` shorter than 24 characters is refused at startup, without echoing it.
 - `serve` prints where the token is (`MONITOR_TOKEN`, or the file path), never the token.
 - Fly needs the app on `0.0.0.0` (Fly docs, troubleshooting: "Your app must listen on 0.0.0.0 (not localhost, not
@@ -54,13 +56,15 @@ inline-code flag, is refused. So is any word that names a no-scope program (a sh
   afterwards.
 - Windows: `CREATE_SUSPENDED`, assign the job, then `NtResumeProcess` (Popen closes the primary thread handle, so
   there is no `ResumeThread`). If assign or resume fails, the child is terminated and `run_tree` raises; it never
-  runs outside the job and is never left suspended. The ctypes calls sit behind a small kernel interface, so the
-  order is tested on Linux against a fake.
-- Orphans: Linux opens a pidfd, checks the start time, stops the leader through the pidfd (so it cannot exit and free
-  its pid), then signals the group. Windows opens a handle, checks the start time and the image name
+  runs outside the job and is never left suspended. `start_in_job(start, job)` takes the start function and the job,
+  so the order is tested on Linux against fakes; the ctypes calls themselves did not run here.
+- Orphans: Linux opens a pidfd, checks the start time and command line, stops the leader through the pidfd (so it
+  cannot exit and free its pid), waits until it shows as stopped, then SIGKILLs the group; if the leader exits first,
+  its group is left alone. Windows opens a handle, checks the start time and the image name
   (`QueryFullProcessImageNameW`) through it, and runs `taskkill /T` while holding it (a pid is not reused while a
   handle is open). If either is unavailable, the orphan is left alone, as before.
-- `metrics.json`: at most 64 KiB is read; the text is redacted before parsing.
+- `metrics.json`: read only if `lstat` shows a regular file (a symlink could point outside the workdir) of at most
+  64 KiB; the text is redacted before parsing.
 
 ## D7. Redaction (item 7)
 
@@ -77,9 +81,14 @@ so the orchestrator can redact runner exception text without importing runners. 
 
 - `Limits.max_sends_per_action` (20) and `Limits.max_artifacts_per_action` (20): more is an `InvalidAction`.
 - `_apply` refuses an action whose sends would take the run past `max_hops`; the run fails, nothing is applied.
-- GPU-hours: the orchestrator keeps a `GpuPool` per run. Every in-flight job reports its usage to it, and stops when
-  the run's committed hours plus every in-flight job's hours reach the budget. `_account` moves a finished job's hours
-  from in-flight to committed.
+- `_apply` raises inside its transaction when the run's hop count passes `max_hops`, so the whole action rolls back;
+  the call is recorded with the new outcome `hop_limit`. The old check after the apply is gone.
+- GPU-hours: the orchestrator keeps a `GpuPool` per run, holding the hours left. It is made when the run's first call
+  in this process starts (the database is current then) and passed in `RunContext.gpu_pool`. A job charges it through
+  `ctx.charge_gpu(hours)` each poll, and stops when the pool is empty. When a call ends, `_account` charges any GPU-hours
+  the runner reported but did not charge while running. `_over_budget` also fails the run when the pool is empty.
+  Without a pool (a runner used outside an orchestrator), `charge_gpu` compares with `gpu_hours_remaining` as before.
+  Calls in another process share nothing: that is a follow-up.
 
 ## D9. Windows (item 9)
 
@@ -92,3 +101,10 @@ re-parses those). Neither ran on Windows here.
 The verifier records `gate_result = "inconclusive"` when it has no test command (it was `none`). Final still accepts
 it (D-away-19, the user's call), and the old `none` is read the same way. `_finish` prefixes the result:
 `[inconclusive: no test gate ran] ...`.
+
+## D11. Leftovers (item 10)
+
+- The terminal-runners proposal's "Runtime and auth" section already says what the code does: no change.
+- `serve` did close both databases, but every caller closed them one by one. `Orchestrator.close()` now closes the
+  mailbox and then, even if that fails, the run records; `serve`, `verify_graph.py` and the tests call it.
+

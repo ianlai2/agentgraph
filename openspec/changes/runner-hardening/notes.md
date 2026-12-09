@@ -1,0 +1,96 @@
+# Notes
+
+## Corrections
+
+Same rules as Phase 1: every correction is logged with a class, and a class seen twice becomes a
+check at the highest layer that works.
+
+| # | Date | Source | Class | What happened | Check added |
+|---|---|---|---|---|---|
+| C42 | 2026-12-09 | check-all | a new guard hides an old test's purpose | The new `.worktrees/` check in `cleanup` (task 1.3) also protected the user's worktree in `test_cleanup_removes_only_what_the_graph_created`, which sat outside `.worktrees/`. So `cleanup-removes-everything` (cleanup ignores the registry) survived: the test no longer showed that the registry mattered. | The user's worktree now sits under `.worktrees/`, as this repo's convention puts it, so only the registry tells the two apart. The mutant is killed again. No new check: `prove_tests.py` caught it, which is its job. |
+| C43 | 2026-12-09 | self, before the push | numbering drift | Code comments and test docstrings cited steering's item numbers for some fixes and `tasks.md` numbers for others (e.g. "8.3" for what `tasks.md` calls 5.3). | Renumbered to `tasks.md`. None new: a reader can check a number against `tasks.md`. |
+| C44 | 2026-12-09 | self | a pipe hid an exit status | `uv run pyright \| tail -1 && git commit` committed with 4 pyright errors in a test: `tail` exited 0. Amended before any push. | None new: `check-all.sh` runs pyright without a pipe, and it ran before the push. Don't chain a commit after a piped check. |
+| C45 | 2026-12-09 | test | assumed a signal lands at once | The first orphan kill sent SIGSTOP and signalled the group straight away; the new test saw the leader still `R`. A stop is delivered asynchronously, so the leader could still exit in between. | `kill_tree` waits until the leader shows as stopped, and leaves the group alone if it exits first. Mutant `orphan-leader-not-stopped`. |
+
+## Decisions
+
+- Stacked on `mailbox-invariants` (PR #2), as steering asked. This PR's base is that branch.
+- **Fly binds `0.0.0.0`.** Fly's docs require it ("Your app must listen on `0.0.0.0` (not `localhost`, not
+  `127.0.0.1`)", docs.fly.io, troubleshooting). So `fly.toml` and the Dockerfile keep it. Instead, `serve` refuses any
+  non-loopback address unless `MONITOR_TOKEN` (24+ characters) is set. A deploy with no token stops with an error
+  naming `MONITOR_TOKEN`; it no longer listens on all interfaces with a token printed to its log.
+- **Notifications over plain http are allowed to loopback only**, so a local test server works.
+- **`metrics.json` must be a regular file.** Not asked for in so many words, but reading through a symlink would have
+  sent any file the job could read to the next agent. This is part of "cap and redact": it limits what is read.
+- **A failed Windows job assign is now fatal.** It used to fall back to `taskkill /T`. Now the child is killed and the
+  start fails, so a child never runs outside its job. If the job object can't be *created*, the old `taskkill`
+  fallback stays (design D10 of terminal-runners).
+- **Leftover: "Runtime and auth".** The terminal-runners proposal's section already matches the code, so no change.
+- **Leftover: `Store.close()`.** `serve` did close both databases. The real gap was that every caller closed them one
+  by one. `Orchestrator.close()` does both; every caller uses it.
+
+## What was not executed here
+
+- The Windows code paths: suspended start, `NtResumeProcess`, the job object, `QueryFullProcessImageNameW`, and the
+  `.cmd` refusal on a real shim. The order and the decisions are tested on Linux against fakes. The Windows-only
+  tests (`test_windows_orphan_needs_its_creation_time`, the end-to-end Python-gate handoff on Windows) did not run,
+  because GitHub Actions is blocked by billing.
+- `scripts/docker_smoke.sh`: there is no Docker daemon here. Its token change (`-e MONITOR_TOKEN=...`) is untested.
+- No real CLI run (codex, gemini, opencode or claude), as instructed.
+
+## verify-graph CLI: gap check (addendum)
+
+Checked `graph/scripts/verify_graph.py --help` against the addendum's list. Nothing was changed: these are
+follow-ups, not fixes.
+
+- **Dry run:** none. `graph --dry-run` shows the command lines; `verify_graph.py` has no way to stop after `doctor`.
+- **Subcommands:** none. Doctor, launch, drive, evidence and cleanup always run together. A `doctor` subcommand would
+  let a person check the CLIs and pins without starting a run.
+- **JSON:** the evidence goes to `--out` as JSON. Stdout is plain text, and there is no `--json` summary.
+- **Actionable errors:** mostly yes. A refused graph names the flag to pass (`--allow-unprobed`, `--allow-full`), and
+  a missing `--out` is an argparse error. A CLI missing from PATH is reported by `doctor` but does not stop the run
+  before launch.
+
+## Proposed follow-ups (not built)
+
+From steering's addendum, where no listed fix needed them:
+
+- **Three-valued verdicts all the way through.** The gate is now `pass`, `fail` or `inconclusive`. The verdict is
+  `pass`, `fail` or `unclear`, and `final` accepts a `pass` with an inconclusive gate (D-away-19). One shared
+  three-valued type for both, and a policy flag for whether inconclusive may finish, would make the choice explicit.
+- **Typed evidence levels.** Evidence (`verify_graph` JSON, the morning reports) does not say whether a claim was
+  executed, tested against a fake, or only read. The "not executed here" list above is that, by hand.
+- **Scripted steps as code, not agents.** The gate, the handoff commit and the cleanup are already code. Doctor and
+  evidence collection in the verify-graph skill could be called as code too, rather than described to an agent.
+- **An append-only decision log, with another vendor writing the attention list.** Decisions live in each change's
+  `notes.md`, written by the same vendor that wrote the code. All reviews so far are same-vendor.
+- **A worker must not raise the bar.** Anything new found here went to this list or to steering, not into the code.
+  The `metrics.json` symlink check is the one judgement call (see Decisions).
+
+Found while fixing, also not built:
+
+- **Notifications:** an item that fails permanently (for example, a server that always returns 400 for it) now blocks
+  every later item, because the cursor waits for it. A retry limit per item, then skipping with a log line, would fix
+  that.
+- **Scope lint false positives:** a no-scope program name anywhere in the command is refused, so `pytest -k git`
+  is refused. Conservative, but it may surprise someone.
+- **GPU-hours across processes:** the pool is per process. Two `serve` processes on one mailbox each see the
+  database's remainder.
+- **`taskkill /T` walks the tree by parent pid.** Holding the leader's handle keeps the leader's pid ours, but not its
+  children's. The job object, not `taskkill`, is the real guarantee on Windows.
+
+## Needs your call
+
+- A verifier with no test command still lets a run finish (D-away-19). The result now begins
+  `[inconclusive: no test gate ran]`, and notifications show no pass mark. Whether that should block `final` is yours.
+- The test gate runs implementer-written code as the same OS user. A throwaway home and the opt-in limit it, but they
+  don't contain it. This is a design limit, not a defect.
+- D-away-22: `JobRunner.runs_agent_code = False`. A job runs the operator's command; if that command runs code an
+  agent wrote, the opt-in is not asked for.
+- GitHub Actions billing: CI can't run, so Windows and Docker are unverified on every PR in the stack.
+
+## 2026-12-09 — implementation
+
+- Done: tasks 1.1 to 6.2. Every fix has a test seen failing first and a named mutant it kills.
+- Next: 6.3 (check-all, archive, push, draft PR with base `mailbox-invariants`).
+- Watch out: Windows paths are tested only against fakes (see above).

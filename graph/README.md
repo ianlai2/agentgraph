@@ -32,7 +32,7 @@ steer every run from any device.
 | **Action contract** | Every runner must return the same JSON: `send` (pings), `artifacts` (shared board), `final`. Edges are checked before anything is written. |
 | **Artifacts** | Large content goes on the board, and messages refer to it by key. This keeps pings small and saves tokens. |
 | **`human` mailbox** | Agents that have `human` as an edge can ask you a question. The run waits for your answer instead of being marked stalled. |
-| **Guards** | Hop limit, per-run call budget, retry limit with dead-lettering, stall detection, idempotent sends, and a check that discards an agent's output if the run was cancelled while the agent was thinking. |
+| **Guards** | Hop limit (an action that would pass it is not applied), per-action caps on sends and artifacts (20 each), per-run call, token and GPU-hour budgets (parallel jobs share one GPU-hours pool), retry limit with dead-lettering, stall detection, idempotent sends, and a check that discards an agent's output if the run was cancelled while the agent was thinking. |
 | **Control** | Starting a run, steering, pausing, resuming and cancelling are plain database writes (`agentgraph.Control`), so they work from any process or device. |
 
 ## Run it locally
