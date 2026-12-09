@@ -45,3 +45,14 @@ def test_real_tree_is_never_modified():
     )
     prove_tests.prove([m], GRAPH, jobs=1)
     assert (GRAPH / "agentgraph" / "__init__.py").read_text() == before
+
+
+def test_every_test_file_has_a_mutant_or_a_reason():
+    """Twice rule for `weak-test` (C9, C12): every test file must be shown failing on broken code."""
+    tests = Path(__file__).resolve().parent
+    files = {p.relative_to(tests.parent).as_posix() for p in tests.rglob("test_*.py")}
+    covered = {m.test.split("::")[0] for m in prove_tests.MUTANTS}
+    missing = sorted(files - covered - set(prove_tests.EXEMPT))
+    assert not missing, f"add a named mutant in scripts/prove_tests.py (or an EXEMPT reason) for: {missing}"
+    assert all(reason.strip() for reason in prove_tests.EXEMPT.values())
+    assert not set(prove_tests.EXEMPT) & covered, "a file with a mutant should not also be exempt"

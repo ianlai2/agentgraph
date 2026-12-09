@@ -36,6 +36,11 @@ RSPECS = "agentgraph/runners/specs.py"
 JOB = "agentgraph/runners/job.py"
 WT = "agentgraph/runners/worktree.py"
 CLI = "agentgraph/cli.py"
+HEADLESS_ = "agentgraph/runners/headless.py"
+CONSOLE = "agentgraph/console/server.py"
+NOTIFY = "agentgraph/notify.py"
+CONTROL = "agentgraph/core/control.py"
+DOCKERFILE = "deploy/Dockerfile"
 
 
 @dataclass
@@ -363,7 +368,63 @@ MUTANTS += [
         [(CLI, "add_signal_handler(sig, stop.set)", "add_signal_handler(sig, lambda: None)")],
         platform="posix",
     ),
+    Mutant(
+        "console-reads-without-token",
+        "tests/test_console_api.py::test_api_needs_the_token",
+        [
+            (
+                CONSOLE,
+                "if not self._authed():\n                    return self._json(401",
+                "if False:\n                    return self._json(401",
+            )
+        ],
+    ),
+    Mutant(
+        "console-accepts-form-posts",
+        "tests/test_console_api.py::test_api_needs_the_token",
+        [(CONSOLE, ' or self.headers.get("Content-Type") != "application/json"', "")],
+    ),
+    Mutant(
+        "unknown-agent-accepted",
+        "tests/test_console_api.py::test_unknown_agent_is_refused",
+        [(CONTROL, "if known and name not in known and name != HUMAN:", "if False:")],
+    ),
+    Mutant(
+        "notify-scans-past-its-mark",
+        "tests/test_notify.py::test_an_event_written_during_a_poll_is_reported_exactly_once",
+        [(NOTIFY, "e.id>? AND e.id<=? AND", "e.id>? AND e.id<=?+1e18 AND")],
+    ),
+    Mutant(
+        "notify-replays-on-restart",
+        "tests/test_notify.py::test_restart_does_not_replay_old_notifications",
+        [(NOTIFY, 'last_msg = db.execute("SELECT COALESCE(MAX(id),0) FROM messages").fetchone()[0]', "last_msg = 0")],
+    ),
+    Mutant(
+        "dockerfile-copies-missing-path",
+        "tests/test_deploy.py::test_every_path_the_dockerfile_copies_exists",
+        [(DOCKERFILE, "COPY agentgraph ./agentgraph", "COPY src ./agentgraph")],
+    ),
+    Mutant(
+        "headless-session-not-recorded",
+        "tests/runners/test_contract.py::test_scripted_and_headless_interchangeable",
+        [(HEADLESS_, '            "session_id": p.session_id,', '            "session_id": None,')],
+    ),
+    Mutant(
+        "legacy-spec-gets-a-generic-error",
+        "tests/test_migration.py::test_old_spec_names_the_new_form",
+        [(RSPECS, "if kind in LEGACY:", "if False:")],
+    ),
 ]
+
+# Test files with no mutant, and why. tests/test_prove_tests.py::test_every_test_file_has_a_mutant
+# fails when a new test file is in neither list (Corrections C9 and C12: a test that passes on broken
+# code is only caught by breaking the code on purpose).
+EXEMPT = {
+    "tests/test_guardrails.py": "breaks the code itself: each test adds a violating import and expects the check to fail",
+    "tests/test_prove_tests.py": "tests the prover, with its own fake mutants",
+    "tests/test_smoke.py": "import smoke; any break in it fails every other test first",
+    "tests/test_demo_scripted.py": "end-to-end demo; the behaviours it touches have their own mutants in tests/core",
+}
 
 IGNORE = shutil.ignore_patterns(".venv", "__pycache__", ".pytest_cache", ".ruff_cache", "*.db", "*.db-*")
 

@@ -78,6 +78,9 @@ class Notifier:
     def poll_once(self, last_msg: int, last_evt: int) -> tuple[int, int, list[tuple]]:
         db = self._db()
         try:
+            # Take the high-water mark first and scan only up to it: an event written after this
+            # read is picked up by the next poll instead of being skipped.
+            mx = db.execute("SELECT COALESCE(MAX(id),0) FROM events").fetchone()[0]
             out = []
             for m in db.execute(
                 "SELECT m.id, m.run_id, m.sender, m.content, r.goal FROM messages m"
@@ -96,14 +99,12 @@ class Notifier:
                 )
             for e in db.execute(
                 "SELECT e.id, e.run_id, e.kind, e.detail, r.goal FROM events e"
-                " JOIN runs r ON r.id=e.run_id WHERE e.id>? AND e.agent='orchestrator'"
+                " JOIN runs r ON r.id=e.run_id WHERE e.id>? AND e.id<=? AND e.agent='orchestrator'"
                 " AND e.kind IN ('done','failed','stalled') ORDER BY e.id",
-                (last_evt,),
+                (last_evt, mx),
             ):
-                last_evt = max(last_evt, e["id"])
                 prio, tag = (3, "white_check_mark") if e["kind"] == "done" else (4, "warning")
                 out.append((f"Run {e['kind']}: {e['goal'][:80]}", e["detail"] or "", prio, [tag], e["run_id"]))
-            mx = db.execute("SELECT COALESCE(MAX(id),0) FROM events").fetchone()[0]
             return last_msg, max(last_evt, mx), out
         finally:
             db.close()

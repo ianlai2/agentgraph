@@ -63,3 +63,18 @@ def test_unknown_run(tmp_path):
     graph_cli("start", "--goal", "g", "--entry", "planner", db=db)
     p = graph_cli("cancel", "nope", db=db)
     assert p.returncode != 0 and "nope" in p.stderr
+
+
+def test_ping_to_an_agent_the_graph_does_not_have(tmp_path):
+    """Once a graph has registered its agents (serve does on start), a typo'd recipient is refused."""
+    from agentgraph.core import Limits, Orchestrator
+    from agentgraph.examples.demo_graph import scripted_graph
+
+    db = tmp_path / "m.db"
+    orc = Orchestrator(scripted_graph(), str(db), Limits())
+    orc.store.close()
+    orc.records.close()
+    run_id = graph_cli("start", "--goal", "g", "--entry", "planner", db=db).stdout.strip()
+    p = graph_cli("ping", run_id, "--to", "codr", "--message", "x", db=db)
+    assert p.returncode != 0 and "codr" in p.stderr and len(p.stderr.strip().splitlines()) == 1
+    assert rows(db, "SELECT COUNT(*) n FROM messages WHERE recipient='codr'") == [{"n": 0}]

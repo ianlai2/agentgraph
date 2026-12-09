@@ -50,3 +50,12 @@ jobs:
           git init -q .   # a vendoring repo has its own git; graph/ must not need ours
           uv sync --locked
           scripts/check.sh
+
+  docker:
+    # Task 6.3: the deploy image builds, answers /healthz, has the graph CLI, and stops cleanly.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: build and smoke-test the image
+        run: graph/scripts/docker_smoke.sh

@@ -6,7 +6,7 @@ primary_region = "iad"            # pick one near you: `fly platform regions`
   dockerfile = "Dockerfile"   # run `fly deploy` from graph/ with `-c deploy/fly.toml`
 
 [env]
-  AGENTGRAPH_MODE = "scripted"    # switch to "live" once API keys are set as secrets
+  AGENTGRAPH_MODE = "scripted"    # "live" needs the agent CLIs installed and signed in inside the image (not done here)
   AGENTGRAPH_DB = "/data/agentgraph.db"
   HOST = "0.0.0.0"
   PORT = "8080"

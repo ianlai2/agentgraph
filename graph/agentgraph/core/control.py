@@ -32,9 +32,18 @@ class Control:
     def __init__(self, store: Store):
         self.store = store
 
+    @staticmethod
+    def _check_agent(db, name: str) -> None:
+        """Refuse a recipient no worker serves: it would sit queued forever. Skipped until a graph has
+        registered its nodes (an empty table means no orchestrator has opened this database yet)."""
+        known = {r[0] for r in db.execute("SELECT name FROM nodes")}
+        if known and name not in known and name != HUMAN:
+            raise ValueError(f"unknown agent {name!r}; agents: {sorted(known)}")
+
     def start_run(self, goal: str, entry: str) -> str:
         run_id = uuid.uuid4().hex[:12]
         with self.store.tx() as db:
+            self._check_agent(db, entry)
             db.execute(
                 "INSERT INTO runs(id,goal,status,updated) VALUES(?,?,?,?)",
                 (run_id, goal, "running", self.store.clock()),
@@ -50,6 +59,7 @@ class Control:
             st = db.execute("SELECT status FROM runs WHERE id=?", (run_id,)).fetchone()
             if not st or st["status"] not in ("running", "paused", "stalled"):
                 raise ValueError(f"run {run_id} has ended")
+            self._check_agent(db, to)
             if st["status"] == "stalled":  # a new instruction revives a stalled run
                 db.execute("UPDATE runs SET status='running', updated=? WHERE id=?", (self.store.clock(), run_id))
             _enqueue(db, run_id, sender, to, content, now=self.store.clock())

@@ -37,7 +37,7 @@ class Console:
         self.write_lock = threading.Lock()  # one sqlite connection shared by request threads
 
     def q(self, sql, *args):
-        db = sqlite3.connect(f"file:{self.db_path}?mode=ro", uri=True)
+        db = sqlite3.connect(f"file:{Path(self.db_path).as_posix()}?mode=ro", uri=True)
         db.row_factory = sqlite3.Row
         try:
             return [dict(r) for r in db.execute(sql, args)]

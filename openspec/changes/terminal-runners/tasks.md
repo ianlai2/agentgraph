@@ -55,9 +55,9 @@ Evidence for sections 8 and 9 goes in `openspec/changes/terminal-runners/evidenc
 
 ## 6. Console, notifications and deploy on the new layout
 
-- [ ] 6.1 Console API on the package. Test: `tests/test_console_api.py`, covering auth 401, starting a run, a ping, and a status that shows open questions.
-- [ ] 6.2 Notifications on the package. Test: `tests/test_notify.py` with a fake ntfy server: a new question publishes once, with the console link.
-- [ ] 6.3 Deploy files. Test: `tests/test_deploy.py` asserts every path the Dockerfile copies and the `start-windows.bat` commands reference exists, and `fly.toml` parses. The Docker image is built once and `/healthz` checked, or marked untested in notes.md with the reason.
+- [x] 6.1 Console API on the package. Test: `tests/test_console_api.py`, covering auth 401, starting a run, a ping, and a status that shows open questions.
+- [x] 6.2 Notifications on the package. Test: `tests/test_notify.py` with a fake ntfy server: a new question publishes once, with the console link.
+- [x] 6.3 Deploy files. Test: `tests/test_deploy.py` asserts every path the Dockerfile copies and the `start-windows.bat` commands reference exists, and `fly.toml` parses. The Docker image is built once and `/healthz` checked, or marked untested in notes.md with the reason.
 
 ## 7. Docs and process
 
