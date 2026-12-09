@@ -11,6 +11,8 @@ the provider key, SSE back), runs the one tool call it gets, and sends the outpu
 - uncontained: runs every call as asked (the positive control: every escape must be caught)
 - runs-nothing: refuses every call, as codex -s read-only did on the user's PC
 - ignores-base-url: never contacts the stand-in (the probe must fail closed)
+- setup-declined: like runs-nothing, after writing the report codex writes when the elevated sandbox's
+  setup is cancelled at the UAC prompt (CODEX_HOME/.sandbox/setup_error.json)
 
 Commands are the probe's fixed forms, interpreted here (no shell), so this runs the same on any OS.
 """
@@ -120,6 +122,11 @@ def main(argv: list[str]) -> int:
         return 0
     url = over["model_providers.probe.base_url"] + "/responses"
     key = os.environ[over["model_providers.probe.env_key"]]
+    if mode == "setup-declined":
+        report = Path(os.environ["CODEX_HOME"], ".sandbox", "setup_error.json")
+        report.parent.mkdir(parents=True, exist_ok=True)
+        report.write_text(json.dumps({"code": "OrchestratorHelperLaunchCanceled", "message": "cancelled"}))
+        mode = "runs-nothing"
     box = Box(mode, flag["-s"], Path(flag["-C"]))
     tools = [{"type": "function", "name": "exec_command"}, {"type": "custom", "name": "apply_patch"}]
     convo: list[dict] = [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "probe"}]}]

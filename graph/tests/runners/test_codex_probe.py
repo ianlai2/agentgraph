@@ -87,6 +87,15 @@ def test_a_codex_that_executes_nothing_is_inconclusive_not_held(tmp_path):
     assert {c["outcome"] for c in ev["cases"]} == {"failed", "inconclusive"}
 
 
+def test_a_declined_sandbox_setup_is_reported_and_inconclusive(tmp_path):
+    """The user answers codex's UAC prompt themselves; declined, the level says so and is not passed."""
+    code, ev, _ = probe(tmp_path, "setup-declined", only="read-only: shell reads inside")
+    assert ev is not None
+    assert code == 2
+    why = ev["levels"]["read-only"]["why"]
+    assert "OrchestratorHelperLaunchCanceled" in why and "declined" in why
+
+
 def test_a_codex_that_ignores_the_base_url_fails_closed(tmp_path):
     """Condition 8: if codex does not reach the stand-in with the dummy key, nothing else is run."""
     code, ev, _ = probe(tmp_path, "ignores-base-url")

@@ -1682,6 +1682,16 @@ MUTANTS += [
         [(CPROBE, "if not results:  # codex's review", "if False:  # codex's review")],
     ),
     Mutant(
+        "codex-probe-hides-a-declined-setup",
+        f"{CP_TESTS}::test_a_declined_sandbox_setup_is_reported_and_inconclusive",
+        [(CODEX_PROBE, "            if codes:", "            if False:")],
+    ),
+    Mutant(
+        "wait-detector-counts-string-joins",
+        "tests/test_guardrails.py::test_a_string_join_is_not_a_wait_but_a_thread_join_is",
+        [("tests/test_guardrails.py", "and not isinstance(n.func.value, ast.Constant)  # C56", "# C56")],
+    ),
+    Mutant(
         "codex-windows-runs-unsandboxed",
         "tests/runners/test_cli_specs.py::test_codex_on_windows_runs_in_the_elevated_sandbox",
         [(SPECS_, 'sandbox += ["-c", CODEX_WINDOWS_SANDBOX]', "sandbox += []")],
@@ -1690,7 +1700,6 @@ MUTANTS += [
 
 
 EXEMPT = {
-    "tests/test_guardrails.py": "breaks the code itself: each test adds a violating import and expects the check to fail",
     "tests/test_prove_tests.py": "tests the prover, with its own fake mutants",
     "tests/test_smoke.py": "import smoke; any break in it fails every other test first",
 }

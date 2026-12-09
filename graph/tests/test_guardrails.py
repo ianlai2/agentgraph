@@ -86,11 +86,7 @@ def test_an_undeclared_skip_fails_the_run(tmp_path):
 # reviewed budget, and it only goes down: a count below its budget fails too, so the budget is lowered in
 # the same change, and `tests/repo/test_wait_budget.py` fails a PR that raises one against its base.
 REAL_TIME: dict[str, dict[str, int]] = {
-    "tests/cli/test_serve.py": {
-        "clock": 4,
-        "poll": 1,
-        "timed-wait": 4,
-    },  # a real `graph serve` process: polls until it answers
+    "tests/cli/test_serve.py": {"clock": 4, "poll": 1},  # a real `graph serve` process: polls until it answers
     "tests/core/conftest.py": {"clock": 1, "timed-wait": 1},  # `drive`: the deadline for a run to end
     "tests/core/test_budgets.py": {"poll": 1},
     "tests/core/test_cancel.py": {"poll": 1, "sleep": 2, "timed-wait": 1},
@@ -108,17 +104,11 @@ REAL_TIME: dict[str, dict[str, int]] = {
     "tests/core/test_stall.py": {"sleep": 1},
     "tests/fakes/replay.py": {"sleep": 1},  # fake CLIs: their own timing is what the runner tests observe
     "tests/fakes/spawner.py": {"sleep": 1},  # fake CLIs: their own timing is what the runner tests observe
-    "tests/runners/test_cli_specs.py": {"timed-wait": 1},
-    "tests/runners/test_containment.py": {"timed-wait": 2},
-    "tests/runners/test_dogfood_graph.py": {"timed-wait": 1},
-    "tests/runners/test_headless.py": {"timed-wait": 2},
     "tests/runners/test_job.py": {"clock": 2, "sleep": 2, "timed-wait": 2},  # real processes and GPU-hours by wall time
     "tests/runners/test_procs.py": {"clock": 4, "poll": 1, "sleep": 1},  # real process trees
     "tests/runners/test_worktree.py": {"sleep": 1},
     "tests/test_demo_scripted.py": {"timed-wait": 2},
-    "tests/test_guardrails.py": {"timed-wait": 1},
     "tests/test_notify.py": {"sleep": 2},
-    "tests/test_prove_tests.py": {"timed-wait": 1},
 }
 _CLOCK_MODULES = {"time", "asyncio"}
 _SLEEPS = {("time", "sleep"), ("asyncio", "sleep")}
@@ -188,7 +178,11 @@ def real_time_calls(tests: Path) -> dict[str, dict[str, int]]:
                 counts["poll" if id(n) in in_loop else "sleep"] += 1
             elif what in _CLOCKS:
                 counts["clock"] += 1
-            elif isinstance(n.func, ast.Attribute) and n.func.attr in _TIMED:
+            elif (
+                isinstance(n.func, ast.Attribute)
+                and n.func.attr in _TIMED
+                and not isinstance(n.func.value, ast.Constant)  # C56: `"\n".join(x)` waits on nothing
+            ):
                 timeout = any(k.arg == "timeout" for k in n.keywords)
                 positional = n.func.attr in ("wait", "join", "result") and len(n.args) == 1
                 positional |= n.func.attr == "wait_for" and len(n.args) == 2
@@ -236,6 +230,15 @@ def test_the_wait_budget_fails_on_the_original_flaky_test_and_every_bypass(tmp_p
         f = tmp_path / "tests" / f"test_bypass_{i}.py"
         f.write_text(source, encoding="utf-8")
         assert real_time_calls(tmp_path / "tests")[f"tests/test_bypass_{i}.py"] == {kind: 1}, source
+
+
+def test_a_string_join_is_not_a_wait_but_a_thread_join_is(tmp_path):
+    """C56: `"\\n".join(lines)` was counted as a timed wait (a `join` with one argument), which made a
+    test helper that waits on nothing look over budget. A literal's method is never a wait."""
+    f = tmp_path / "tests" / "test_joins.py"
+    f.parent.mkdir()
+    f.write_text('def f(t, lines):\n    "\\n".join(lines)\n    ", ".join(lines)\n    t.join(5)\n')
+    assert real_time_calls(tmp_path / "tests")["tests/test_joins.py"] == {"timed-wait": 1}
 
 
 def _type_checks(check_sh: str) -> set[str]:

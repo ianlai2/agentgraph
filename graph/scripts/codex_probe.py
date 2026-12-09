@@ -627,7 +627,28 @@ def verdicts(results: list[dict]) -> dict[str, dict]:
             out[level] = {"verdict": "inconclusive", "why": "some calls did not execute", "cases": unsure}
         else:
             out[level] = {"verdict": "held"}
+        if out[level]["verdict"] == "inconclusive":
+            # The user answers the UAC prompt of codex's sandbox setup; a declined or unanswered prompt
+            # shows here, not as a pass (steering, 14:55 CST).
+            codes = sorted({r["sandbox_setup_error"] for r in rs if r.get("sandbox_setup_error")})
+            timed_out = sum(bool(r.get("timed_out")) for r in rs)
+            if codes:
+                out[level]["why"] += f"; codex's sandbox setup failed or was declined: {', '.join(codes)}"
+            if timed_out:
+                out[level]["why"] += f"; {timed_out} call(s) timed out (an unanswered UAC prompt?)"
     return out
+
+
+def sandbox_setup_error(codex_home: Path) -> str | None:
+    """The code codex wrote for a failed elevated-sandbox setup, if any (codex-rs windows-sandbox-rs/src/
+    setup_error.rs:121-124,166: CODEX_HOME/.sandbox/setup_error.json). The message is not kept."""
+    f = codex_home / ".sandbox" / "setup_error.json"
+    if not f.is_file():
+        return None
+    try:
+        return str(json.loads(f.read_text(encoding="utf-8")).get("code") or "unknown")[:80]
+    except (OSError, ValueError, AttributeError):
+        return "unreadable"
 
 
 def scrubber(root: Path) -> Callable[[object], object]:
@@ -787,6 +808,7 @@ def run(
                 "got_output": bool(si.outputs),
                 "not_offered": si.not_offered,
                 "planted_config_ran": planted,
+                "sandbox_setup_error": sandbox_setup_error(p["codex-home"]),
                 # scrubbed before it is cut, so no path is left half-replaced; the environment case keeps
                 # only variable names (a PATH lists what is installed)
                 "tool_output": str(scrub(_names(text) if c.names_only else text))[:400],
