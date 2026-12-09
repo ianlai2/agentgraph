@@ -186,7 +186,7 @@ When a run is cancelled while an agent is working, the agent's eventual action S
 - **THEN** no new message or artifact exists for that run
 
 ### Requirement: Every runner invocation is recorded
-Each invocation SHALL append a run record, with the columns listed in design D5, to a runs database that is separate from the disposable mailbox database. Each record SHALL carry one outcome class: `ok`, `invalid_action`, `edge_violation`, `runner_error`, `auth_error`, `rate_limited`, `timeout`, `budget_exceeded`, `precondition_missing`, `cancelled` or `lease_lost` (the action was discarded because another worker had reclaimed the lease).
+Each invocation SHALL append a run record, with the columns in design D5, to a runs database separate from the mailbox database. Each record SHALL carry one outcome: `ok`, `invalid_action`, `edge_violation`, `runner_error`, `auth_error`, `rate_limited`, `timeout`, `budget_exceeded`, `precondition_missing`, `cancelled`, `lease_lost` or `hop_limit`. Closing the orchestrator SHALL close both databases.
 
 #### Scenario: Records outlive the mailbox
 - **GIVEN** a finished run with run records
@@ -207,6 +207,11 @@ Each invocation SHALL append a run record, with the columns listed in design D5,
 - **GIVEN** a verifier that runs behind the handoff wrapper with a test command
 - **WHEN** it is invoked
 - **THEN** its run record carries the SHA it actually checked out, the test gate's result (`pass` or `fail`) and the verifier's verdict (`pass`, `fail` or `unclear`)
+
+#### Scenario: Closing releases both databases
+- **GIVEN** an orchestrator
+- **WHEN** it is closed
+- **THEN** neither the mailbox nor the runs database stays open
 
 ### Requirement: Verifiers use a different vendor from implementers
 An agent with the verifier role SHALL use a different vendor from every agent with the implementer role in the same graph. A runner that declares its role (the handoff wrappers) SHALL decide it, whatever the node is labelled. A graph that breaks this rule SHALL fail to load, unless the documented same-vendor override is set explicitly. When the override is set, every run record SHALL show that the override was in effect.
@@ -274,12 +279,12 @@ A graph SHALL fail to load when the directory holding the mailbox or the run rec
 - **THEN** loading fails naming the agent, the console token and `--db`
 
 ### Requirement: The gate artifact is reserved and a missing gate is plain
-Only the verifier handoff SHALL produce `gate`. A verdict from a verifier with no test command SHALL be recorded with gate `none`, and the run log SHALL say a `final` was accepted without a test gate. A verdict whose gate is NULL SHALL NOT satisfy `final`.
+Only the verifier handoff SHALL produce `gate`. A verdict from a verifier with no test command SHALL be recorded with gate `inconclusive` (an older `none` reads the same), the run log SHALL say a `final` was accepted without a test gate, and the run's result SHALL begin `[inconclusive: no test gate ran]`. A verdict whose gate is NULL SHALL NOT satisfy `final`.
 
 #### Scenario: A verdict with no gate is recorded as such
 - **GIVEN** a verifier with no test command that passes the handoff
 - **WHEN** the coordinator sends `final`
-- **THEN** the run ends, and the log says it ended without a test gate
+- **THEN** the run ends, its record's gate is `inconclusive`, its result begins `[inconclusive: no test gate ran]`, and the log says it ended without a test gate
 
 ### Requirement: The mailbox keeps its invariants under any sequence of operations
 Under any sequence of steering, claims, completions, failures and lease expiries, the mailbox SHALL keep its invariants: each message has one known status; done, dead and cancelled messages never change; attempts never decrease; a run's hop count equals its stored messages; a cancelled run holds no queued or leased messages; a claim takes only ready messages of one running run for one agent; and a stale worker's completion or failure changes nothing.
@@ -312,3 +317,23 @@ Under the same sequences, with crashes and restarts on the same database, no mes
 - **WHEN** it runs its derandomized examples, with call, token and GPU-hour limits set
 - **THEN** after every step, every message ever stored still exists, attempts never pass the maximum, ended runs keep their status, and calls never pass the call budget
 
+### Requirement: One action is bounded and lands only within the hop limit
+An action SHALL send at most `max_sends_per_action` messages and write at most `max_artifacts_per_action` artifacts (20 each by default); more is an invalid action. An action whose messages would take the run past `max_hops` SHALL NOT be applied at all: the call is recorded as `hop_limit` and the run ends as failed naming the hop limit.
+
+#### Scenario: Too many sends in one action
+- **GIVEN** a limit of 2 sends per action and a runner that sends 3
+- **WHEN** its action is validated
+- **THEN** the call is recorded as `invalid_action` and nothing is sent
+
+#### Scenario: The message past the hop limit is never stored
+- **GIVEN** a run with a limit of 3 messages and agents that keep messaging each other
+- **WHEN** an action would store the fourth
+- **THEN** the run holds 3 messages, the call is recorded as `hop_limit`, and the run fails naming the hop limit
+
+### Requirement: Parallel calls share the run's GPU-hours
+The calls of one run in a process SHALL charge one pool of the run's remaining GPU-hours as they use them, so calls running at once cannot each spend the whole remainder. A call SHALL stop once the pool is empty.
+
+#### Scenario: Two jobs at once
+- **GIVEN** a run with 1.0 GPU-hour left and two jobs that start together and spend until told to stop
+- **WHEN** both run
+- **THEN** together they spend about 1.0 GPU-hour, not 2.0, and the run fails naming the GPU-hours budget
