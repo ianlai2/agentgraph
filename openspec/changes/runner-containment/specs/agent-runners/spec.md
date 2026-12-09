@@ -23,6 +23,19 @@ Agents SHALL declare one of three permission levels, `read-only`, `edit` or `ful
 - **WHEN** each allow rule is checked
 - **THEN** each file-tool rule is scoped to the working directory and each shell rule names a program and subcommand that cannot widen it
 
+### Requirement: Orphaned jobs are killed before a retry
+A job left running by a crashed worker SHALL be killed when its messages are reclaimed, before the retry starts it again, but only when the live process is provably the recorded job: its start time SHALL equal the recorded one, and its command line SHALL match where the OS shows it. A process whose identity cannot be checked SHALL NOT be killed; its record is dropped with a warning.
+
+#### Scenario: Orphaned job is killed on reclaim
+- **GIVEN** a job whose worker died, leaving the job's process group running and its pid file in the working directory
+- **WHEN** the reclaimed message is retried
+- **THEN** the old process group is killed before the new job starts
+
+#### Scenario: A reused pid is not killed
+- **GIVEN** a pid file whose pid is alive but whose start time differs from the record, or cannot be read
+- **WHEN** a retry checks for an orphan
+- **THEN** nothing is killed and the record is removed
+
 ## ADDED Requirements
 
 ### Requirement: Agents ignore configuration from the checkout they work in

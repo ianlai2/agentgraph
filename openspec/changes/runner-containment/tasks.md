@@ -17,7 +17,7 @@
 
 ## 4. Defect 5 (orphan kill)
 
-- [ ] 4.1 The pid file records start time; unverifiable or mismatched processes are not killed (Linux test, Windows test in CI)
+- [x] 4.1 The pid file records start time; unverifiable or mismatched processes are not killed (Linux test, Windows test in CI)
 
 ## 5. Risks
 

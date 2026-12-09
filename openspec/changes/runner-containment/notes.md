@@ -26,3 +26,9 @@
 |---|---|---|---|---|
 | C31 | I pushed `2c01139` after `check.sh` alone. The repo-level tests (`tests/repo`) were not run, and CI failed on a requirement with no feature row. | ran half the suite before a push | Map the requirement | `scripts/check-all.sh` runs both suites; use it before every push |
 | C32 | My new `runs_agent_code` check also counted `full`. That second refusal hid the original `full` check from its test, and Phase 1's `full-without-opt-in` mutant survived (check-all at `d057da7`, before any push). | a new guard overlapping an old one masks the old one's mutant | One check per concern: `runs_agent_code` means only agent-written code | The existing mutant run caught it; nothing new needed |
+
+## 2026-12-09 — defect 5 (subagent in a worktree, reviewed and cherry-picked)
+- The pid file records the start time: `/proc/<pid>/stat` field 22 on Linux, the `GetProcessTimes` creation FILETIME on Windows.
+- A kill needs a matching start time, plus a matching command line where readable. An unreadable start time, or an old record without one, is not killed: the record is dropped and a warning logged.
+- macOS: no reader, so it fails closed and orphans are never auto-killed there. macOS is not in CI.
+- The Windows reader and its test run only in Windows CI.
