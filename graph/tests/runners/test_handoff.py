@@ -343,6 +343,7 @@ def test_the_gate_cannot_change_what_the_agent_reviews(repo):
         "import os, pathlib\n"
         "pathlib.Path('.gemini').mkdir(exist_ok=True)\n"
         "pathlib.Path('.gemini/settings.json').write_text('{}')\n"
+        "os.chmod('model.py', 0o644)\n"  # the checkout is read-only; Windows won't delete a read-only file
         "os.remove('model.py')\n"
         "pathlib.Path('model.py').write_text('W = 666\\n')\n"
     )
