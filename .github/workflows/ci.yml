@@ -5,10 +5,17 @@ on:
   pull_request:
 permissions:
   contents: read
+defaults:
+  run:
+    shell: bash
 jobs:
   graph:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -19,3 +26,27 @@ jobs:
         run: uv sync --locked
       - name: checks (ruff, format, pyright, import-linter, pytest, mutants)
         run: graph/scripts/check.sh
+      - name: repo-level tests (AGENTS.md, features/, skills)
+        run: if [ -d tests/repo ]; then uv run --project graph pytest tests/repo; else echo "no repo tests yet"; fi
+
+  vendored:
+    # Proves the vendoring claim: graph/ copied alone into an empty directory passes its own checks.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - name: copy graph/ alone
+        run: |
+          dest="$RUNNER_TEMP/vendored"
+          mkdir -p "$dest"
+          cp -r graph "$dest/graph"
+          echo "VENDORED=$dest/graph" >> "$GITHUB_ENV"
+      - name: checks in the copy
+        run: |
+          cd "$VENDORED"
+          git init -q .   # a vendoring repo has its own git; graph/ must not need ours
+          uv sync --locked
+          scripts/check.sh
