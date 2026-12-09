@@ -98,7 +98,7 @@ class _PidfdProcess(_Held):
                 log.warning("job orphan pid %s did not stop; not killing its group", self.pid)
                 return
             time.sleep(0.01)
-        if self.exited():
+        if self.exited() or sys.platform == "win32":  # pidfds are Linux only; this tells the type checker too
             return
         os.killpg(self.pid, signal.SIGKILL)
 

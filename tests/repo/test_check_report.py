@@ -47,3 +47,19 @@ def test_a_run_must_be_the_one_cited_and_checked_against_a_known_head():
     two = "Full CI: run 123.\nFull CI: run 456.\n\nReady to merge: yes."
     assert check_report.problems(two)  # which run is the evidence must not be ambiguous
     assert check_report.problems("See full CI: run 123 later.\n\nReady to merge: yes.")  # mid-sentence is no citation
+
+
+def test_ci_refuses_a_ready_report_it_cannot_check(monkeypatch, capsys):
+    # C49's class again: without a token, repo or head, main() fell back to the offline check and passed
+    for name in ("GITHUB_TOKEN", "GITHUB_REPOSITORY", "HEAD_SHA"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("PR_BODY", "Full CI: run 123, green.\n\nReady to merge: yes.")
+    assert check_report.main(["check_report.py", "--online"]) == 1
+    assert "cannot check" in capsys.readouterr().err
+    monkeypatch.setenv("PR_BODY", "Ready to merge: no, because Windows has not run.")
+    assert check_report.main(["check_report.py", "--online"]) == 0
+
+
+def test_ci_checks_reports_online():
+    ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    assert "run: python3 scripts/check_report.py --online" in ci

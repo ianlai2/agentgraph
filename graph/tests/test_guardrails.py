@@ -133,3 +133,21 @@ def test_tests_wait_on_real_time_only_within_their_budget(tmp_path):
     assert real_time_calls(tmp_path / "tests") == {"tests/core/test_leases.py": 22}
     copy.write_text(leases + "\nfrom time import sleep\n", encoding="utf-8")
     assert real_time_calls(tmp_path / "tests") == {"tests/core/test_leases.py": 22}
+
+
+def _type_checks(check_sh: str) -> set[str]:
+    """The platforms `check.sh` type-checks for (a run with no platform checks only the host's)."""
+    found = set()
+    for line in check_sh.splitlines():
+        words = line.split("#", 1)[0].split()
+        if "pyright" in words:
+            i = words.index("pyright")
+            found.add(words[i + 2] if words[i + 1 : i + 2] == ["--pythonplatform"] else "host")
+    return found
+
+
+def test_types_are_checked_for_every_os_on_any_os():
+    """C50: `os.killpg` behind a `hasattr` check passed pyright on Linux and failed the Windows job,
+    which then never ran its tests. Each OS's type errors must show on the other OS too."""
+    assert {"Linux", "Windows"} <= _type_checks((GRAPH / "scripts" / "check.sh").read_text(encoding="utf-8"))
+    assert _type_checks("run uv run pyright\n") == {"host"}  # the check.sh that let C50 through

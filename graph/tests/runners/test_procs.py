@@ -93,6 +93,7 @@ def test_a_child_that_writes_too_much_is_killed_while_it_runs():
 def test_the_group_is_signalled_only_while_its_leader_is_unreaped(monkeypatch):
     """Runner hardening 2.3: the loop reaped the child with poll() and then signalled its group. Once
     reaped, the leader's pid (the group id) can be reused, so a stranger's group could be killed."""
+    assert sys.platform != "win32"  # skipped there; this narrows the type checker to POSIX
     trees: list[ProcessTree] = []
     seen: list[int | None] = []
     real = os.killpg

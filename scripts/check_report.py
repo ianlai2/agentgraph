@@ -7,7 +7,8 @@ report that says "ready" without such a run fails the check. Without a token (lo
 that the line is there.
 
     python scripts/check_report.py body.md            # offline: the line is there
-    (CI) PR_BODY, HEAD_SHA, GITHUB_REPOSITORY, GITHUB_TOKEN set: the run is checked too
+    (CI) python scripts/check_report.py --online      # PR_BODY, HEAD_SHA, GITHUB_REPOSITORY and
+                                                      # GITHUB_TOKEN must be set; the run is checked
 """
 
 from __future__ import annotations
@@ -70,10 +71,15 @@ def _get(url: str, token: str) -> dict:
 
 
 def main(argv: list[str]) -> int:
-    body = Path(argv[1]).read_text(encoding="utf-8") if len(argv) > 1 else os.environ.get("PR_BODY", "")
+    online = "--online" in argv  # CI: a ready report that can't be checked against the API is refused
+    args = [a for a in argv[1:] if a != "--online"]
+    body = Path(args[0]).read_text(encoding="utf-8") if args else os.environ.get("PR_BODY", "")
     token, repo, head = os.environ.get("GITHUB_TOKEN"), os.environ.get("GITHUB_REPOSITORY"), os.environ.get("HEAD_SHA")
     found = problems(body)
-    if not found and ready(body) and token and repo:
+    if not found and ready(body) and online and not (token and repo and head):
+        missing = [n for n, v in (("GITHUB_TOKEN", token), ("GITHUB_REPOSITORY", repo), ("HEAD_SHA", head)) if not v]
+        found = [f"the report says ready, and CI cannot check its run: {', '.join(missing)} not set"]
+    elif not found and ready(body) and token and repo:
         api = f"https://api.github.com/repos/{repo}/actions/runs/{cited_runs(body)[0]}"
         found = problems(body, _get(api, token), _get(api + "/jobs?per_page=100", token)["jobs"], head)
     for p in found:

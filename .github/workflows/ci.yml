@@ -174,4 +174,4 @@ jobs:
           PR_BODY: ${{ github.event.pull_request.body }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           GITHUB_TOKEN: ${{ github.token }}
-        run: python3 scripts/check_report.py
+        run: python3 scripts/check_report.py --online

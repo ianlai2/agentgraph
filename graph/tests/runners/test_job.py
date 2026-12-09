@@ -270,6 +270,7 @@ def test_an_orphan_is_checked_and_killed_while_it_is_held(tmp_path, held, record
 @pytest.mark.skipif(not hasattr(os, "pidfd_open"), reason="Linux pidfds")
 def test_a_linux_orphan_leader_is_stopped_before_its_group_is_killed(tmp_path, monkeypatch):
     """A stopped leader can't exit, so its pid (the group id) can't be reused while the group is killed."""
+    assert sys.platform != "win32"  # skipped there; this narrows the type checker to POSIX
     orphan = _spawn_orphan()
     states: list[str] = []
     real = os.killpg
@@ -306,7 +307,7 @@ def test_metrics_are_capped_redacted_and_read_only_from_a_regular_file(tmp_path)
     except OSError:
         pytest.skip("this platform won't create a symlink without privileges")
     assert job_mod.read_metrics(m) == {"refused": "metrics.json is not a regular file"}
-    if hasattr(os, "mkfifo"):  # a pipe would block a plain read forever
+    if sys.platform != "win32":  # a pipe would block a plain read forever
         m.unlink()
         os.mkfifo(m)
         assert job_mod.read_metrics(m) == {"refused": "metrics.json is not a regular file"}
