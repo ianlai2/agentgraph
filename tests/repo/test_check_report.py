@@ -22,9 +22,28 @@ def test_ready_without_a_full_run_is_refused():
 def test_ready_needs_the_heads_run_green_on_every_full_job():
     body = "Full CI: run 123, all five jobs green.\n\nReady to merge: yes."
     assert check_report.problems(body) == []  # offline: the line is there
-    run = {"head_sha": HEAD, "conclusion": "success"}
+    run = {"head_sha": HEAD, "conclusion": "success", "path": ".github/workflows/ci.yml"}
     assert check_report.problems(body, run, JOBS, HEAD) == []
     assert check_report.problems(body, {**run, "head_sha": "b" * 40}, JOBS, HEAD)  # an older head
     assert check_report.problems(body, {**run, "conclusion": "failure"}, JOBS, HEAD)
     no_windows = [j for j in JOBS if j["name"] != "graph (windows-latest)"]
     assert "windows" in " ".join(check_report.problems(body, run, no_windows, HEAD))  # a draft's fast run
+
+
+def test_only_the_verdict_line_counts():
+    # C49: the report explaining this rule quoted the phrase and was refused; a "no" verdict is what counts
+    body = 'The `report` job fails a report that says "Ready to merge: yes" without a run.\n\n**Ready to merge: no**, because Windows has not run.'
+    assert check_report.problems(body) == []
+    # the last verdict line wins, so an old "yes" left above a new "no" does not pass, nor the reverse
+    assert check_report.problems("Ready to merge: no\n\n**Ready to merge: yes**")
+    assert check_report.problems("Ready to merge: yes\n\nReady to merge: no") == []
+
+
+def test_a_run_must_be_the_one_cited_and_checked_against_a_known_head():
+    body = "Full CI: run 123, green.\n\nReady to merge: yes."
+    run = {"head_sha": HEAD, "conclusion": "success", "path": ".github/workflows/ci.yml"}
+    assert check_report.problems(body, run, JOBS, None)  # C49: no head to compare against is a refusal, not a pass
+    assert check_report.problems(body, {**run, "path": ".github/workflows/other.yml"}, JOBS, HEAD)
+    two = "Full CI: run 123.\nFull CI: run 456.\n\nReady to merge: yes."
+    assert check_report.problems(two)  # which run is the evidence must not be ambiguous
+    assert check_report.problems("See full CI: run 123 later.\n\nReady to merge: yes.")  # mid-sentence is no citation

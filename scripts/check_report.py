@@ -19,29 +19,48 @@ import sys
 import urllib.request
 from pathlib import Path
 
-READY = re.compile(r"ready to merge:\**\s*yes", re.IGNORECASE)
-RUN = re.compile(r"full CI:\**\s*run\s+(\d+)", re.IGNORECASE)
+# Only a verdict line counts, at the start of a line, and the last one wins (C49): prose that quotes
+# the phrase is not a verdict. A run is cited the same way, and exactly one run may be cited.
+VERDICT = re.compile(r"^[*_ \t]*ready to merge:[*_ \t]*(yes|no)\b", re.IGNORECASE | re.MULTILINE)
+RUN = re.compile(r"^[*_ \t]*full CI:[*_ \t]*run\s+(\d+)", re.IGNORECASE | re.MULTILINE)
+WORKFLOW = ".github/workflows/ci.yml"
 FULL_JOBS = frozenset({"graph (ubuntu-latest)", "graph (windows-latest)", "vendored", "docker", "openspec"})
 
 
 def problems(body: str, run: dict | None = None, jobs: list[dict] | None = None, head: str | None = None) -> list[str]:
     """Why `body` may not say it is ready to merge; empty if it may (or doesn't say so)."""
-    if not READY.search(body):
+    if not ready(body):
         return []
-    m = RUN.search(body)
-    if not m:
+    runs = cited_runs(body)
+    if not runs:
         return ["the report says 'Ready to merge: yes' without a 'Full CI: run <id>' line"]
+    if len(runs) > 1:
+        return [f"the report cites several full CI runs ({', '.join(runs)}); cite the one for the head"]
     if run is None:
         return []
-    out = []
-    if head and run.get("head_sha") != head:
-        out.append(f"full CI run {m.group(1)} is for {str(run.get('head_sha'))[:7]}, not the PR head {head[:7]}")
+    rid, out = runs[0], []
+    if not head:
+        out.append("no PR head commit to check the run against")
+    elif run.get("head_sha") != head:
+        out.append(f"full CI run {rid} is for {str(run.get('head_sha'))[:7]}, not the PR head {head[:7]}")
+    if run.get("path") != WORKFLOW:
+        out.append(f"run {rid} is from {run.get('path')!r}, not {WORKFLOW}")
     if run.get("conclusion") != "success":
-        out.append(f"full CI run {m.group(1)} concluded {run.get('conclusion')!r}, not 'success'")
+        out.append(f"full CI run {rid} concluded {run.get('conclusion')!r}, not 'success'")
     green = {j.get("name") for j in jobs or [] if j.get("conclusion") == "success"}
     if missing := sorted(FULL_JOBS - green):
-        out.append(f"full CI run {m.group(1)} has no green {', '.join(missing)}")
+        out.append(f"full CI run {rid} has no green {', '.join(missing)}")
     return out
+
+
+def ready(body: str) -> bool:
+    """Whether the last verdict line says yes."""
+    verdicts = VERDICT.findall(body)
+    return bool(verdicts) and verdicts[-1].lower() == "yes"
+
+
+def cited_runs(body: str) -> list[str]:
+    return sorted(set(RUN.findall(body)))
 
 
 def _get(url: str, token: str) -> dict:
@@ -54,9 +73,8 @@ def main(argv: list[str]) -> int:
     body = Path(argv[1]).read_text(encoding="utf-8") if len(argv) > 1 else os.environ.get("PR_BODY", "")
     token, repo, head = os.environ.get("GITHUB_TOKEN"), os.environ.get("GITHUB_REPOSITORY"), os.environ.get("HEAD_SHA")
     found = problems(body)
-    m = RUN.search(body)
-    if not found and READY.search(body) and m and token and repo:
-        api = f"https://api.github.com/repos/{repo}/actions/runs/{m.group(1)}"
+    if not found and ready(body) and token and repo:
+        api = f"https://api.github.com/repos/{repo}/actions/runs/{cited_runs(body)[0]}"
         found = problems(body, _get(api, token), _get(api + "/jobs?per_page=100", token)["jobs"], head)
     for p in found:
         print(f"report: {p}", file=sys.stderr)

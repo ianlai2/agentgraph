@@ -18,8 +18,25 @@ jobs:
 """
 
 
+def without_comments(text: str) -> str:
+    """YAML comments (a `#` at the start or after a space, outside quotes) removed, so prose never satisfies a rule."""
+    lines = []
+    for line in text.splitlines():
+        quote = None
+        for i, ch in enumerate(line):
+            if quote:
+                quote = None if ch == quote else quote
+            elif ch in "'\"":
+                quote = ch
+            elif ch == "#" and (i == 0 or line[i - 1].isspace()):
+                line = line[:i]
+                break
+        lines.append(line.rstrip())
+    return "\n".join(lines) + "\n"
+
+
 def problems(text: str) -> list[str]:
-    out = []
+    text, out = without_comments(text), []
     if "cancel-in-progress: true" not in text or "github.ref" not in text.split("concurrency:", 1)[-1][:400]:
         out.append("a newer push must cancel the older run (concurrency on workflow and ref, cancel-in-progress)")
     push = text.split("push:", 1)[-1].split("pull_request:", 1)[0]
@@ -45,3 +62,10 @@ def test_ci_keeps_its_cost_rules():
 
 def test_the_rules_catch_the_workflow_that_ran_out_of_minutes():
     assert len(problems(OLD)) >= 4
+
+
+def test_rules_in_comments_do_not_count():
+    # C49's class: a check that matches its text anywhere passes on prose. The old workflow with every
+    # rule mentioned only in comments is still the old workflow.
+    commented = OLD.replace("jobs:\n", "jobs:\n  # concurrency: cancel-in-progress: true github.ref\n  # github.event.pull_request.draft full-ci ready_for_review labeled\n", 1)
+    assert len(problems(commented)) >= 4
