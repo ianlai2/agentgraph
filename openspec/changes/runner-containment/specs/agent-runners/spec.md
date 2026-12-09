@@ -32,3 +32,11 @@ A headless runner SHALL NOT load permission settings, hooks or MCP configuration
 - **GIVEN** a checkout whose `.claude/settings.json` grants `Bash` and adds a hook
 - **WHEN** a `claude` child runs there at `read-only` or `edit`
 - **THEN** the hook does not run and the grant does not apply
+
+### Requirement: The test gate runs with a throwaway home
+A verifier's test gate SHALL run with every home and CLI configuration variable (`HOME`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `XDG_*`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GEMINI_CLI_HOME`, `OPENCODE_CONFIG_DIR`) pointing at a throwaway directory that is removed afterwards, and without `HOMEDRIVE` or `HOMEPATH`. Because the gate runs agent-written code, a node with a gate SHALL need the full opt-in.
+
+#### Scenario: The gate cannot find your home by its usual paths
+- **GIVEN** a verifier whose test command reports its environment
+- **WHEN** the gate runs
+- **THEN** no home or CLI configuration variable points at the real one, and the throwaway directory is gone afterwards

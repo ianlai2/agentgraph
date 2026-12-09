@@ -7,8 +7,8 @@
 
 ## 2. Defect 3 (agent-written code)
 
-- [ ] 2.1 `runs_agent_code`: an edit agent with a test command, and a verifier with a gate, need `--allow-full`
-- [ ] 2.2 The gate runs with a throwaway home and CLI config directories
+- [x] 2.1 `runs_agent_code`: an edit agent with a test command, and a verifier with a gate, need `--allow-full`
+- [x] 2.2 The gate runs with a throwaway home and CLI config directories
 
 ## 3. Defect 6 (handoff)
 

@@ -719,6 +719,65 @@ MUTANTS += [
         "tests/runners/test_handoff.py::test_a_verifier_checkout_has_no_agent_tool_configuration",
         [("agentgraph/runners/handoff.py", '"stripped": Worktrees.stripped(path),', '"stripped": [],')],
     ),
+    Mutant(
+        "agent-code-needs-no-opt-in",
+        "tests/runners/test_permissions.py::test_running_agent_written_code_needs_the_opt_in",
+        [(ORC, 'if getattr(n.runner, "runs_agent_code", False) and not limits.allow_full:', "if False:")],
+    ),
+    Mutant(
+        "edit-with-tests-is-not-agent-code",
+        "tests/runners/test_permissions.py::test_running_agent_written_code_needs_the_opt_in",
+        [
+            (
+                HEADLESS,
+                'return self.permission == "full" or (self.permission == "edit" and bool(self.test_command))',
+                'return self.permission == "full"',
+            )
+        ],
+    ),
+    Mutant(
+        "test-gate-is-not-agent-code",
+        "tests/runners/test_permissions.py::test_running_agent_written_code_needs_the_opt_in",
+        [
+            (
+                "agentgraph/runners/handoff.py",
+                "return bool(self.test_command) or super().runs_agent_code",
+                "return super().runs_agent_code",
+            )
+        ],
+    ),
+    Mutant(
+        "every-edit-agent-is-agent-code",
+        "tests/runners/test_permissions.py::test_an_edit_agent_without_a_test_command_needs_no_opt_in",
+        [
+            (
+                HEADLESS,
+                'return self.permission == "full" or (self.permission == "edit" and bool(self.test_command))',
+                'return self.permission in ("full", "edit")',
+            )
+        ],
+    ),
+    Mutant(
+        "gate-sees-the-real-home",
+        "tests/runners/test_handoff.py::test_the_test_gate_runs_with_a_throwaway_home",
+        [("agentgraph/runners/handoff.py", "env=gate_env(home),", "env=child_env(),")],
+    ),
+    Mutant(
+        "gate-keeps-homedrive",
+        "tests/runners/test_handoff.py::test_the_test_gate_runs_with_a_throwaway_home",
+        [("agentgraph/runners/handoff.py", "if k not in GATE_DROPS}", "if k}")],
+    ),
+    Mutant(
+        "gate-misses-cli-config-dirs",
+        "tests/runners/test_handoff.py::test_the_test_gate_runs_with_a_throwaway_home",
+        [
+            (
+                "agentgraph/runners/handoff.py",
+                '    "CLAUDE_CONFIG_DIR", "CODEX_HOME", "GEMINI_CLI_HOME", "OPENCODE_CONFIG_DIR",\n',
+                "",
+            )
+        ],
+    ),
 ]
 
 # Test files with no mutant, and why. tests/test_prove_tests.py::test_every_test_file_has_a_mutant

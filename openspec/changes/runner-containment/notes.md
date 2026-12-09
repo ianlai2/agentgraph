@@ -6,3 +6,16 @@
 |---|---|---|---|---|
 | C28 | Phase 1 gave `claude` children unscoped allow rules (`Read`, `Edit`, `Write`, `Bash(git:*)`). The probe showed reads of `~/.ssh` and writes outside the worktree on 2.1.303 and 2.1.340. | allow rule without a scope | `--restricted` and cwd-scoped rules | A scope-lint test over every CLI spec and level |
 | C29 | Project settings were loaded from a checkout the implementer wrote (`--setting-sources project`). The probe ran a hook planted in it. | trusting agent-written configuration | `--restricted`; verifier checkouts stripped of agent-tool configuration | The probe's planted hook and allow rules; a strip test |
+| C30 | An `edit` agent allowed a test command could edit a test and run it. The verifier's gate ran the implementer's conftest and imports with your real `HOME` and CLI logins. Both were code execution as the user, at a level named `edit` or `read-only`. | agent-written code run as the user | `runs_agent_code` needs `--allow-full`; the gate gets a throwaway home | `test_running_agent_written_code_needs_the_opt_in` covers every runner that can run agent code |
+
+## Decisions while away
+
+- **D-away-15 (09:45 UTC). Running agent-written code is `full`-class.** Steering offered two fixes: a throwaway `HOME`, or `--allow-full`. A throwaway home doesn't contain anything, because absolute paths still open, so I took the conservative option and did both.
+  - Effect: the toy and dogfood graphs, and any graph with a test-running implementer or a gated verifier, now need `--allow-full`.
+  - The opt-in's message says why.
+  - **Your call:** whether a narrower opt-in name (for example `--allow-agent-code`) would read better than reusing `--allow-full`.
+- **D-away-16. `edit` gets no git.** Steering suggested allowing named subcommands. Even `git diff` and `git log` take `--output=<path>`, which writes anywhere. The implementer handoff already commits for the agent, so the agent needs none.
+- **D-away-17. Verifying the permission rules without a model.** I drove the real `claude` binaries against a local stand-in for the Messages API.
+  - The child got a dummy key and no proxy; the stand-in counted every request.
+  - Every decision is the binary's own permission engine; no model output is involved.
+  - I don't count this as a "real CLI run" under the suspension.

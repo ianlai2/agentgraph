@@ -238,3 +238,39 @@ def test_a_verifier_checkout_has_no_agent_tool_configuration(repo):
     )
     assert seen == {"head": sha, "present": [], "code": "X = 1\n"}  # HEAD is still exactly the SHA
     assert sorted(res.meta["stripped"]) == sorted(AGENT_CONFIG)  # and what went is on the record
+
+
+HOME_VARS = ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "XDG_DATA_HOME"]
+CLI_HOMES = ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "GEMINI_CLI_HOME", "OPENCODE_CONFIG_DIR"]
+
+
+def test_the_test_gate_runs_with_a_throwaway_home(repo, tmp_path, monkeypatch):
+    """The gate runs the implementer's conftest and imports; they must not find your home, CLI logins or
+    config by their usual paths (review defect 3). Mitigation only: absolute paths still open, which is
+    why a gate needs --allow-full."""
+    import sys
+
+    real = tmp_path / "real-home"
+    for var in HOME_VARS + CLI_HOMES:
+        monkeypatch.setenv(var, str(real / var))
+    monkeypatch.setenv("HOMEDRIVE", "C:")
+    monkeypatch.setenv("HOMEPATH", "\\Users\\real")
+    seen_file = tmp_path / "gate-env.json"
+    names = HOME_VARS + CLI_HOMES + ["HOMEDRIVE", "HOMEPATH"]
+    check = f"import json, os; json.dump({{k: os.environ.get(k) for k in {names!r}}}, open({str(seen_file)!r}, 'w'))"
+    (repo / "check.py").write_text(check + "\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "gate")
+    sha = git(repo, "rev-parse", "HEAD")
+    inner = Inner(action={"artifacts": [{"key": VERDICT, "content": "pass: fine"}]})
+    res = VerifierHandoff(inner, test_command=[sys.executable, "check.py"]).run(
+        inp({HANDOFF: json.dumps({"branch": "main", "sha": sha})}), RunContext("r1", "ver", 1, str(repo))
+    )
+    assert res.meta["gate_result"] == "pass"
+    seen = json.loads(seen_file.read_text())
+    leaked = {k: v for k, v in seen.items() if v and str(real) in v}
+    assert not leaked, f"the gate saw the real home: {leaked}"
+    assert seen["HOMEDRIVE"] is None and seen["HOMEPATH"] is None
+    homes = {seen[k] for k in HOME_VARS + CLI_HOMES}
+    assert None not in homes  # each points somewhere throwaway rather than falling back to a default
+    assert not any(Path(h).exists() for h in homes)  # and it is gone afterwards

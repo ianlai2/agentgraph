@@ -47,6 +47,12 @@ def check_graph(nodes: list[Node], limits: Limits) -> None:
                 f"agent {n.name!r} asks for full permission (no sandbox, no approvals); "
                 "enable it explicitly with --allow-full (Limits.allow_full=True)"
             )
+        if getattr(n.runner, "runs_agent_code", False) and not limits.allow_full:
+            raise ValueError(
+                f"agent {n.name!r} runs code an agent wrote (a test command or test gate), as you and with "
+                "no sandbox, so it counts as full permission; enable it explicitly with --allow-full "
+                "(Limits.allow_full=True)"
+            )
     if limits.allow_same_vendor:
         return
     vendor = {n.name: getattr(n.runner, "vendor", None) for n in nodes}

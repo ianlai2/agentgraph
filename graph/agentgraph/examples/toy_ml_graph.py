@@ -2,7 +2,7 @@
 
     python -m agentgraph.examples.toy_ml_graph prepare /tmp/toy     # copy + git init + first commit
     uv run python scripts/verify_graph.py --graph agentgraph.examples.toy_ml_graph:graph \
-        --workdir /tmp/toy --goal "..." --entry coordinator --allow-same-vendor --max-calls 8 ...
+        --workdir /tmp/toy --goal "..." --entry coordinator --allow-same-vendor --allow-full --max-calls 8 ...
 
 Every agent runs `claude-cli:sonnet` unless TOY_<AGENT>=<runner spec> says otherwise (for example
 TOY_VERIFIER=codex-cli:<model> for a cross-vendor verifier). The implementer works in a worktree on

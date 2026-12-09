@@ -24,6 +24,7 @@ import dataclasses
 import json
 import os
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -47,6 +48,25 @@ def _git(cwd: Path, *args: str, env: dict[str, str] | None = None) -> str:
     return res.stdout.strip()
 
 
+# Where a process finds your home, logins and config by default. The gate points each at a throwaway
+# directory (D3). Mitigation, not containment: absolute paths still open; hence the --allow-full gate.
+GATE_HOMES = (
+    "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
+    "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME",
+    "CLAUDE_CONFIG_DIR", "CODEX_HOME", "GEMINI_CLI_HOME", "OPENCODE_CONFIG_DIR",
+)  # fmt: skip
+GATE_DROPS = ("HOMEDRIVE", "HOMEPATH")  # Windows builds a home from these when USERPROFILE is unset
+
+
+def gate_env(home: str) -> dict[str, str]:
+    """The test gate's environment: the child allowlist, with every home and CLI config dir throwaway."""
+    env = {k: v for k, v in child_env().items() if k not in GATE_DROPS}
+    for var in GATE_HOMES:
+        env[var] = str(Path(home, var.lower()))
+        Path(env[var]).mkdir()
+    return env
+
+
 class _Wrapper:
     def __init__(self, inner: Any):
         self.inner = inner
@@ -56,6 +76,10 @@ class _Wrapper:
 
     def command(self, ctx: RunContext, scratch: str):
         return self.inner.command(ctx, scratch)
+
+    @property
+    def runs_agent_code(self) -> bool:
+        return bool(getattr(self.inner, "runs_agent_code", False))
 
     @staticmethod
     def _repo(ctx: RunContext) -> Worktrees:
@@ -95,17 +119,23 @@ class VerifierHandoff(_Wrapper):
         super().__init__(inner)
         self.test_command, self.test_timeout = test_command, test_timeout
 
+    @property
+    def runs_agent_code(self) -> bool:
+        """The test gate runs the implementer's commit: its conftest, tests and imports (D3)."""
+        return bool(self.test_command) or super().runs_agent_code
+
     def _gate(self, path: Path, ctx: RunContext) -> tuple[str, str]:
         """Run the test command in the checkout. Returns (pass|fail, report shown to the agent)."""
         assert self.test_command is not None
-        r = run_tree(
-            self.test_command,
-            cwd=str(path),
-            env=child_env(),
-            timeout=self.test_timeout,
-            cancelled=ctx.cancelled,
-            cap=64 * 1024,
-        )
+        with tempfile.TemporaryDirectory(prefix="agentgraph-gate-") as home:
+            r = run_tree(
+                self.test_command,
+                cwd=str(path),
+                env=gate_env(home),
+                timeout=self.test_timeout,
+                cancelled=ctx.cancelled,
+                cap=64 * 1024,
+            )
         code = "timeout" if r.timed_out else r.returncode
         tail = "\n".join((r.stdout + r.stderr).strip().splitlines()[-40:])
         report = f"$ {' '.join(self.test_command)}\nexit {code}\n{redact(tail, os.environ)}"

@@ -46,7 +46,7 @@ def test_rehearsal_of_the_real_run(tmp_path, graph, outcomes):
     out, raw = tmp_path / "ev.json", tmp_path / "raw"
     argv = [
         sys.executable, str(VERIFY), "--graph", f"tests.runners.toy_rehearsal:{graph}",
-        "--workdir", str(repo), "--goal", GOAL, "--entry", "coordinator", "--allow-same-vendor",
+        "--workdir", str(repo), "--goal", GOAL, "--entry", "coordinator", "--allow-same-vendor", "--allow-full",
         "--max-calls", "8", "--timeout", "90", "--raw-dir", str(raw), "--out", str(out),
     ]  # fmt: skip
     p = subprocess.run(argv, cwd=tmp_path, capture_output=True, text=True, timeout=150)
