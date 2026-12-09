@@ -24,6 +24,7 @@ stdin = "" if sys.stdin is None or sys.stdin.isatty() else sys.stdin.buffer.read
 with open(log_path, "a", encoding="utf-8") as log:
     log.write(json.dumps({"argv": argv, "stdin": stdin, "cwd": os.getcwd(), "env_keys": sorted(os.environ)}) + "\n")
 for rel, text in (sc.get("write") or {}).items():
+    Path(rel).parent.mkdir(parents=True, exist_ok=True)
     Path(rel).write_text(text, encoding="utf-8")
 if sc.get("sleep"):
     time.sleep(sc["sleep"])

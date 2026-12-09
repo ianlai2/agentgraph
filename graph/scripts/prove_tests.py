@@ -515,7 +515,7 @@ MUTANTS += [
     Mutant(
         "toy-graph-without-handoff",
         "tests/runners/test_toy_graph.py::test_rehearsal_of_the_real_run",
-        [(TOY, 'ImplementerHandoff(make("implementer", "edit"), CHANGE)', 'make("implementer", "edit")')],
+        [(TOY, 'ImplementerHandoff(make("implementer", "edit"), change)', 'make("implementer", "edit")')],
     ),
     # C23 graph-topology: a node's input is a precondition checked in code, never retried.
     Mutant(
@@ -584,6 +584,27 @@ MUTANTS += [
         "role-prompt-dependencies-not-inlined",
         "tests/runners/test_toy_graph.py::test_every_role_sees_in_full_the_artifacts_its_decision_depends_on",
         [("agentgraph/core/prompt.py", ' or f"`{k}`" in inp.system}', "}")],
+    ),
+    Mutant(
+        "serve-ignores-the-call-budget",
+        "tests/cli/test_serve.py::test_serve_takes_a_call_budget",
+        [(CLI, "limits.max_calls = args.max_calls", "pass")],
+    ),
+    Mutant(
+        "dogfood-runs-without-a-clone",
+        "tests/runners/test_dogfood_graph.py::test_the_dogfood_graph_needs_a_clone",
+        [("agentgraph/examples/dogfood_graph.py", "    if not workdir:", "    if False:")],
+    ),
+    Mutant(
+        "dogfood-gate-runs-the-wrong-test",
+        "tests/runners/test_dogfood_graph.py::test_rehearsal_of_the_dogfood_run",
+        [
+            (
+                "agentgraph/examples/dogfood_graph.py",
+                "-p no:cacheprovider {TEST}",
+                "-p no:cacheprovider graph/no_such_test.py",
+            )
+        ],
     ),
     Mutant(
         "coordinator-can-wake-the-verifier",

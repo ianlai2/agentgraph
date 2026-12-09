@@ -288,6 +288,8 @@ def cmd_serve(args) -> int:
         limits.lease_seconds, limits.retry_base = 5, 0.2
     else:
         limits.lease_seconds = args.lease_seconds
+    if args.max_calls is not None:
+        limits.max_calls = args.max_calls
     if args.dry_run:
         print_plan(plan(nodes), args.json, f"serve on {args.host}:{args.port}")
         return 0
@@ -390,6 +392,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--host", help="default: HOST or 127.0.0.1")
     p.add_argument("--port", type=int, help="default: PORT or 8765; 0 picks a free port")
     p.add_argument("--lease-seconds", type=float, default=300.0, help="live mode lease (default 300)")
+    p.add_argument("--max-calls", type=int, help=f"agent calls per run (default {Limits().max_calls})")
     p.set_defaults(fn=cmd_serve)
     return ap
 

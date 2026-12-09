@@ -1,0 +1,66 @@
+"""8.3 rehearsal: the dogfood docs task on a small clone, end to end, with the replay fake for `claude`."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from agentgraph.examples.dogfood_graph import GOAL, TEST
+
+GRAPH = Path(__file__).resolve().parents[2]
+VERIFY = GRAPH / "scripts" / "verify_graph.py"
+pytestmark = pytest.mark.skipif(os.name != "posix", reason="the dogfood gate runs through sh")
+
+
+def git(repo: Path, *args: str) -> str:
+    ident = ["-c", "user.name=t", "-c", "user.email=t@localhost"]
+    return subprocess.run(["git", "-C", str(repo), *ident, *args], capture_output=True, text=True, check=True).stdout
+
+
+def clone(tmp_path: Path) -> Path:
+    """A stand-in for a clone of this repo: graph/README.md and the agentgraph package, committed."""
+    repo = tmp_path / "clone"
+    (repo / "graph").mkdir(parents=True)
+    shutil.copy(GRAPH / "README.md", repo / "graph" / "README.md")
+    shutil.copytree(GRAPH / "agentgraph", repo / "graph" / "agentgraph", ignore=shutil.ignore_patterns("__pycache__"))
+    (repo / ".gitignore").write_text(".worktrees/\n__pycache__/\n")
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "init")
+    return repo
+
+
+def test_the_dogfood_graph_needs_a_clone(monkeypatch):
+    from agentgraph.examples.dogfood_graph import graph
+
+    monkeypatch.delenv("DOGFOOD_WORKDIR", raising=False)
+    with pytest.raises(SystemExit, match="DOGFOOD_WORKDIR"):
+        graph()
+
+
+def test_rehearsal_of_the_dogfood_run(tmp_path):
+    repo = clone(tmp_path)
+    out = tmp_path / "ev.json"
+    argv = [
+        sys.executable, str(VERIFY), "--graph", "tests.runners.dogfood_rehearsal:rehearsal",
+        "--goal", GOAL, "--entry", "coordinator", "--allow-same-vendor", "--max-calls", "12",
+        "--timeout", "120", "--out", str(out),
+    ]  # fmt: skip
+    env = {**os.environ, "DOGFOOD_WORKDIR": str(repo)}
+    p = subprocess.run(argv, cwd=GRAPH, env=env, capture_output=True, text=True, timeout=200)
+    assert p.returncode == 0, p.stdout + p.stderr
+    run = json.loads(out.read_text(encoding="utf-8"))["run"]
+    assert [(r["agent"], r["outcome"]) for r in run["records"]] == [
+        ("coordinator", "ok"), ("implementer", "ok"), ("verifier", "ok"), ("coordinator", "ok"),
+    ]  # fmt: skip
+    ver = run["records"][2]
+    assert (ver["gate_result"], ver["verdict"]) == ("pass", "pass")
+    sha = json.loads(run["artifacts"]["handoff"]["content"])["sha"]
+    assert "## Writing your own graph" in git(repo, "show", f"{sha}:graph/README.md")
+    assert "def test_the_readme_graph_example_runs_to_done" in git(repo, "show", f"{sha}:{TEST}")

@@ -46,28 +46,35 @@ When the verifier reports: if the `{VERDICT}` artifact starts with "pass", finis
 names the commit in the `{HANDOFF}` artifact; if it starts with "fail", send the implementer the
 verifier's findings once, and finish with the failure if it fails again."""
 
-IMPLEMENTER = f"""{PIPELINE}
+IMPLEMENTER_ = f"""{PIPELINE}
 You implement the coordinator's instructions in your working directory, a git worktree.
-Edit the files, then run `{TEST_COMMAND}` and fix failures. Do not commit and do not write the
+Edit the files, then run `{{test}}` and fix failures. Do not commit and do not write the
 `{HANDOFF}` artifact: the orchestrator does both after you reply. Reply by sending the verifier (the
 only agent you can message) a short note of what you changed."""
 
-VERIFIER = f"""{PIPELINE}
+VERIFIER_ = f"""{PIPELINE}
 You verify one commit, checked out read-only in your working directory. The `gate`
-artifact holds the output of `{TEST_COMMAND}`, already run on this checkout. Read the changed code
+artifact holds the output of `{{test}}`, already run on this checkout. Read the changed code
 and the gate output. Reply with an artifact `{VERDICT}` whose content starts with "pass:" or "fail:"
 followed by one sentence of reasons, and send the coordinator the same text. Do not edit files."""
+IMPLEMENTER, VERIFIER = IMPLEMENTER_.replace("{test}", TEST_COMMAND), VERIFIER_.replace("{test}", TEST_COMMAND)
 
 
-def build(make: Callable[[str, str], Any], test_argv: list[str] | None = None) -> list[Node]:
-    """The graph, given `make(agent, permission) -> runner`."""
+def build(
+    make: Callable[[str, str], Any],
+    test_argv: list[str] | None = None,
+    change: str = CHANGE,
+    test_hint: str = TEST_COMMAND,
+) -> list[Node]:
+    """The graph, given `make(agent, permission) -> runner`. `test_argv` is the verifier's gate;
+    `test_hint` is the same command as the agents should run it."""
     test_argv = test_argv or [sys.executable, "-m", "unittest"]
     return [
         Node("coordinator", make("coordinator", "read-only"), COORDINATOR, ["implementer"], can_finish=True),
         Node(
             "implementer",
-            ImplementerHandoff(make("implementer", "edit"), CHANGE),
-            IMPLEMENTER,
+            ImplementerHandoff(make("implementer", "edit"), change),
+            IMPLEMENTER_.replace("{test}", test_hint),
             ["verifier"],
             role="implementer",
             permission="edit",
@@ -75,7 +82,7 @@ def build(make: Callable[[str, str], Any], test_argv: list[str] | None = None) -
         Node(
             "verifier",
             VerifierHandoff(make("verifier", "read-only"), test_command=test_argv),
-            VERIFIER,
+            VERIFIER_.replace("{test}", test_hint),
             ["coordinator"],
             role="verifier",
         ),
