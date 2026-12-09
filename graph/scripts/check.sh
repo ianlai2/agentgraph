@@ -7,6 +7,6 @@ run uv run ruff check .
 run uv run ruff format --check .
 run uv run pyright
 run uv run lint-imports
-run uv run pytest
+run uv run pytest -rs --strict-skips
 if [ -f scripts/prove_tests.py ]; then run uv run python scripts/prove_tests.py; fi
 echo "all checks passed"

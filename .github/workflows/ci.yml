@@ -9,12 +9,14 @@ on:
   push:
     branches: [main]
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review, labeled]
+    types: [opened, synchronize, reopened, ready_for_review, labeled, edited]
 concurrency:
-  # A label other than full-ci gets its own group, so it neither cancels a running check nor reruns one.
+  # An edit, or a label other than full-ci, gets its own group: it runs only the report check and never
+  # cancels a running code check.
   group: >-
     ${{ github.workflow }}-${{ github.ref }}${{
-    github.event.action == 'labeled' && github.event.label.name != 'full-ci' && format('-{0}', github.run_id) || '' }}
+    (github.event.action == 'edited' || (github.event.action == 'labeled' && github.event.label.name != 'full-ci'))
+    && format('-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 permissions:
   contents: read
@@ -23,8 +25,10 @@ defaults:
     shell: bash
 jobs:
   changes:
-    # Decides what runs. Skipped (and so is everything after it) when the event is a label other than full-ci.
-    if: github.event.action != 'labeled' || github.event.label.name == 'full-ci'
+    # Decides what runs. Skipped (and so is everything after it) for an edit or a label other than full-ci.
+    if: >-
+      github.event.action != 'edited'
+      && (github.event.action != 'labeled' || github.event.label.name == 'full-ci')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -154,3 +158,20 @@ jobs:
           cache-dependency-glob: graph/uv.lock
       - name: repo-level tests (AGENTS.md, features/, skills)
         run: if [ -d tests/repo ]; then uv run --project graph pytest tests/repo; else echo "no repo tests yet"; fi
+
+  report:
+    # A PR report may say "Ready to merge: yes" only beside a green full CI run of the PR's head (C46).
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: check the report against its full CI run
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 scripts/check_report.py

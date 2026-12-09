@@ -43,7 +43,10 @@ node (path from the repo root), `ruff:` a lint rule in `graph/pyproject.toml`,
 | `agentgraph.core` knows nothing of runners, console, CLI, notify or serve | `importlinter:core is stdlib-only`; `test:graph/tests/test_guardrails.py::test_core_layering` |
 | `graph/` passes its own checks when copied out alone | `ci:vendored` |
 | Every test is shown failing on deliberately broken code | `script:graph/scripts/prove_tests.py`; `test:graph/tests/test_prove_tests.py::test_every_test_file_has_a_mutant_or_a_reason` |
-| Linux and Windows both pass | `ci:graph` |
+| Linux and Windows both pass; a test skips only where it is declared to, and an undeclared skip fails the run | `ci:graph`; `test:graph/tests/test_guardrails.py::test_an_undeclared_skip_fails_the_run` |
+| Tests wait on real time only within a reviewed per-file budget; anything else uses an event or a fixed clock | `test:graph/tests/test_guardrails.py::test_tests_wait_on_real_time_only_within_their_budget` |
+| CI cancels superseded runs, pushes run only for `main`, and the full set (Windows, vendored, docker) runs only when a PR is ready or labelled `full-ci` | `test:tests/repo/test_ci_cost.py::test_ci_keeps_its_cost_rules`; `test:tests/repo/test_ci_cost.py::test_the_rules_catch_the_workflow_that_ran_out_of_minutes` |
+| A PR report says "Ready to merge: yes" only beside a green full CI run of the PR's head | `ci:report`; `script:scripts/check_report.py`; `test:tests/repo/test_check_report.py::test_ready_without_a_full_run_is_refused`; `test:tests/repo/test_check_report.py::test_ready_needs_the_heads_run_green_on_every_full_job` |
 | The deploy image builds, answers `/healthz` and stops cleanly | `ci:docker`; `script:graph/scripts/docker_smoke.sh` |
 | Child agents never inherit API keys or session tokens | `test:graph/tests/runners/test_env.py::test_secrets_are_not_inherited_even_when_allowlisted`; `test:graph/tests/runners/test_env.py::test_a_real_child_sees_only_the_allowlist` |
 | Prompts never travel on the command line | `test:graph/tests/runners/test_cli_specs.py::test_prompt_goes_on_stdin_or_an_attached_file` |
