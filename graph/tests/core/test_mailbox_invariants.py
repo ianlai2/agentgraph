@@ -13,8 +13,8 @@ from pathlib import Path
 
 from hypothesis import HealthCheck, settings
 from hypothesis import event as _event
-from hypothesis.errors import InvalidArgument
 from hypothesis import strategies as st
+from hypothesis.errors import InvalidArgument
 from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, precondition, rule
 
 from agentgraph.core import Node, Orchestrator
@@ -108,6 +108,16 @@ class Mailbox(RuleBasedStateMachine):
             self.orc.control.set_status(run, status)
         except ValueError:
             pass
+
+    @precondition(lambda self: self.held)
+    @rule(i=st.integers(0, 9))
+    def cancel_a_held_run(self, i):
+        """Cancel a run while a worker still holds a batch of it, so its later failure is stale."""
+        run = self.held[i % len(self.held)][1]
+        try:
+            self.orc.control.set_status(run, "cancelled")
+        except ValueError:
+            assert self.run_status(run) not in LIVE  # only an ended run refuses
 
     @rule(seconds=st.sampled_from([0.5, 3.0, LEASE + 1]))
     def time_passes(self, seconds):
@@ -244,5 +254,19 @@ def test_stale_completion_after_reclaim_changes_nothing():
         m.complete(0, ["b"], True)  # asserts the refusal and that nothing changed
         m.complete(0, ["b"], False)  # the second worker's completion succeeds
         assert [r["status"] for r in m.rows()] == ["done", "queued"]
+    finally:
+        m.teardown()
+
+
+def test_a_failure_after_the_run_is_cancelled_changes_nothing():
+    """A worker fails a batch it claimed before the run was cancelled: the cancelled message stays."""
+    m = Mailbox()
+    try:
+        m.start("a")
+        m.claim("a")
+        m.steer(0, "cancelled")
+        m.fail(0, False)  # asserts the stale failure changed nothing
+        m.statuses_are_known_and_terminal_ones_never_change()
+        assert [r["status"] for r in m.rows()] == ["cancelled"]
     finally:
         m.teardown()

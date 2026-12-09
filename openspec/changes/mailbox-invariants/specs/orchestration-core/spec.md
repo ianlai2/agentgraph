@@ -16,6 +16,11 @@ Under any sequence of steering, claims, completions, failures and lease expiries
 - **WHEN** the first worker completes its batch
 - **THEN** the completion is refused as `lease_lost`, and no message, artifact or status changes
 
+#### Scenario: Failure after the run is cancelled
+- **GIVEN** a worker holds a batch and the run is then cancelled
+- **WHEN** the worker fails its batch without retry
+- **THEN** its messages stay `cancelled`, not `dead`
+
 #### Scenario: Random operation sequences
 - **GIVEN** a two-agent graph and the Hypothesis state machine
 - **WHEN** it runs its derandomized examples
