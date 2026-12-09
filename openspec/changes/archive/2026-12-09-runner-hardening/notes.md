@@ -29,6 +29,22 @@ check at the highest layer that works.
 - **Leftover: `Store.close()`.** `serve` did close both databases. The real gap was that every caller closed them one
   by one. `Orchestrator.close()` does both; every caller uses it.
 
+- **CI cost (steering, the user's request).** One commit on `terminal-runners` changes only `ci.yml`, merged up the
+  stack (`git merge`, not a rebase), so no reported SHA changed. Push runs only for `main`. A newer push cancels the
+  older run. A draft PR runs the Linux jobs only; the Windows leg, `vendored` and `docker` run when the PR is marked
+  ready, labelled `full-ci`, or on `main`. A push that changes only `openspec/**` or `*.md` skips the code jobs
+  (`graph/`, `features/`, `AGENTS.md` and the skill files count as code, because tests read them). The repo tests
+  moved to the `openspec` job, so they run on documentation-only pushes too, on Linux only. Checked with actionlint.
+  - **Known gap:** on a `synchronize` event only the pushed range is read. If a code push's run is cancelled by a
+    documentation-only push right after it, the newest head gets no code jobs. Opening, reopening, marking ready and
+    labelling read the whole PR, so add `full-ci` before relying on the result.
+
+## Still open (not in Change B's list)
+
+- `graph/agentgraph/runners/handoff.py:244`: the verifier's own `git rev-parse HEAD` (and the stripped-file listing)
+  runs in its checkout without the `.git` pointer check. Listed as open in #4's report. The checkout is created by
+  agentgraph and made read-only, so this is a gap in defence, not a known exploit. Sent to steering.
+
 ## What was not executed here
 
 - The Windows code paths: suspended start, `NtResumeProcess`, the job object, `QueryFullProcessImageNameW`, and the
@@ -94,3 +110,11 @@ Found while fixing, also not built:
 - Done: tasks 1.1 to 6.2. Every fix has a test seen failing first and a named mutant it kills.
 - Next: 6.3 (check-all, archive, push, draft PR with base `mailbox-invariants`).
 - Watch out: Windows paths are tested only against fakes (see above).
+
+## 2026-12-09 — verification and archive
+
+- Done: 6.3. Local `check-all` at `b9754a3` passed: 404 tests (5 skipped), 224 of 224 named mutants, 97 repo
+  tests; the log is `evidence/check-all-local.log`. `openspec validate --all --strict` passed. Archived.
+- After a review: mutants whose tests skip on Windows now run on POSIX only (a skip reads as "survived"); the orphan
+  tests now go through the Windows reader too; `metrics.json` is checked and read through one descriptor.
+- The repository is public (the user's decision, via steering). Evidence files were checked for paths and tokens.
