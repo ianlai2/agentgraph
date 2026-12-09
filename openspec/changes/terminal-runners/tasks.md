@@ -5,8 +5,8 @@ stays green after each task. Tick a task only when its test passes.
 
 ## 1. Tooling baseline
 
-- [ ] 1.1 Add `graph/pyproject.toml` (uv), with pytest, ruff, pyright and import-linter as dev dependencies. Test: `graph/tests/test_smoke.py` imports `agentgraph` and asserts that the version is set.
-- [ ] 1.2 Move the code into the self-contained `graph/` layout (design D1), with no behaviour change. Test: `tests/test_demo_scripted.py` runs the scripted demo graph to `done`.
+- [x] 1.1 Add `graph/pyproject.toml` (uv), with pytest, ruff, pyright and import-linter as dev dependencies. Test: `graph/tests/test_smoke.py` imports `agentgraph` and asserts that the version is set.
+- [x] 1.2 Move the code into the self-contained `graph/` layout (design D1), with no behaviour change. Test: `tests/test_demo_scripted.py` runs the scripted demo graph to `done`.
 - [ ] 1.3 Add the CI workflow (`.github/workflows/ci.yml`): `ruff check`, `ruff format --check`, `pyright`, `lint-imports`, `pytest`. Test: the workflow runs green on the branch.
 
 ## 2. Guardrails (lint first, to stop spread)

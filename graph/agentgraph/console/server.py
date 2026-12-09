@@ -13,6 +13,7 @@ process). Standalone, next to workers running elsewhere on the same machine:
 On a phone, open the URL once (or paste the token on the sign-in screen), then
 use "Add to Home Screen". Every /api call needs the token.
 """
+
 import argparse
 import hmac
 import json
@@ -24,7 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
 
-from agentgraph import HUMAN, Control, Store
+from agentgraph.core import HUMAN, Control, Store
 
 STATIC = Path(__file__).parent / "static"
 
@@ -57,16 +58,26 @@ class Console:
             rid = parts[2]
             return {
                 "run": (self.q("SELECT * FROM runs WHERE id=?", rid) or [None])[0],
-                "asks": self.q("SELECT id, sender, content FROM messages"
-                               " WHERE run_id=? AND recipient=? AND status='queued'", rid, HUMAN),
-                "events": self.q("SELECT ts, agent, kind, detail FROM events WHERE run_id=?"
-                                 " ORDER BY id DESC LIMIT 300", rid),
-                "messages": self.q("SELECT id, sender, recipient, status, attempts, error,"
-                                   " substr(content,1,300) content FROM messages WHERE run_id=?"
-                                   " ORDER BY id DESC LIMIT 300", rid),
-                "artifacts": self.q("SELECT key, author, updated, length(content) size,"
-                                    " substr(content,1,2000) content FROM artifacts WHERE run_id=?"
-                                    " ORDER BY updated DESC", rid),
+                "asks": self.q(
+                    "SELECT id, sender, content FROM messages WHERE run_id=? AND recipient=? AND status='queued'",
+                    rid,
+                    HUMAN,
+                ),
+                "events": self.q(
+                    "SELECT ts, agent, kind, detail FROM events WHERE run_id=? ORDER BY id DESC LIMIT 300", rid
+                ),
+                "messages": self.q(
+                    "SELECT id, sender, recipient, status, attempts, error,"
+                    " substr(content,1,300) content FROM messages WHERE run_id=?"
+                    " ORDER BY id DESC LIMIT 300",
+                    rid,
+                ),
+                "artifacts": self.q(
+                    "SELECT key, author, updated, length(content) size,"
+                    " substr(content,1,2000) content FROM artifacts WHERE run_id=?"
+                    " ORDER BY updated DESC",
+                    rid,
+                ),
             }
         return None
 

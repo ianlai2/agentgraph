@@ -2,6 +2,9 @@
 app = "agentgraph-change-me"      # must be globally unique on Fly
 primary_region = "iad"            # pick one near you: `fly platform regions`
 
+[build]
+  dockerfile = "Dockerfile"   # run `fly deploy` from graph/ with `-c deploy/fly.toml`
+
 [env]
   AGENTGRAPH_MODE = "scripted"    # switch to "live" once API keys are set as secrets
   AGENTGRAPH_DB = "/data/agentgraph.db"

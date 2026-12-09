@@ -16,18 +16,26 @@ Config (environment):
 Notifications carry the run id, the goal and the agent's question, never the
 console token.
 """
+
 import asyncio
 import json
 import os
 import sqlite3
 import urllib.request
 
-from agentgraph import HUMAN
+from .core import HUMAN
 
 
 class Notifier:
-    def __init__(self, db_path: str, topic: str, server: str = "https://ntfy.sh",
-                 public_url: str = "", token: str | None = None, interval: float = 2.0):
+    def __init__(
+        self,
+        db_path: str,
+        topic: str,
+        server: str = "https://ntfy.sh",
+        public_url: str = "",
+        token: str | None = None,
+        interval: float = 2.0,
+    ):
         self.db_path, self.topic, self.server = db_path, topic, server.rstrip("/")
         self.public_url, self.token, self.interval = public_url.rstrip("/"), token, interval
 
@@ -36,8 +44,13 @@ class Notifier:
         topic = os.environ.get("NTFY_TOPIC")
         if not topic:
             return None
-        return cls(db_path, topic, os.environ.get("NTFY_SERVER", "https://ntfy.sh"),
-                   os.environ.get("PUBLIC_URL", ""), os.environ.get("NTFY_TOKEN"))
+        return cls(
+            db_path,
+            topic,
+            os.environ.get("NTFY_SERVER", "https://ntfy.sh"),
+            os.environ.get("PUBLIC_URL", ""),
+            os.environ.get("NTFY_TOKEN"),
+        )
 
     def _db(self):
         db = sqlite3.connect(self.db_path)
@@ -45,12 +58,18 @@ class Notifier:
         return db
 
     def _send(self, title: str, message: str, priority: int, tags: list[str], run_id: str):
-        body = {"topic": self.topic, "title": title[:250], "message": message[:3500],
-                "priority": priority, "tags": tags}
+        body = {
+            "topic": self.topic,
+            "title": title[:250],
+            "message": message[:3500],
+            "priority": priority,
+            "tags": tags,
+        }
         if self.public_url:
             body["click"] = f"{self.public_url}/#{run_id}"
-        req = urllib.request.Request(self.server, data=json.dumps(body).encode(), method="POST",
-                                     headers={"Content-Type": "application/json"})
+        req = urllib.request.Request(
+            self.server, data=json.dumps(body).encode(), method="POST", headers={"Content-Type": "application/json"}
+        )
         if self.token:
             req.add_header("Authorization", f"Bearer {self.token}")
         with urllib.request.urlopen(req, timeout=10) as r:
@@ -60,15 +79,27 @@ class Notifier:
         db = self._db()
         try:
             out = []
-            for m in db.execute("SELECT m.id, m.run_id, m.sender, m.content, r.goal FROM messages m"
-                                " JOIN runs r ON r.id=m.run_id WHERE m.recipient=? AND m.id>? ORDER BY m.id",
-                                (HUMAN, last_msg)):
+            for m in db.execute(
+                "SELECT m.id, m.run_id, m.sender, m.content, r.goal FROM messages m"
+                " JOIN runs r ON r.id=m.run_id WHERE m.recipient=? AND m.id>? ORDER BY m.id",
+                (HUMAN, last_msg),
+            ):
                 last_msg = m["id"]
-                out.append((f"{m['sender']} needs you", f"{m['content']}\n\nRun: {m['goal']}", 4,
-                            ["raising_hand"], m["run_id"]))
-            for e in db.execute("SELECT e.id, e.run_id, e.kind, e.detail, r.goal FROM events e"
-                                " JOIN runs r ON r.id=e.run_id WHERE e.id>? AND e.agent='orchestrator'"
-                                " AND e.kind IN ('done','failed','stalled') ORDER BY e.id", (last_evt,)):
+                out.append(
+                    (
+                        f"{m['sender']} needs you",
+                        f"{m['content']}\n\nRun: {m['goal']}",
+                        4,
+                        ["raising_hand"],
+                        m["run_id"],
+                    )
+                )
+            for e in db.execute(
+                "SELECT e.id, e.run_id, e.kind, e.detail, r.goal FROM events e"
+                " JOIN runs r ON r.id=e.run_id WHERE e.id>? AND e.agent='orchestrator'"
+                " AND e.kind IN ('done','failed','stalled') ORDER BY e.id",
+                (last_evt,),
+            ):
                 last_evt = max(last_evt, e["id"])
                 prio, tag = (3, "white_check_mark") if e["kind"] == "done" else (4, "warning")
                 out.append((f"Run {e['kind']}: {e['goal'][:80]}", e["detail"] or "", prio, [tag], e["run_id"]))

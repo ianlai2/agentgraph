@@ -4,12 +4,13 @@ to swap in. Run:  python demo.py            (scripted, one run, prints the trace
                   python demo.py --serve    (workers stay up; drive runs from console.py)
                   python demo.py --live     (real providers; needs keys; combine with --serve)
 """
+
 import asyncio
 import os
 import random
 import sys
 
-from agentgraph import AgentInput, Limits, Node, Orchestrator
+from agentgraph.core import AgentInput, Limits, Node, Orchestrator
 
 
 class Scripted:
@@ -35,9 +36,13 @@ def planner(inp):
     if human and "code" in inp.artifacts:
         return {"notes": "relaying feedback", "send": [{"to": "coder", "content": f"CHANGES from human: {human[-1]}"}]}
     if "user" in senders:
-        return {"notes": "split work", "send": [
-            {"to": "researcher", "content": "Find prior art for the goal; write artifact `research`."},
-            {"to": "coder", "content": "Implement the goal; wait for `research` before finalizing."}]}
+        return {
+            "notes": "split work",
+            "send": [
+                {"to": "researcher", "content": "Find prior art for the goal; write artifact `research`."},
+                {"to": "coder", "content": "Implement the goal; wait for `research` before finalizing."},
+            ],
+        }
     if any("APPROVED" in m["content"] for m in inp.inbox):
         if "[approve]" in inp.goal:  # human-in-the-loop gate
             return {"notes": "asking human", "send": [{"to": "human", "content": "Reviewer approved `code`. Ship it?"}]}
@@ -46,20 +51,24 @@ def planner(inp):
 
 
 def researcher(inp):
-    return {"notes": "researched",
-            "artifacts": [{"key": "research", "content": "Use token-bucket; see RFC-ish notes."}],
-            "send": [{"to": "coder", "content": "Research ready in `research`."}]}
+    return {
+        "notes": "researched",
+        "artifacts": [{"key": "research", "content": "Use token-bucket; see RFC-ish notes."}],
+        "send": [{"to": "coder", "content": "Research ready in `research`."}],
+    }
 
 
 def coder(inp):
     if "research" not in inp.artifacts:
-        return {"notes": "need research first"}          # do nothing; a later ping wakes us
+        return {"notes": "need research first"}  # do nothing; a later ping wakes us
     rev = sum("CHANGES" in m["content"] for m in inp.inbox)
     version = int(inp.artifacts.get("code_version", "0")) + 1
     code = f"class RateLimiter:  # v{version}\n    ..." + ("\n    # handles burst" if rev else "")
-    return {"notes": f"wrote v{version}",
-            "artifacts": [{"key": "code", "content": code}, {"key": "code_version", "content": str(version)}],
-            "send": [{"to": "reviewer", "content": f"Please review `code` v{version}."}]}
+    return {
+        "notes": f"wrote v{version}",
+        "artifacts": [{"key": "code", "content": code}, {"key": "code_version", "content": str(version)}],
+        "send": [{"to": "reviewer", "content": f"Please review `code` v{version}."}],
+    }
 
 
 def reviewer(inp):
@@ -88,7 +97,8 @@ LIVE_DEFAULTS = {
 
 
 def live_graph():
-    from agentgraph import provider_from_spec
+    from agentgraph.legacy_providers import provider_from_spec
+
     specs = dict(LIVE_DEFAULTS)
     for pair in filter(None, os.environ.get("AGENTGRAPH_MODELS", "").split(",")):
         name, _, spec = pair.strip().partition("=")
@@ -98,15 +108,28 @@ def live_graph():
     p = {name: provider_from_spec(spec) for name, spec in specs.items()}
     print("live models: " + ", ".join(f"{k}={v}" for k, v in specs.items()))
     return [
-        Node("planner", p["planner"],
-             "You coordinate. Split the goal, delegate, and finish only after the reviewer approves.",
-             ["researcher", "coder", "human"], can_finish=True),
-        Node("researcher", p["researcher"],
-             "You research and summarize findings into artifacts.", ["coder", "planner"]),
-        Node("coder", p["coder"],
-             "You write code into the `code` artifact and ask the reviewer to check it.", ["reviewer", "planner"]),
-        Node("reviewer", p["reviewer"],
-             "You review code. Reply CHANGES with specifics, or APPROVED to the planner.", ["coder", "planner"]),
+        Node(
+            "planner",
+            p["planner"],
+            "You coordinate. Split the goal, delegate, and finish only after the reviewer approves.",
+            ["researcher", "coder", "human"],
+            can_finish=True,
+        ),
+        Node(
+            "researcher", p["researcher"], "You research and summarize findings into artifacts.", ["coder", "planner"]
+        ),
+        Node(
+            "coder",
+            p["coder"],
+            "You write code into the `code` artifact and ask the reviewer to check it.",
+            ["reviewer", "planner"],
+        ),
+        Node(
+            "reviewer",
+            p["reviewer"],
+            "You review code. Reply CHANGES with specifics, or APPROVED to the planner.",
+            ["coder", "planner"],
+        ),
     ]
 
 
@@ -117,8 +140,11 @@ async def main():
         for f in (db, db + "-wal", db + "-shm"):
             if os.path.exists(f):
                 os.remove(f)
-    orc = Orchestrator(live_graph() if live else scripted_graph(), db,
-                       Limits(lease_seconds=300 if live else 2, poll_seconds=0.5, retry_base=2.0 if live else 0.1))
+    orc = Orchestrator(
+        live_graph() if live else scripted_graph(),
+        db,
+        Limits(lease_seconds=300 if live else 2, poll_seconds=0.5, retry_base=2.0 if live else 0.1),
+    )
     orc.start()
     if "--serve" in sys.argv:  # keep workers up; start and steer runs from console.py
         print("workers running; start runs from the console. Ctrl-C to stop.")

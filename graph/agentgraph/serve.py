@@ -12,14 +12,15 @@ Environment:
   NTFY_TOPIC, NTFY_SERVER, NTFY_TOKEN   see notify.py
   ANTHROPIC_API_KEY / OPENAI_API_KEY / GEMINI_API_KEY   live mode, per provider used
 """
+
 import asyncio
 import os
 import signal
 
-from agentgraph import Limits, Orchestrator
-from console import Console, load_or_create_token
-from demo import live_graph, scripted_graph
-from notify import Notifier
+from .console.server import Console, load_or_create_token
+from .core import Limits, Orchestrator
+from .examples.demo_graph import live_graph, scripted_graph
+from .notify import Notifier
 
 
 def load_env_file(path: str = "agentgraph.env"):
@@ -34,24 +35,28 @@ def load_env_file(path: str = "agentgraph.env"):
 
 
 async def main():
-    load_env_file(os.path.join(os.path.dirname(os.path.abspath(__file__)), "agentgraph.env"))
+    load_env_file(os.environ.get("AGENTGRAPH_ENV", "agentgraph.env"))
     mode = os.environ.get("AGENTGRAPH_MODE", "scripted")
     db = os.path.abspath(os.environ.get("AGENTGRAPH_DB", "data/agentgraph.db"))
     os.makedirs(os.path.dirname(db), exist_ok=True)
     host, port = os.environ.get("HOST", "127.0.0.1"), int(os.environ.get("PORT", "8765"))
 
     live = mode == "live"
-    orc = Orchestrator(live_graph() if live else scripted_graph(), db,
-                       Limits(lease_seconds=300 if live else 5, poll_seconds=1.0,
-                              retry_base=2.0 if live else 0.2))
+    orc = Orchestrator(
+        live_graph() if live else scripted_graph(),
+        db,
+        Limits(lease_seconds=300 if live else 5, poll_seconds=1.0, retry_base=2.0 if live else 0.2),
+    )
     orc.start()
 
     token = load_or_create_token(os.path.dirname(db))
     Console(db, token).serve(host, port, background=True)
     shown = os.environ.get("PUBLIC_URL") or f"http://{host}:{port}"
     print(f"agentgraph [{mode}] db={db}")
-    print(f"console: {shown}   (sign in with the token"
-          + (" in MONITOR_TOKEN)" if os.environ.get("MONITOR_TOKEN") else f": {token})"))
+    print(
+        f"console: {shown}   (sign in with the token"
+        + (" in MONITOR_TOKEN)" if os.environ.get("MONITOR_TOKEN") else f": {token})")
+    )
 
     tasks = []
     notifier = Notifier.from_env(db)
