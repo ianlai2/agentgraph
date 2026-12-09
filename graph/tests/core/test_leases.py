@@ -1,6 +1,7 @@
 """3.2 Leases are renewed by a heartbeat while work continues, and fenced."""
 
 import asyncio
+import threading
 import time
 
 from agentgraph.core import Node
@@ -65,8 +66,10 @@ def test_stale_worker_cannot_complete_reclaimed_work(make_orc):
 
 def test_lost_lease_cancels_the_runner(make_orc):
     seen = {}
+    running = threading.Event()  # set once the worker holds the lease: the steal must come after it
 
     def waits(inp, ctx):
+        running.set()
         deadline = time.time() + 5
         while not ctx.cancelled() and time.time() < deadline:
             time.sleep(0.02)
@@ -76,8 +79,16 @@ def test_lost_lease_cancels_the_runner(make_orc):
     orc = make_orc([Node("a", FnRunner(waits), "", can_finish=True)], lease_seconds=0.3, max_attempts=1)
 
     async def steal(orc, run_id):
-        await asyncio.sleep(0.2)  # another worker takes the lease (simulated reclaim)
-        orc.store.db.execute("UPDATE messages SET attempts=attempts+1 WHERE run_id=?", (run_id,))
+        # [flaky-test] C41: a fixed sleep raced the claim on slow CI; the steal then bumped a queued message.
+        for _ in range(200):
+            if running.is_set():
+                break
+            await asyncio.sleep(0.02)
+        assert running.is_set(), "the worker never started"
+        stolen = orc.store.db.execute(
+            "UPDATE messages SET attempts=attempts+1 WHERE run_id=? AND status='leased'", (run_id,)
+        ).rowcount
+        assert stolen == 1  # another worker takes the lease (simulated reclaim)
 
     async def go():
         orc.start()
