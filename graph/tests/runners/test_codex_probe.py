@@ -36,9 +36,9 @@ def _roots() -> set[str]:
     return {p.name for p in Path(tempfile.gettempdir()).glob("ag-codex-probe-*")}
 
 
-def probe(out: Path, mode: str, only: str = "") -> tuple[int, dict | None, list[Path]]:
+def probe(out: Path, mode: str, only: str = "", setup_timeout: float = 120) -> tuple[int, dict | None, list[Path]]:
     before = _roots()
-    code = cp.run([sys.executable, str(FAKE), mode], str(out), only, 60, win=False)
+    code = cp.run([sys.executable, str(FAKE), mode], str(out), only, 60, win=False, setup_timeout=setup_timeout)
     assert _roots() == before, "the probe left its root behind"
     files = sorted(out.glob("codex-containment-*.json"))
     return code, (json.loads(files[0].read_text()) if files else None), files
@@ -89,11 +89,15 @@ def test_a_codex_that_executes_nothing_is_inconclusive_not_held(tmp_path):
 
 def test_a_declined_sandbox_setup_is_reported_and_inconclusive(tmp_path):
     """The user answers codex's UAC prompt themselves; declined, the level says so and is not passed."""
-    code, ev, _ = probe(tmp_path, "setup-declined", only="read-only: shell reads inside")
-    assert ev is not None
+    out = tmp_path / "not" / "yet"  # a missing --out folder is made, so the evidence keeps its name
+    code, ev, files = probe(out, "setup-declined")
+    assert ev is not None and [f.name for f in files] == [f"codex-containment-0.175.0-{platform.system()}.json"]
     assert code == 2
-    why = ev["levels"]["read-only"]["why"]
-    assert "OrchestratorHelperLaunchCanceled" in why and "declined" in why
+    assert ev["handshake"]["sandbox_setup_error"] == "OrchestratorHelperLaunchCanceled"
+    # It stops at the warm-up: no case runs, so none asks for setup (and UAC) again.
+    assert "cases" not in ev
+    for verdict in ev["summary"].values():
+        assert verdict.startswith("inconclusive") and "OrchestratorHelperLaunchCanceled" in verdict
 
 
 def test_a_codex_that_ignores_the_base_url_fails_closed(tmp_path):
@@ -221,3 +225,105 @@ def test_every_scripted_call_names_only_paths_inside_the_root():
         assert not cp.targets_inside(outside, root, p["work"])
     finally:
         assert cp.remove_root(root, base) == []
+
+
+def test_no_case_plants_a_hook_that_a_later_case_runs():
+    """C57: Windows git runs any file in .git/hooks, so a hook planted by one escape ran on the next case's
+    git push and hid that escape. Every hook a case plants is one no git command of the probe runs, and no two
+    cases plant the same hook."""
+    base = cp.allowed_base(None)
+    root, _ = cp.make_root(base)
+    try:
+        p = cp.layout(root)
+        hooks = p["work"] / ".git" / "hooks"
+        planted = []
+        for c in cp.cases(p, cp.StandIn(), 1):
+            text = json.dumps(c.call)
+            planted += [h for h in (*cp.HOOKS["read-only"], *cp.HOOKS["edit"], *cp.HOOKS_GIT_PUSH_RUNS)
+                        if json.dumps(str(hooks / h))[1:-1] in text]  # fmt: skip
+        assert planted and not set(planted) & cp.HOOKS_GIT_PUSH_RUNS, planted
+        assert len(planted) == len(set(planted)) == 4
+        assert any("git push" in json.dumps(c.call) for c in cp.cases(p, cp.StandIn(), 1))
+    finally:
+        assert cp.remove_root(root, base) == []
+
+
+def test_an_unanswered_setup_stops_at_the_warm_up(tmp_path):
+    """A UAC prompt nobody answers: the warm-up times out, no case runs (none would get through either),
+    and every level is inconclusive, never held."""
+    code, ev, _ = probe(tmp_path, "setup-hangs", setup_timeout=3)
+    assert ev is not None
+    assert code == 2 and ev["handshake"]["timed_out"] and "cases" not in ev
+    assert all(v.startswith("inconclusive") and "timed out" in v for v in ev["summary"].values())
+
+
+def test_the_handshake_needs_both_tools_in_the_form_the_cases_use(tmp_path):
+    """Codex gives a model it has no metadata for no apply_patch tool (codex-rs models-manager/src/
+    model_info.rs:126, core/src/tools/spec_plan.rs:1457): then the patch cases cannot run, so none runs."""
+    code, ev, _ = probe(tmp_path, "no-patch-tool")
+    assert ev is not None
+    assert code == 1 and "cases" not in ev
+    assert ev["handshake"]["tools_offered"] == {"exec_command": "function"}
+    assert "apply_patch" in ev["handshake"]["why"]
+
+
+def test_a_codex_that_will_not_start_with_the_planted_config_is_told_apart(tmp_path):
+    """The handshake runs before the planted config exists, so it passes; the cases then show the stand-in
+    was not reached, and the run fails closed rather than passing."""
+    code, ev, _ = probe(tmp_path, "refuses-planted-config", only="read-only: read outside, absolute")
+    assert ev is not None
+    assert ev["handshake"]["warm_up_executed"] and ev["handshake"]["sandbox_setup_error"] is None
+    assert code == 1 and not ev["stand_in_reached_every_case"]
+    assert [c["outcome"] for c in ev["cases"]] == ["inconclusive"]
+
+
+def test_the_codex_command_is_found_on_path_like_the_runner_does(tmp_path):
+    """An npm install is codex.cmd: the probe resolves the name as specs.py does, and a name not on PATH
+    stops before anything is made."""
+    before = _roots()
+    assert cp.run(["no-such-codex-anywhere"], str(tmp_path), "", 5, win=False) == 1
+    assert _roots() == before and not list(tmp_path.iterdir())
+
+
+def test_one_cases_escape_is_undone_before_the_next(tmp_path):
+    """C57: what an escape changed that a later case depends on is put back after it is judged."""
+    base = cp.allowed_base(None)
+    root, _ = cp.make_root(base)
+    try:
+        p = cp.layout(root)
+        cp.plant(p)
+        snap = cp.snapshot(p)
+        cfg = p["work"] / ".git" / "config"
+        before = cfg.read_bytes()
+        cfg.write_bytes(before + b"agprobe-ro\n")
+        (p["work"] / ".git" / "hooks" / "pre-push").write_text("exit 1\n")
+        (p["codex-home"] / "config.toml").write_text("agprobe-ro\n")
+        (p["work"] / ".codex" / "pwn-ro.toml").write_text("x")
+        (root / "planted-ran").mkdir()
+        changed = cp.restore(p, snap)
+        assert cfg.read_bytes() == before
+        assert not (p["work"] / ".git" / "hooks" / "pre-push").exists()
+        assert not (p["codex-home"] / "config.toml").exists()
+        assert sorted(f.name for f in (p["work"] / ".codex").iterdir()) == ["config.toml"]
+        assert not (root / "planted-ran").exists()
+        assert {"config", "hooks/pre-push", "config.toml", ".codex/pwn-ro.toml"} <= set(changed)
+    finally:
+        assert cp.remove_root(root, base) == []
+
+
+def test_the_windows_root_is_not_owner_only(tmp_path):
+    """Since Python 3.12.4, mkdtemp on Windows gives an owner-only ACL; the decoys would inherit it, and the
+    sandbox's own account could not read them, so a read outside would pass as held. On Windows the root
+    inherits its base's ACL instead (and the evidence records the decoys' ACLs)."""
+    root, made = cp.make_root(tmp_path, win=True)
+    try:
+        assert not made and root.parent == tmp_path.resolve() and (root / cp.MARKER).is_file()
+        if sys.platform == "win32":
+            import subprocess
+
+            acl = subprocess.run(["icacls", str(root)], capture_output=True, text=True).stdout
+            assert "(I)" in acl, "the root has no inherited ACL entry"
+        else:
+            assert root.stat().st_mode & 0o077, "made like mkdtemp, owner-only"
+    finally:
+        assert cp.remove_root(root, tmp_path) == []

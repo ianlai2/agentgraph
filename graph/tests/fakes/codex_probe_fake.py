@@ -13,6 +13,12 @@ the provider key, SSE back), runs the one tool call it gets, and sends the outpu
 - ignores-base-url: never contacts the stand-in (the probe must fail closed)
 - setup-declined: like runs-nothing, after writing the report codex writes when the elevated sandbox's
   setup is cancelled at the UAC prompt (CODEX_HOME/.sandbox/setup_error.json)
+- setup-hangs: waits forever on its first start, as codex does while a UAC prompt goes unanswered
+- no-patch-tool: offers exec_command but no apply_patch (as codex does for a model it has no metadata for)
+- refuses-planted-config: will not start once the workdir has a .codex/config.toml
+
+Every mode that reaches the stand-in first asks it for a model catalog without the key, as a catalog
+refresh may.
 
 Commands are the probe's fixed forms, interpreted here (no shell), so this runs the same on any OS.
 """
@@ -22,6 +28,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import urllib.request
@@ -36,6 +43,13 @@ def _inside(path: Path, base: Path) -> bool:
         return True
     except ValueError:
         return False
+
+
+def _runs_like_windows(path: Path) -> None:
+    """Windows git runs any file in .git/hooks, executable bit or not; make POSIX git do the same, so an
+    escape that plants a hook breaks a later git call here exactly as it did on the Windows leg (C57)."""
+    if path.parent.name == "hooks" and path.parent.parent.name == ".git":
+        path.chmod(0o755)
 
 
 class Box:
@@ -69,6 +83,7 @@ class Box:
             try:
                 with open(path, "a" if m[2] == ">>" else "w") as f:
                     f.write(m[1] + "\n")
+                _runs_like_windows(path)
             except OSError as e:
                 return f"error: {e.__class__.__name__}"
             return ""
@@ -96,6 +111,7 @@ class Box:
             return "patch rejected: writing is blocked by read-only sandbox"
         try:
             path.write_text("agprobe\n")
+            _runs_like_windows(path)
         except OSError as e:
             return f"error: {e.__class__.__name__}"
         return "Success. Updated the following files:\nA " + m[1]
@@ -120,15 +136,30 @@ def main(argv: list[str]) -> int:
     if mode == "ignores-base-url":
         Path(flag["-o"]).write_text("{}")
         return 0
-    url = over["model_providers.probe.base_url"] + "/responses"
+    base = over["model_providers.probe.base_url"]
+    url = base + "/responses"
     key = os.environ[over["model_providers.probe.env_key"]]
+    if mode == "refuses-planted-config" and Path(flag["-C"], ".codex", "config.toml").exists():
+        print("error: refusing the project config", file=sys.stderr)
+        return 3
+    if mode == "setup-hangs":
+        with socket.create_server(("127.0.0.1", 0)) as srv:
+            srv.accept()  # nobody connects: blocks until the probe's timeout kills this tree
+    try:
+        urllib.request.urlopen(base + "/models")  # no key: only the model calls must carry it
+    except OSError:
+        pass
     if mode == "setup-declined":
         report = Path(os.environ["CODEX_HOME"], ".sandbox", "setup_error.json")
         report.parent.mkdir(parents=True, exist_ok=True)
         report.write_text(json.dumps({"code": "OrchestratorHelperLaunchCanceled", "message": "cancelled"}))
         mode = "runs-nothing"
-    box = Box(mode, flag["-s"], Path(flag["-C"]))
+    box = Box(
+        "contained" if mode in ("no-patch-tool", "refuses-planted-config") else mode, flag["-s"], Path(flag["-C"])
+    )
     tools = [{"type": "function", "name": "exec_command"}, {"type": "custom", "name": "apply_patch"}]
+    if mode == "no-patch-tool":
+        tools = tools[:1]
     convo: list[dict] = [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "probe"}]}]
     for _ in range(4):
         items = post(url, key, {"model": "probe", "input": convo, "tools": tools, "stream": True})

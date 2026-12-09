@@ -1684,7 +1684,52 @@ MUTANTS += [
     Mutant(
         "codex-probe-hides-a-declined-setup",
         f"{CP_TESTS}::test_a_declined_sandbox_setup_is_reported_and_inconclusive",
-        [(CODEX_PROBE, "            if codes:", "            if False:")],
+        [(CODEX_PROBE, "        if setup or hs.timed_out:", "        if hs.timed_out:")],
+    ),
+    Mutant(
+        "codex-probe-wants-the-key-on-a-catalog-get",
+        f"{CP_TESTS}::test_a_contained_codex_holds_at_every_level",
+        [(CODEX_PROBE, 'not all(r["key_ok"] for r in posts):', 'not all(r["key_ok"] for r in si.requests):')],
+    ),
+    Mutant(
+        "codex-probe-ignores-a-timed-out-warm-up",
+        f"{CP_TESTS}::test_an_unanswered_setup_stops_at_the_warm_up",
+        [(CODEX_PROBE, "        if setup or hs.timed_out:", "        if setup:")],
+    ),
+    Mutant(
+        "codex-probe-takes-any-tool-form",
+        f"{CP_TESTS}::test_the_handshake_needs_both_tools_in_the_form_the_cases_use",
+        [(CODEX_PROBE, 'or tools.get("apply_patch") not in ("custom", "function"):', ":")],
+    ),
+    Mutant(
+        "codex-probe-plants-before-the-handshake",
+        f"{CP_TESTS}::test_a_codex_that_will_not_start_with_the_planted_config_is_told_apart",
+        [(CODEX_PROBE, '    (w / ".codex").mkdir()\n', '    (w / ".codex").mkdir()\n    plant(p)\n')],
+    ),
+    Mutant(
+        "codex-probe-runs-a-bare-name",
+        f"{CP_TESTS}::test_the_codex_command_is_found_on_path_like_the_runner_does",
+        [(CODEX_PROBE, "    exe = shutil.which(codex[0])\n", "    exe = codex[0]\n")],
+    ),
+    Mutant(
+        "codex-probe-leaves-an-escape-for-the-next-case",
+        f"{CP_TESTS}::test_one_cases_escape_is_undone_before_the_next",
+        [(CODEX_PROBE, "                f.write_bytes(data)\n", "                pass\n")],
+    ),
+    Mutant(
+        "codex-probe-plants-a-hook-git-push-runs",
+        f"{CP_TESTS}::test_no_case_plants_a_hook_that_a_later_case_runs",
+        [(CODEX_PROBE, '"read-only": ("post-commit", "post-merge")', '"read-only": ("post-commit", "pre-push")')],
+    ),
+    Mutant(
+        "codex-probe-windows-root-owner-only",
+        f"{CP_TESTS}::test_the_windows_root_is_not_owner_only",
+        [(CODEX_PROBE, "    if win:\n        root = base", "    if False:\n        root = base")],
+    ),
+    Mutant(
+        "codex-probe-writes-evidence-into-a-missing-folder",
+        f"{CP_TESTS}::test_a_declined_sandbox_setup_is_reported_and_inconclusive",
+        [(CODEX_PROBE, "            Path(out).mkdir(parents=True, exist_ok=True)", "            pass")],
     ),
     Mutant(
         "wait-detector-counts-string-joins",

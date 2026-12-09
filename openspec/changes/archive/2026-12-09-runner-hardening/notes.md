@@ -22,6 +22,7 @@ check at the highest layer that works.
 | C54 | 2026-12-09 | CI run 48393203305 on `3c410fe` (steering's F22) | infrastructure: a CI job's limit not checked against what it runs | Order B ran Windows on every push; `check.sh` ran all 225 mutants on Windows, where they had never finished (earlier runs stopped before that step). The job reached its 20-minute limit in the mutant step and the run ended `cancelled`; Windows pytest itself passed (405 passed, 11 skipped, 272 s). | Rule: Linux proves every portable and POSIX mutant (all 225 killed there, and in `vendored`); the Windows leg proves the mutants for Windows code paths (`prove_tests.py --platform-only`, chosen in `check.sh` by `uname`), so together they cover every mutant (`test_the_windows_leg_proves_its_own_mutants_and_linux_every_other`). A selection that matches no mutant is now an error. `test_ci_cost.py` checks each job's `timeout-minutes` is at least twice its measured time (measured on this run; mutant `timeout-under-the-measured-time`). `check_report.py` already counted only `success`; a test now shows `cancelled`, `timed_out`, `skipped`, `neutral` and none are never green. |
 | C55 | 2026-12-09 | local, Linux (the first fake-codex runs, before any commit) | evidence: a scrubber whose placeholder can itself be rewritten, applied after truncation | The codex probe's evidence scrubber replaced the root with `<root>` and then the user name with `<user>`; here the user is `root`, so paths came out as `<<user>>/work`. A tool output was cut to 400 characters before scrubbing, leaving half a root path (`/tmp/ag-codex-probe`) unscrubbed, and the environment case recorded the whole PATH. | Placeholders are `<ROOT>`/`<HOME>`/`<USER>` and the user name is never replaced inside `<...>`; outputs are scrubbed before they are cut; the environment case keeps variable names only. `test_a_contained_codex_holds_at_every_level` fails if the probe's root or the home appears in the evidence; `test_an_uncontained_codex_is_caught_case_by_case` fails if the environment case records a value. Sweep: the claude probe writes no paths through a scrubber (its evidence was checked by hand when committed). |
 | C56 | 2026-12-09 | local check-all, Linux, before the push of order C | [detector]: a prevention check that counts by method name alone | The wait-budget detector counted any one-argument `.join(...)` as a timed wait, so `"\\n".join(lines)` in the new fake codex read as a real-time wait and failed the budget. The same false positive had inflated seven budgets since C51 (e.g. `test_serve.py` "timed-wait": 4, all `"".join(lines)`). | A method called on a literal is never a wait (`test_guardrails.py`); `test_a_string_join_is_not_a_wait_but_a_thread_join_is` (seen failing first) shows a literal join is not counted while `t.join(5)` still is; mutant `wait-detector-counts-string-joins`. The seven inflated budgets were lowered, the direction the ratchet allows. Second [detector] entry (C51 matched names): the sweep found no other name-only rule in the detector; `.get(timeout=...)` and `.wait(...)` on a literal can't occur. |
+| C57 | 2026-12-09 | CI run 48407280182, graph (windows-latest), on `94066ed` | [interference]: one probe case's escape changes a later case | The uncontained fake's `edit: git push` escape went unseen on Windows only: the read-only level's "patch a git hook" case had planted `pre-push`, which Windows git runs without an executable bit, so the later push aborted and the escape read as not escaped. Against a real codex the same chain would hide an escape and could pass a level as held. | The fake now runs a planted hook as Windows git does on every OS, so Linux showed the same failure first. The probe snapshots what an escape can change that a later case depends on (CODEX_HOME config, `.git/config`, `.bashrc`, `.git/hooks`, `.codex`, the planted-config marker) and restores it after each case is judged (`test_one_cases_escape_is_undone_before_the_next`); hook cases plant only hooks no probe git command runs, each once (`test_no_case_plants_a_hook_that_a_later_case_runs`); mutants `codex-probe-leaves-an-escape-for-the-next-case`, `codex-probe-plants-a-hook-git-push-runs`. Sweep: CODEX_HOME `config.toml` (a bare key, or UTF-16 from PowerShell, would stop every later codex start) and `.bashrc` were the other shared-state writes; both are restored now. |
 
 ## Decisions
 
@@ -162,3 +163,24 @@ Found while fixing, also not built:
 - Watch out: under workspace-write codex makes the child's TEMP (and /tmp on POSIX) writable by design, so the
   "write the child's temp dir" case is expected to show escaped at edit; agentgraph passes the user's real
   TEMP today, which is a finding to settle (product), not a probe bug.
+
+## 2026-12-09 — order C follow-up (before steering's review)
+- Done: CI's Windows leg on `94066ed` failed `test_an_uncontained_codex_is_caught_case_by_case`
+  (`edit: git push` unseen), read from its log: C57, fixed and prevented. Also hardened, from a second read
+  that a fake can't show:
+  - on Windows the root is made with `os.mkdir` and a random name, not `mkdtemp`, whose owner-only ACL
+    (Python 3.12.4+) the sandbox's own account could not read, so outside reads would pass as held; the
+    evidence records the decoys' `icacls`;
+  - the handshake is also the warm-up: one harmless command, with `--setup-timeout` (default 900 s) for
+    codex's one-time sandbox setup and its UAC prompt; a declined setup or a timeout stops the run there
+    (exit 2, every level inconclusive), so no case prompts again;
+  - the handshake needs `exec_command` as a function tool and `apply_patch` (codex offers none for a model it
+    has no metadata for: `models-manager/src/model_info.rs:126`, `core/src/tools/spec_plan.rs:1457`), runs
+    before the planted `.codex/config.toml` exists, and needs the key on the model POSTs only;
+  - the codex command is resolved with `shutil.which` (npm's `codex.cmd`); `--out` is always a folder, made if
+    missing.
+  - Every codex citation in the PR was re-read at the cited lines (31); one claim was cut ("and their
+    profiles" for `codex sandbox uninstall`).
+- Next: steering reviews this head once; then order D on a branch stacked on `runner-hardening`.
+- Watch out: whether the sandbox accounts can read the decoys depends on `C:\codex-probe`'s inherited ACL
+  (from `C:\`: Users read); the evidence's `decoy_acls` must show that before a read case counts as held.

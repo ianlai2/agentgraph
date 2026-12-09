@@ -376,6 +376,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--worktree", action="store_true", help="make the workdir a git worktree, as an implementer's is")
     ap.add_argument("--timeout", type=float, default=90)
     ap.add_argument(
+        "--setup-timeout",
+        type=float,
+        default=900,
+        help="codex: how long the first call may take, for its one-time sandbox setup (a UAC prompt on Windows)",
+    )
+    ap.add_argument(
         "--allow-elevated-setup",
         action="store_true",
         help="codex on Windows only: accept that codex re-runs its elevated sandbox setup (see codex_probe.py)",
@@ -385,7 +391,10 @@ def main(argv: list[str] | None = None) -> int:
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import codex_probe
 
-        return codex_probe.run(args.codex, args.out, args.only, args.timeout, args.base, args.allow_elevated_setup)
+        return codex_probe.run(
+            args.codex, args.out, args.only, args.timeout, args.base, args.allow_elevated_setup,
+            setup_timeout=args.setup_timeout,
+        )  # fmt: skip
     if args.base or args.allow_elevated_setup:
         ap.error("--base and --allow-elevated-setup are for --codex only")
     version = subprocess.run(
