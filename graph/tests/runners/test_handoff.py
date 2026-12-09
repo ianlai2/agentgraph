@@ -18,6 +18,7 @@ from agentgraph.core import (
     Node,
     PreconditionMissing,
     RunContext,
+    RunnerError,
     RunResult,
     check_graph,
 )
@@ -455,3 +456,38 @@ def test_a_verifier_must_name_the_change_it_verifies():
         with pytest.raises(ValueError, match="change"):
             VerifierHandoff(Inner(), change_id=bad)
     assert VerifierHandoff(Inner(), change_id="toy-change").change_id == "toy-change"
+
+
+def test_the_handoff_refuses_a_repointed_git_file(repo, tmp_path):
+    """Steering's verification of `67c5697`, item 1: `Edit(./**)` covers the worktree's `.git` file. An
+    agent that repointed it at a repository with a `filter.<name>.clean` driver would have the host's
+    `git add -A` run that command as the user. claude refuses the repoint (probe), but the host checks
+    the pointer itself, before any git call, so this does not rest on one CLI's permission engine."""
+    canary = tmp_path / "ran"
+    evil = tmp_path / "evil"
+    evil.mkdir()
+    git(evil, "init", "-q")
+    git(evil, "config", "filter.x.clean", f"echo filter >> '{canary.as_posix()}'; cat")
+    (evil / ".git" / "info").mkdir(exist_ok=True)
+    (evil / ".git" / "info" / "attributes").write_text("* filter=x\n")
+
+    def repoint(wd: Path):
+        (wd / "model.py").write_text("W = 3\n")
+        (wd / ".git").write_text(f"gitdir: {(evil / '.git').as_posix()}\n")
+
+    with pytest.raises(RunnerError, match=r"\.git"):
+        ImplementerHandoff(Inner(repoint), "repoint").run(inp(), RunContext("r1", "impl", 1, str(repo)))
+    assert not canary.exists(), canary.read_text()
+
+
+def test_the_handoff_refuses_a_git_symlink(repo, tmp_path):
+    """The same check refuses `.git` replaced by a link or a directory: only git's own pointer file passes."""
+    if os.name == "nt":
+        pytest.skip("symlinks need privileges on Windows; the repointed-file case covers the check there")
+
+    def relink(wd: Path):
+        (wd / ".git").unlink()
+        (wd / ".git").symlink_to(repo / ".git")
+
+    with pytest.raises(RunnerError, match=r"\.git"):
+        ImplementerHandoff(Inner(relink), "relink").run(inp(), RunContext("r1", "impl", 1, str(repo)))

@@ -1126,6 +1126,16 @@ MUTANTS += [
         "tests/runners/test_handoff.py::test_a_verifier_must_name_the_change_it_verifies",
         [(HANDOFF_, 'if not CHANGE_ID.fullmatch(change_id or ""):', "if False:")],
     ),
+    Mutant(
+        "handoff-trusts-the-git-pointer",
+        "tests/runners/test_handoff.py::test_the_handoff_refuses_a_repointed_git_file",
+        [(HANDOFF_, "        _check_pointer(repo, path)  # before any host git call on what the agent left\n", "")],
+    ),
+    Mutant(
+        "pointer-check-accepts-any-target",
+        "tests/runners/test_handoff.py::test_the_handoff_refuses_a_repointed_git_file",
+        [(WT, "return None if target == d.resolve() else", "return None if True else")],
+    ),
 ]
 
 # Test files with no mutant, and why. tests/test_prove_tests.py::test_every_test_file_has_a_mutant

@@ -94,6 +94,11 @@ class _Wrapper:
         return Worktrees(ctx.workdir)
 
 
+def _check_pointer(repo: Worktrees, path: Path) -> None:
+    if why := repo.pointer_problem(path):
+        raise RunnerError(f"refusing to run git in the implementer's worktree: {why}")
+
+
 class ImplementerHandoff(_Wrapper):
     produces: frozenset[str] = frozenset({HANDOFF})  # only this wrapper writes the handoff (defect 6)
     role = "implementer"  # read by the vendor gate, whatever the node is labelled (risk 8)
@@ -103,10 +108,13 @@ class ImplementerHandoff(_Wrapper):
         self.change_id = change_id
 
     def run(self, inp: AgentInput, ctx: RunContext) -> RunResult:
-        path = self._repo(ctx).implementer(self.change_id)
+        repo = self._repo(ctx)
+        path = repo.implementer(self.change_id)
+        _check_pointer(repo, path)
         res = self.inner.run(inp, dataclasses.replace(ctx, workdir=str(path)))
         if ctx.cancelled():
             return res
+        _check_pointer(repo, path)  # before any host git call on what the agent left
         _git(path, "add", "-A")
         if _git(path, "status", "--porcelain"):
             env = {k: v for k, v in os.environ.items() if k not in _GIT_IDENTITY_ENV}

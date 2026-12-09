@@ -98,6 +98,30 @@ class Worktrees:
         self._remember(path)
         return path
 
+    def pointer_problem(self, worktree: str | Path) -> str | None:
+        """Why the worktree's `.git` is not git's own pointer to this repo's admin directory for it, or None.
+
+        An agent can edit `.git` (it is a file in its workdir). Repointed at another repository, a host
+        git call there would run that repository's filters as the user (steering, verification of
+        `67c5697`, item 1). Checked by reading files, so no git runs on an unchecked pointer."""
+        wt = Path(worktree)
+        dotgit = wt / ".git"
+        if dotgit.is_symlink() or not dotgit.is_file():
+            return f"{dotgit} is not git's pointer file"
+        m = re.fullmatch(r"gitdir: (.+?)\r?\n?", dotgit.read_text(errors="replace"))
+        if not m:
+            return f"{dotgit} does not hold a gitdir line"
+        target = Path(m.group(1))
+        target = (target if target.is_absolute() else wt / target).resolve()
+        common = Path(_git(self.repo, "rev-parse", "--git-common-dir"))
+        admin = (common if common.is_absolute() else self.repo / common).resolve() / "worktrees"
+        mine = dotgit.resolve()
+        for d in admin.iterdir() if admin.is_dir() else []:
+            back = d / "gitdir"
+            if back.is_file() and Path(back.read_text().strip()).resolve() == mine:
+                return None if target == d.resolve() else f"{dotgit} points at {target}, not {d}"
+        return f"{wt} is not a registered worktree of {self.repo}"
+
     @staticmethod
     def handoff(worktree: str | Path) -> tuple[str, str]:
         """(branch, head SHA) of a worktree: what one agent passes to the next."""
