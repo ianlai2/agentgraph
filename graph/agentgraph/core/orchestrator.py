@@ -198,7 +198,8 @@ class Orchestrator:
             why = f"lease expired on attempt {cap} of {cap}: the worker stopped without reporting"
             dead = db.execute(
                 "UPDATE messages SET status='dead', error=? WHERE recipient=? AND status='leased'"
-                " AND lease_until<? AND attempts>=? RETURNING id, run_id",
+                " AND lease_until<? AND attempts>=? AND run_id IN (SELECT id FROM runs WHERE status='running')"
+                " RETURNING id, run_id",
                 (why, agent, now, cap),
             ).fetchall()
             for d in dead:  # a dead worker ends in a recorded failure, not silence (steering: stop the line)
@@ -238,19 +239,32 @@ class Orchestrator:
             except Exception as e:  # noqa: BLE001 - a bug in one batch must not kill the worker for good
                 self.store.log(batch[0]["run_id"], node.name, "worker_error", repr(e)[:500])
 
-    async def _heartbeat(self, run_id: str, fence: list[tuple[int, int]], ctx: RunContext, why: dict):
+    def _log_quietly(self, run_id: str, agent: str, kind: str, detail: str) -> None:
+        """Log an event, or give up silently: for paths that must go on even when the database is locked."""
+        try:
+            self.store.log(run_id, agent, kind, detail)
+        except Exception:  # noqa: BLE001, S110
+            pass
+
+    async def _heartbeat(self, run_id: str, fence: list[tuple[int, int]], ctx: RunContext, why: dict, until: float):
         """Extend the lease every lease/3 while the runner works; stop the runner if the run
         ended or the lease was reclaimed by someone else."""
         every = self.limits.lease_seconds / 3
+        valid_until = until  # when the lease from the claim, or the last renewal that worked, runs out
         while True:
             await asyncio.sleep(every)
+            t = self.clock()
             try:
                 renewed, ended = self._renew(run_id, fence)
             except Exception as e:  # noqa: BLE001 - a lease we cannot renew is a lease we may have lost (review, 2)
-                self.store.log(run_id, ctx.agent, "heartbeat_error", repr(e)[:500])
-                why["reason"] = "lease_lost"
+                if t + every < valid_until:  # the next try still lands before it runs out (verification, item 2)
+                    self._log_quietly(run_id, ctx.agent, "heartbeat_error", f"{e!r}; retrying"[:500])
+                    continue
+                why["reason"] = "lease_lost"  # cancel before logging: the log can fail too (verification, item 1)
                 ctx.cancel.set()
+                self._log_quietly(run_id, ctx.agent, "heartbeat_error", repr(e)[:500])
                 return
+            valid_until = t + self.limits.lease_seconds
             if ended:
                 why["reason"] = "cancelled"
                 ctx.cancel.set()
@@ -306,7 +320,7 @@ class Orchestrator:
 
         why: dict[str, str] = {}
         self._inflight.add(ctx)
-        hb = asyncio.create_task(self._heartbeat(run_id, fence, ctx, why))
+        hb = asyncio.create_task(self._heartbeat(run_id, fence, ctx, why, min(m["lease_until"] for m in batch)))
         t0 = time.monotonic()
         meta: dict = {}
         action: dict = {}

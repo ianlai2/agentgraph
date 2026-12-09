@@ -32,11 +32,11 @@ Contracts: 1 kept, 0 broken.
 ::endgroup::
 ::group::uv run pytest
 ........................................................................ [ 20%]
-................................................................s...s... [ 41%]
-s...s................................................................... [ 62%]
-.......................s................................................ [ 83%]
-.......................................................                  [100%]
-338 passed, 5 skipped in 94.51s (0:01:34)
+.......................................................................s [ 41%]
+...s...s...s............................................................ [ 61%]
+..............................s......................................... [ 82%]
+..............................................................           [100%]
+345 passed, 5 skipped in 96.74s (0:01:36)
 ::endgroup::
 ::group::uv run python scripts/prove_tests.py
 killed    edges-not-checked                tests/core/test_edges.py::test_message_to_non_neighbour_is_rejected
@@ -214,12 +214,18 @@ killed    claim-cap-not-dead-lettered      tests/core/test_retry.py::test_an_exp
 killed    heartbeat-error-swallowed        tests/core/test_leases.py::test_a_heartbeat_that_fails_cancels_the_runner_as_lease_lost
 killed    stopped-runner-result-applied    tests/core/test_leases.py::test_a_heartbeat_that_fails_cancels_the_runner_as_lease_lost
 killed    mbx-reclaim-keeps-the-token      tests/core/test_mailbox_invariants.py::TestMailboxInvariants
-killed    mbx-call-budget-not-checked      tests/core/test_mailbox_invariants.py::TestMailboxInvariants
-killed    mbx-spend-budget-not-checked-before-the-call tests/core/test_mailbox_invariants.py::TestMailboxInvariants
-killed=177 survived=0 missing=0 error=0 of 177 mutants
+killed    mbx-call-budget-not-checked      tests/core/test_mailbox_invariants.py::test_the_call_budget_stops_the_next_call
+killed    mbx-spend-budget-not-checked-before-the-call tests/core/test_mailbox_invariants.py::test_a_spending_budget_is_checked_before_the_call
+killed    dead-letter-touches-a-paused-run tests/core/test_retry.py::test_a_paused_runs_expired_last_lease_waits_for_the_resume
+killed    heartbeat-logs-before-it-cancels tests/core/test_leases.py::test_a_heartbeat_whose_error_log_also_fails_still_cancels_the_runner
+killed    heartbeat-cancels-on-one-failure tests/core/test_leases.py::test_one_failed_renewal_while_the_lease_is_still_valid_does_not_cancel
+killed    mbx-restart-gives-back-the-crashed-attempt tests/core/test_mailbox_invariants.py::test_a_completion_from_before_a_restart_is_applied_at_most_once
+killed    mbx-last-attempt-requeued-not-dead tests/core/test_mailbox_invariants.py::test_an_expired_last_attempt_is_dead_after_one_claim_pass
+killed=182 survived=0 missing=0 error=0 of 182 mutants
 ::endgroup::
 all checks passed
 ........................................................................ [ 82%]
 ...............                                                          [100%]
-87 passed in 0.40s
+87 passed in 0.32s
 check-all passed
+exit=0

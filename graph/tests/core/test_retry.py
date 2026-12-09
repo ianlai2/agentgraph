@@ -69,3 +69,35 @@ def test_an_expired_lease_on_the_last_attempt_is_dead_lettered_not_reclaimed(tmp
     finally:
         orc.store.close()
         orc.records.close()
+
+
+def test_a_paused_runs_expired_last_lease_waits_for_the_resume(tmp_path):
+    """Steering's verification of 153ff60, item 5: the claim's dead-letter UPDATE was not limited to running
+    runs, though its SELECT is. A paused run's last lease was dead-lettered by another run's claim. Now it
+    waits: once the run is resumed, the next claim dead-letters it.
+
+    A run whose last message is dead-lettered here ends `stalled`, like one dead-lettered by `_fail_batch`
+    (item 6): the watchdog reports it, and an instruction from the console revives it."""
+    from agentgraph.core import Orchestrator
+
+    from .conftest import StepClock, fast_limits
+
+    clock = StepClock()
+    limits = fast_limits(clock=clock, max_attempts=1, lease_seconds=10.0)
+    orc = Orchestrator([Node("a", FnRunner(lambda i, c: act()), "")], str(tmp_path / "m.db"), limits)
+    try:
+        run = orc.start_run("g", "a")
+        (m,) = orc._claim("a")  # its worker dies holding the last attempt
+        orc.control.set_status(run, "paused")
+        clock.advance(11.0)
+        orc.start_run("other", "a")
+        orc._claim("a")  # a claim for another run must leave the paused run alone
+        status = orc.store.db.execute("SELECT status FROM messages WHERE id=?", (m["id"],)).fetchone()[0]
+        assert status == "leased"
+        orc.control.set_status(run, "running")
+        orc._claim("a")
+        status = orc.store.db.execute("SELECT status FROM messages WHERE id=?", (m["id"],)).fetchone()[0]
+        assert status == "dead"
+    finally:
+        orc.store.close()
+        orc.records.close()

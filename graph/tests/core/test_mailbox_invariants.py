@@ -42,7 +42,12 @@ MAX_CALLS = 5  # small budgets, so the machine reaches every budget branch of `_
 MAX_TOKENS = 250
 MAX_GPU = 1.0
 COSTS = {"free": {}, "tokens": {"tokens_in": 100, "tokens_out": 50}, "gpu": {"gpu_hours": 0.4}}  # per call
-ALLOWED = {"paused": ("running",), "running": ("paused", "stalled"), "cancelled": ("running", "paused", "stalled")}
+# Run transitions, written by hand from the spec (orchestration-core, "Operators steer runs"), not copied from
+# `core/control.py` (verification of 153ff60, item 7). The spec says an operator can pause, resume or cancel a
+# run, and that steering an ended run is refused. It does not say whether a stalled run can be resumed or a
+# paused one paused again, so neither answer is asserted (sent to steering as a gap in the spec).
+SPEC_ALLOWS = {"paused": {"running"}, "running": {"paused"}, "cancelled": LIVE}  # must succeed from these
+ENDED = {"done", "failed", "cancelled"}  # must be refused from these
 
 
 class Mailbox(RuleBasedStateMachine):
@@ -53,6 +58,8 @@ class Mailbox(RuleBasedStateMachine):
         self.open()
         self.runs: list[str] = []
         self.held: list[tuple[str, str, list[tuple[int, int]]]] = []  # (agent, run, fence) per batch
+        self.pre_crash: set[tuple[tuple[int, int], ...]] = set()  # fences taken before the last restart
+        self.tokens: dict[int, int] = {}  # message id -> the highest fencing token any claim has issued
         self.terminal: dict[int, str] = {}  # message id -> terminal status first seen
         self.attempts: dict[int, int] = {}
         self.unretried: set[int] = set()  # failed with retry=False: may be dead before max attempts
@@ -142,17 +149,18 @@ class Mailbox(RuleBasedStateMachine):
         try:
             self.orc.control.set_status(run, status)
         except ValueError:
-            assert before not in ALLOWED[status], f"{before} -> {status} was refused"
+            assert before not in SPEC_ALLOWS[status], f"{before} -> {status} was refused"
             assert self.run_status(run) == before
         else:
-            assert before in ALLOWED[status], f"{before} -> {status} was allowed"
+            assert before not in ENDED, f"{before} -> {status} was allowed"
             assert self.run_status(run) == status
 
     @rule()
     def crash_and_reopen(self):
-        """The orchestrator process dies and starts again on the same database. The workers that held
-        batches died with it and report nothing: their leases expire and are reclaimed, up to the cap."""
-        self.held = []
+        """The orchestrator process dies and starts again on the same database. A worker that held a batch
+        may report it late, after the restart (verification of 153ff60, item 3), so the batches stay in `held`
+        and `complete` or `fail` may replay them: fencing must hold across the restart, exactly once."""
+        self.pre_crash |= {tuple(fence) for _, _, fence in self.held}
         self.orc.store.close()
         self.orc.records.close()
         self.open()
@@ -162,9 +170,14 @@ class Mailbox(RuleBasedStateMachine):
     @rule(agent=st.sampled_from(AGENTS), cost=st.sampled_from(sorted(COSTS)), valid=st.booleans())
     def invoke(self, agent, cost, valid):
         """A worker claims and runs a batch through `_handle`, which checks the budgets before the call."""
+        rows, now = {m["id"]: m for m in self.rows()}, self.clock()
         batch = self.orc._claim(agent)
+        self.check_last_attempts_are_dead(agent, rows, now)
         if not batch:
             return
+        for m in batch:
+            assert m["attempts"] > self.tokens.get(m["id"], 0), f"a claim reissued an old token: {m}"
+            self.tokens[m["id"]] = m["attempts"]
         run = batch[0]["run_id"]
         before = dict(self.db.execute("SELECT * FROM runs WHERE id=?", (run,)).fetchone())
         over = before["calls"] >= MAX_CALLS or before["tokens"] >= MAX_TOKENS or before["gpu_hours"] >= MAX_GPU
@@ -191,7 +204,7 @@ class Mailbox(RuleBasedStateMachine):
         try:
             self.orc.control.set_status(run, "cancelled")
         except ValueError:
-            assert self.run_status(run) not in ALLOWED["cancelled"]  # only an ended run refuses
+            assert self.run_status(run) not in SPEC_ALLOWS["cancelled"]  # only an ended run refuses
 
     @rule(seconds=st.sampled_from([0.5, 3.0, LEASE + 1]))
     def time_passes(self, seconds):
@@ -203,6 +216,7 @@ class Mailbox(RuleBasedStateMachine):
         before = {m["id"]: m for m in self.rows()}
         now = self.clock()
         batch = self.orc._claim(agent)
+        self.check_last_attempts_are_dead(agent, before, now)
         if not batch:
             return
         runs = {m["run_id"] for m in batch}
@@ -215,7 +229,18 @@ class Mailbox(RuleBasedStateMachine):
             ready = ready and old["attempts"] < MAX_ATTEMPTS  # no claim past the last attempt (review, 1)
             assert ready, f"claimed a message that was not ready: {old}"
             assert m["attempts"] == old["attempts"] + 1
+            assert m["attempts"] > self.tokens.get(m["id"], 0), f"a claim reissued an old token: {m}"
+            self.tokens[m["id"]] = m["attempts"]
         self.held.append((agent, run, [(m["id"], m["attempts"]) for m in batch]))
+
+    def check_last_attempts_are_dead(self, agent: str, before: dict[int, dict], now: float) -> None:
+        """After one claim pass, an expired lease on the last attempt of a running run is dead (item 4)."""
+        for mid, old in before.items():
+            expired = old["status"] == "leased" and old["lease_until"] < now and old["attempts"] >= MAX_ATTEMPTS
+            if expired and old["recipient"] == agent and self.run_status(old["run_id"]) == "running":
+                status = self.db.execute("SELECT status FROM messages WHERE id=?", (mid,)).fetchone()[0]
+                assert status == "dead", f"an expired last attempt survived a claim pass: {old}"
+                event("claim: dead-lettered a last attempt")
 
     @precondition(lambda self: self.held)
     @rule(i=st.integers(0, 9))
@@ -235,6 +260,11 @@ class Mailbox(RuleBasedStateMachine):
         agent, run, fence = self.held.pop(i % len(self.held))
         expected = "ok" if self.current(fence) and self.run_status(run) in LIVE else None
         event(f"complete: {'current' if expected else 'stale' if self.run_status(run) in LIVE else 'run ended'}")
+        if tuple(fence) in self.pre_crash:
+            event(f"complete: from before a restart, {'current' if expected else 'refused'}")
+        for mid, token in fence:  # exactly once: only the newest token's holder may complete
+            if self.tokens.get(mid, token) > token:
+                assert expected is None, f"message {mid} was reclaimed, yet token {token} still holds it"
         before = self.snapshot()
         action = act(
             send=[(t, f"from {agent}") for t in sends],  # a repeated send in one action is stored once
@@ -309,9 +339,21 @@ class Mailbox(RuleBasedStateMachine):
         ids = {m["id"] for m in self.rows()}
         assert self.seen <= ids, f"lost {self.seen - ids}"
         self.seen = ids
+
+    @invariant()
+    def every_message_is_in_exactly_one_valid_state(self):
+        """Each status with the fields it requires (verification of 153ff60, item 4): a message that is in none
+        of these is stuck, such as a queued one past the cap that no claim will ever take."""
         for m in self.rows():
-            if m["status"] == "leased":
-                assert m["lease_until"] is not None, m  # a leased message always expires, so it is never stuck
+            n = m["attempts"]
+            valid = {
+                "queued": n == 0,  # only a send queues a message, and no claim has taken it
+                "leased": 1 <= n <= MAX_ATTEMPTS and m["lease_until"] > 0,  # a claim set when it expires
+                "done": n >= 1 or m["recipient"] == "human",  # the human answers without a claim
+                "dead": n >= 1,  # dead-lettered by a claimed call or by the claim cap
+                "cancelled": True,
+            }
+            assert [k for k, ok in valid.items() if ok and m["status"] == k] == [m["status"]], m
 
     @invariant()
     def an_ended_run_stays_ended(self):
@@ -398,5 +440,68 @@ def test_a_message_is_dead_only_after_its_last_attempt():
         assert [r["attempts"] for r in m.rows()] == [MAX_ATTEMPTS]
         m.fail(0, True)
         assert [r["status"] for r in m.rows()] == ["dead"]
+    finally:
+        m.teardown()
+
+
+def test_a_completion_from_before_a_restart_is_applied_at_most_once():
+    """A worker reports a batch it claimed before the orchestrator restarted, after another worker reclaimed
+    it: the old token is refused, and no claim reissues it (verification of 153ff60, item 3; pinned)."""
+    m = Mailbox()
+    try:
+        m.start("a")
+        m.claim("a")
+        m.crash_and_reopen()
+        m.time_passes(LEASE + 1)
+        m.claim("a")  # asserts the new claim carries a token no claim has issued before
+        m.attempts_never_decrease()
+        m.complete(0, ["b"], False)  # the pre-crash worker: asserts it is refused and changed nothing
+        m.complete(0, ["b"], False)  # the post-restart worker completes
+        assert [r["status"] for r in m.rows()] == ["done", "queued"]  # its send to b is queued once
+    finally:
+        m.teardown()
+
+
+def test_an_expired_last_attempt_is_dead_after_one_claim_pass():
+    """Every worker dies holding the batch: after the last lease expires, one claim pass dead-letters it,
+    so no message is left in a state no claim will ever take (verification of 153ff60, item 4; pinned)."""
+    m = Mailbox()
+    try:
+        m.start("a")
+        m.claim("a")
+        for _ in range(MAX_ATTEMPTS - 1):
+            m.worker_stalls_and_another_reclaims(0)
+        m.time_passes(LEASE + 1)
+        m.claim("a")  # asserts the expired last attempt is dead after this pass
+        m.every_message_is_in_exactly_one_valid_state()
+        assert [(r["status"], r["attempts"]) for r in m.rows()][-1] == ("dead", MAX_ATTEMPTS)
+    finally:
+        m.teardown()
+
+
+def test_the_call_budget_stops_the_next_call():
+    """Free, valid calls hand the work back and forth until the call budget is used up: the next claimed
+    batch is not called, and the run fails (pinned, C40: the search found this only by chance)."""
+    m = Mailbox()
+    try:
+        m.start("a")
+        for n in range(MAX_CALLS + 1):
+            m.invoke("ab"[n % 2], "free", True)  # asserts no call is made over budget
+        assert m.db.execute("SELECT calls, status FROM runs").fetchall()[-1][:] == (MAX_CALLS, "failed")
+    finally:
+        m.teardown()
+
+
+def test_a_spending_budget_is_checked_before_the_call():
+    """Calls that fail still spend: once the token budget is used up by failed calls, the retry is not
+    called, and the run fails (pinned, C40)."""
+    m = Mailbox()
+    try:
+        m.start("a")
+        for _ in range(3):  # 150 tokens a call against 250: the third claim finds the budget spent
+            m.invoke("a", "tokens", False)  # asserts no call is made over budget
+            m.time_passes(3.0)  # past the retry's backoff
+        run = m.db.execute("SELECT calls, tokens, status FROM runs").fetchone()
+        assert tuple(run) == (2, 300, "failed")
     finally:
         m.teardown()

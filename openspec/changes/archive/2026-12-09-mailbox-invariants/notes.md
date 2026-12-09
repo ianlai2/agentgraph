@@ -45,3 +45,12 @@ check at the highest layer that works.
   - If the user wants that suppressed, the fix is a client-supplied request id, not a time-based key. Not changed tonight.
 - **The machine still doesn't model** the async heartbeat and watchdog loops or concurrent workers. Those are covered by `test_leases.py` and `test_budgets.py`, not by the machine.
 
+
+## 2026-12-09 — steering's verification of `153ff60`, eight items fixed (tasks.md section 4)
+
+- **Item 2, the choice:** only a renewal that *raises* is retried, and only while the next try can land before the lease from the claim or the last good renewal runs out. With a lease of L and a heartbeat every L/3, that tolerates one failure. A renewal that finds the lease taken still cancels at once.
+- **Item 6, the choice: `stalled`, recorded.** A run whose messages are dead-lettered by the claim ends `stalled`, exactly like one dead-lettered by `_fail_batch`. The watchdog reports both with the dead-letter count. A stalled run can be revived from the console; a failed one cannot. Making only the claim path `failed` would make the two paths disagree. The `dead_letter` event names the cause.
+- **Item 7, a gap in the spec (sent to steering):** the spec says an operator can pause, resume or cancel a run, and that steering an ended run is refused. It does not say whether a stalled run can be resumed with `set_status` (`control.py` allows it) or a paused run paused again. The machine asserts only what the spec says.
+- **Item 4:** the old `lease_until is not None` check could not fail either: the column defaults to 0. The new invariant checks `lease_until > 0` for a leased message, and `attempts == 0` for a queued one.
+- **Items 3 and 4:** the machine now reaches "complete from before a restart" both current (6.2%) and refused (8.6%), and "claim dead-lettered a last attempt" (8.1%). Pinned as named tests anyway (C40).
+- **C40 again:** these edits changed the derandomized seed, and `mbx-call-budget-not-checked` and `mbx-spend-budget-not-checked-before-the-call` survived the machine. Both now target pinned sequences: `test_the_call_budget_stops_the_next_call` and `test_a_spending_budget_is_checked_before_the_call`. The 9 other `mbx-*` mutants on the machine were killed in the same run. Twice rule: C40 has now happened twice, so every new mutant on the machine gets a pinned sequence from the start (done for items 3 and 4).

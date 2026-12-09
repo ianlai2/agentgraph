@@ -31,3 +31,14 @@ variant. CI stays green after each task.
   - `mbx-call-budget-not-checked`, `mbx-spend-budget-not-checked-before-the-call`.
 - [x] 3.5 The `ping` idempotency question is answered in `notes.md`.
 
+
+## 4. Steering's verification of `153ff60` (posted on PR #2)
+
+- [x] 4.1 The heartbeat cancels before it logs, and logs in its own `try`. Test: `tests/core/test_leases.py::test_a_heartbeat_whose_error_log_also_fails_still_cancels_the_runner`, seen failing first. Mutant: `heartbeat-logs-before-it-cancels`.
+- [x] 4.2 A renewal that raises is retried while the next try can still land before the lease expires. A renewal that finds the lease taken still cancels at once. Test: `tests/core/test_leases.py::test_one_failed_renewal_while_the_lease_is_still_valid_does_not_cancel`, seen failing first. Mutant: `heartbeat-cancels-on-one-failure`.
+- [x] 4.3 The crash rule keeps the pre-crash batches, so `complete` and `fail` replay them after the reopen; a claim never reissues a token. Test: `test_a_completion_from_before_a_restart_is_applied_at_most_once`. Mutant: `mbx-restart-gives-back-the-crashed-attempt`.
+- [x] 4.4 Every message is in exactly one valid state, and an at-cap expired lease of a running run is dead after one claim pass. Test: `test_an_expired_last_attempt_is_dead_after_one_claim_pass`. Mutant: `mbx-last-attempt-requeued-not-dead`.
+- [x] 4.5 The claim's dead-letter UPDATE touches running runs only. Test: `tests/core/test_retry.py::test_a_paused_runs_expired_last_lease_waits_for_the_resume`, seen failing first. Mutant: `dead-letter-touches-a-paused-run`.
+- [x] 4.6 A run dead-lettered on the claim path ends `stalled`, the same as one dead-lettered by `_fail_batch`. Choice recorded in `notes.md` and the spec.
+- [x] 4.7 The state machine's transition table is written from the spec, not copied from `control.py`.
+- [x] 4.8 The lost-lease test steals through `_claim` with the step clock.
