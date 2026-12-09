@@ -86,3 +86,29 @@ def test_a_verdict_on_an_older_handoff_does_not_count(make_orc):
 def test_a_graph_without_a_verifier_finishes_freely(make_orc):
     orc = make_orc([Node("a", FnRunner(lambda inp, ctx: act(final="ok")), "", can_finish=True)])
     assert drive(orc, "g", "a")["status"] == "done"
+
+
+def test_a_verdict_from_a_rejected_call_does_not_count(make_orc):
+    """Risk 7: a verifier call whose action was rejected still leaves a record with its verdict. Only
+    verdicts from applied calls count, so a rejected `pass` can't stand in for the applied `fail`."""
+    calls = []
+
+    def ver(inp, ctx):
+        calls.append(1)
+        if len(calls) == 1:
+            return RunResult(act(send=[("c", "fail")]), {"verdict": "fail", "gate_result": "pass", "sha": "a" * 40})
+        if len(calls) == 2:  # `i` is not one of v's edges: the call is rejected, its verdict recorded
+            return RunResult(act(send=[("i", "pass")]), {"verdict": "pass", "gate_result": "pass", "sha": "a" * 40})
+        return act(send=[("c", "still looking")])
+
+    def coord(inp, ctx):
+        said = [m["content"] for m in inp.inbox if m["from"] == "v"]
+        if "still looking" in said:
+            return act(final="shipped")
+        return act(send=[("i", "fix it" if said else "build it")])
+
+    orc = graph(make_orc, Verifier(ver), coord)
+    row = drive(orc, "g", "c", timeout=3.0)
+    outcomes = [(r["agent"], r["verdict"], r["outcome"]) for r in records(orc, row["id"])]
+    assert ("v", "pass", "edge_violation") in outcomes  # the scenario happened
+    assert row["status"] != "done"

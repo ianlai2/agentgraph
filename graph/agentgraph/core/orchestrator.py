@@ -421,7 +421,7 @@ class Orchestrator:
             names = [v.name for v in verifiers]
             row = self.records.db.execute(
                 f"SELECT verdict, gate_result, sha FROM run_records WHERE run_id=? AND verdict IS NOT NULL "
-                f"AND agent IN ({','.join('?' * len(names))}) ORDER BY rowid DESC LIMIT 1",
+                f"AND outcome='ok' AND agent IN ({','.join('?' * len(names))}) ORDER BY rowid DESC LIMIT 1",
                 (run_id, *names),
             ).fetchone()
             if row is None:

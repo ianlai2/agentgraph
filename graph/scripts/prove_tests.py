@@ -898,6 +898,11 @@ MUTANTS += [
         [(ORC, "if want and not (have and (have.startswith(want) or want.startswith(have))):", "if False:")],
     ),
     Mutant(
+        "a-rejected-calls-verdict-counts",
+        "tests/core/test_final_gate.py::test_a_verdict_from_a_rejected_call_does_not_count",
+        [(ORC, "f\"AND outcome='ok' AND agent IN", 'f"AND agent IN')],
+    ),
+    Mutant(
         "every-graph-needs-a-verdict",
         "tests/core/test_final_gate.py::test_a_graph_without_a_verifier_finishes_freely",
         [(ORC, """        if not verifiers:\n            return ""\n""", "")],
