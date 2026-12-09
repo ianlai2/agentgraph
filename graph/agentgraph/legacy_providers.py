@@ -2,10 +2,28 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+from typing import Protocol
 
 from .core.prompt import render_prompt
-from .core.types import ACTION_SCHEMA, AgentInput, Provider
+from .core.types import ACTION_SCHEMA, AgentInput, RunContext, RunResult
+
+
+class Provider(Protocol):
+    async def act(self, inp: AgentInput) -> dict: ...
+
+
+class ProviderRunner:
+    """Adapts an old async SDK provider to the runner contract until task 4.11 deletes both."""
+
+    name = "legacy-sdk"
+
+    def __init__(self, provider: Provider, vendor: str):
+        self.provider, self.vendor = provider, vendor
+
+    def run(self, inp: AgentInput, ctx: RunContext) -> RunResult:
+        return RunResult(asyncio.run(self.provider.act(inp)), {"vendor": self.vendor})
 
 
 class ClaudeProvider:
@@ -70,16 +88,16 @@ class GeminiProvider:
         return json.loads(resp.text)
 
 
-def provider_from_spec(spec: str) -> Provider:
+def provider_from_spec(spec: str) -> ProviderRunner:
     """'claude:claude-opus-5-5@high', 'openai:<model>', 'gemini:<model>'."""
     kind, _, rest = spec.partition(":")
     model, _, effort = rest.partition("@")
     if kind == "claude":
-        return ClaudeProvider(model or "claude-opus-5-5", effort or "medium")
+        return ProviderRunner(ClaudeProvider(model or "claude-opus-5-5", effort or "medium"), "anthropic")
     if not model:
         raise ValueError(f"{spec!r}: give a model id, e.g. {kind}:<model>")
     if kind == "openai":
-        return OpenAIProvider(model)
+        return ProviderRunner(OpenAIProvider(model), "openai")
     if kind == "gemini":
-        return GeminiProvider(model)
+        return ProviderRunner(GeminiProvider(model), "google")
     raise ValueError(f"unknown provider in {spec!r}; use claude, openai or gemini")

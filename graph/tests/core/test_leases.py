@@ -1,0 +1,99 @@
+"""3.2 Leases are renewed by a heartbeat while work continues, and fenced."""
+
+import asyncio
+import time
+
+from agentgraph.core import Node
+
+from .conftest import FakeClock, FnRunner, act, drive, records
+
+
+def test_long_run_keeps_its_lease_and_runs_once(make_orc):
+    def slow(inp, ctx):
+        time.sleep(1.0)  # well past the 0.3 s lease
+        return act(final="ok")
+
+    r = FnRunner(slow)
+    orc = make_orc([Node("a", r, "", can_finish=True, concurrency=2)], lease_seconds=0.3)
+    row = drive(orc, "g", "a")
+    assert row["status"] == "done"
+    assert len(r.calls) == 1
+
+
+def test_crashed_workers_messages_are_retried(make_orc):
+    clock = FakeClock()
+    r = FnRunner(lambda i, c: act(final="ok"))
+    orc = make_orc([Node("a", r, "", can_finish=True)], clock=clock)
+    run_id = orc.start_run("g", "a")
+    crashed = orc._claim("a")  # a worker leases the message, then dies without finishing
+    assert crashed and r.calls == []
+    clock.advance(orc.limits.lease_seconds + 1)  # its lease expires
+
+    async def go():
+        orc.start()
+        try:
+            return await orc.wait(run_id, timeout=5)
+        finally:
+            await orc.stop()
+
+    assert asyncio.run(go())["status"] == "done"
+    assert len(r.calls) == 1
+
+
+def test_stale_worker_cannot_complete_reclaimed_work(make_orc):
+    clock = FakeClock()
+    r = FnRunner(lambda i, c: act(send=[("b", f"from attempt {c.attempt}")], artifacts={"k": f"v{c.attempt}"}))
+    b = FnRunner(lambda i, c: act())
+    orc = make_orc([Node("a", r, "", ["b"]), Node("b", b, "")], clock=clock)
+    run_id = orc.start_run("g", "a")
+    stale = orc._claim("a")
+    clock.advance(orc.limits.lease_seconds + 1)
+    fresh = orc._claim("a")  # another worker reclaims after expiry
+    node = orc.nodes["a"]
+
+    async def go():
+        await orc._handle(node, fresh)  # the new owner completes
+        await orc._handle(node, stale)  # the old owner comes back late
+
+    asyncio.run(go())
+    sent = orc.store.db.execute("SELECT content FROM messages WHERE run_id=? AND recipient='b'", (run_id,)).fetchall()
+    assert [m["content"] for m in sent] == ["from attempt 2"]
+    art = orc.store.db.execute("SELECT content FROM artifacts WHERE run_id=? AND key='k'", (run_id,)).fetchone()
+    assert art["content"] == "v2"
+    assert [x["outcome"] for x in records(orc, run_id)] == ["ok", "lease_lost"]
+
+
+def test_lost_lease_cancels_the_runner(make_orc):
+    seen = {}
+
+    def waits(inp, ctx):
+        deadline = time.time() + 5
+        while not ctx.cancelled() and time.time() < deadline:
+            time.sleep(0.02)
+        seen["cancelled"] = ctx.cancelled()
+        return act(final="too late")
+
+    orc = make_orc([Node("a", FnRunner(waits), "", can_finish=True)], lease_seconds=0.3, max_attempts=1)
+
+    async def steal(orc, run_id):
+        await asyncio.sleep(0.2)  # another worker takes the lease (simulated reclaim)
+        orc.store.db.execute("UPDATE messages SET attempts=attempts+1 WHERE run_id=?", (run_id,))
+
+    async def go():
+        orc.start()
+        try:
+            run_id = orc.start_run("g", "a")
+            await steal(orc, run_id)
+            for _ in range(30):  # must notice within ~1.5 s, long before shutdown would cancel it anyway
+                if "cancelled" in seen:
+                    break
+                await asyncio.sleep(0.05)
+            seen["noticed_before_shutdown"] = "cancelled" in seen
+            return run_id
+        finally:
+            await orc.stop()
+
+    run_id = asyncio.run(go())
+    assert seen["noticed_before_shutdown"] and seen["cancelled"] is True
+    assert records(orc, run_id)[-1]["outcome"] == "lease_lost"
+    assert orc.store.db.execute("SELECT status FROM runs WHERE id=?", (run_id,)).fetchone()["status"] != "done"

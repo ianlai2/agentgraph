@@ -15,8 +15,8 @@ def test_scripted_demo_runs_to_done(tmp_path):
     random.seed(7)
     nodes = demo.scripted_graph()
     for n in nodes:
-        assert isinstance(n.provider, demo.Scripted)
-        n.provider.flaky = 0.0  # deterministic: no simulated timeouts
+        assert isinstance(n.runner, demo.Scripted)
+        n.runner.flaky = 0.0  # deterministic: no simulated timeouts
     orc = Orchestrator(nodes, str(tmp_path / "t.db"), Limits(lease_seconds=2, poll_seconds=0.05, retry_base=0.01))
 
     async def go():

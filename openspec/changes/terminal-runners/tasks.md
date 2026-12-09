@@ -10,7 +10,7 @@ Evidence for sections 8 and 9 goes in `openspec/changes/terminal-runners/evidenc
 - [x] 1.1 Add `graph/pyproject.toml` (uv), with pytest, ruff, pyright and import-linter as dev dependencies. Test: `graph/tests/test_smoke.py` imports `agentgraph` and asserts that the version is set.
 - [x] 1.2 Move the code into the self-contained `graph/` layout (design D1), with no behaviour change. Test: `tests/test_demo_scripted.py` runs the scripted demo graph to `done`. (Done before the steering review asked for move-then-split: the characterization test was written and passed against the flat module first, then the split was made with the test kept green. See notes.md.)
 - [x] 1.3 Add the CI workflow (`.github/workflows/ci.yml`) calling `graph/scripts/check.sh`: `ruff check`, `ruff format --check`, `pyright`, `lint-imports`, `pytest`. Test: the workflow runs green on the branch (run 48243616508).
-- [ ] 1.4 CI matrix adds `windows-latest`, plus a job that copies `graph/` alone into an empty directory and runs its suite there. Test: both jobs green on the branch.
+- [x] 1.4 CI matrix adds `windows-latest`, plus a job that copies `graph/` alone into an empty directory and runs its suite there. Test: both jobs green on the branch.
 
 ## 2. Guardrails (lint first, to stop spread)
 
@@ -19,18 +19,18 @@ Evidence for sections 8 and 9 goes in `openspec/changes/terminal-runners/evidenc
 
 ## 3. Core tests, each with a named mutant
 
-- [ ] 3.1 Edges and the finisher rule. Test: `tests/core/test_edges.py`.
-- [ ] 3.2 Leases plus a heartbeat and fencing (design D4), with an injectable clock, and `Store.close()`. Test: `tests/core/test_leases.py`: a long run keeps its lease and its runner is invoked once; a crashed worker's messages are retried; a stale worker's late action is discarded; a lost lease sets `cancelled()`.
-- [ ] 3.3 Retry with backoff, then dead-lettering. Test: `tests/core/test_retry.py`.
-- [ ] 3.4 Budgets for hops, calls, tokens and GPU-hours (tokens and GPU-hours are new). Test: `tests/core/test_budgets.py`.
-- [ ] 3.5 Stall detection, where a run waiting on the human is not a stall. Test: `tests/core/test_stall.py`.
-- [ ] 3.6 Idempotency and duplicate-question suppression. Test: `tests/core/test_idempotency.py`.
-- [ ] 3.7 Steering: pause, resume, reviving a stalled run, and refusing an ended run. Test: `tests/core/test_control.py`.
-- [ ] 3.8 Discarding output after cancel. Test: `tests/core/test_cancel.py`.
-- [ ] 3.9 Run records in the separate runs database, with the D5 columns and outcome classes. Test: `tests/core/test_run_records.py`, including "records outlive the mailbox".
-- [ ] 3.10 Vendor gate with the `--allow-same-vendor` override (design D9). Test: `tests/core/test_vendor_gate.py`: refused without the override, and allowed and recorded with it.
-- [ ] 3.11 Human gate: a question to `human` is never claimed or answered by an agent, and the run waits. Test: `tests/core/test_human_gate.py`.
-- [ ] 3.12 `scripts/prove_tests.py`, with one named mutant per test in 3.1–3.11 (design D7), wired into `check.sh`. Mutants run in a temporary copy of `graph/`. Each mutant asserts that its target snippet occurs exactly once, and a missing target is reported separately from a surviving mutant. Test: `tests/test_prove_tests.py` asserts the script exits non-zero for a mutant whose patch doesn't apply and for one that survives; the real run reports every mutant killed.
+- [x] 3.1 Edges and the finisher rule. Test: `tests/core/test_edges.py`.
+- [x] 3.2 Leases plus a heartbeat and fencing (design D4), with an injectable clock, and `Store.close()`. Test: `tests/core/test_leases.py`: a long run keeps its lease and its runner is invoked once; a crashed worker's messages are retried; a stale worker's late action is discarded; a lost lease sets `cancelled()`.
+- [x] 3.3 Retry with backoff, then dead-lettering. Test: `tests/core/test_retry.py`.
+- [x] 3.4 Budgets for hops, calls, tokens and GPU-hours (tokens and GPU-hours are new). Test: `tests/core/test_budgets.py`.
+- [x] 3.5 Stall detection, where a run waiting on the human is not a stall. Test: `tests/core/test_stall.py`.
+- [x] 3.6 Idempotency and duplicate-question suppression. Test: `tests/core/test_idempotency.py`.
+- [x] 3.7 Steering: pause, resume, reviving a stalled run, and refusing an ended run. Test: `tests/core/test_control.py`.
+- [x] 3.8 Discarding output after cancel. Test: `tests/core/test_cancel.py`.
+- [x] 3.9 Run records in the separate runs database, with the D5 columns and outcome classes. Test: `tests/core/test_run_records.py`, including "records outlive the mailbox".
+- [x] 3.10 Vendor gate with the `--allow-same-vendor` override (design D9). Test: `tests/core/test_vendor_gate.py`: refused without the override, and allowed and recorded with it.
+- [x] 3.11 Human gate: a question to `human` is never claimed or answered by an agent, and the run waits. Test: `tests/core/test_human_gate.py`.
+- [x] 3.12 `scripts/prove_tests.py`, with one named mutant per test in 3.1–3.11 (design D7), wired into `check.sh`. Mutants run in a temporary copy of `graph/`. Each mutant asserts that its target snippet occurs exactly once, and a missing target is reported separately from a surviving mutant. Test: `tests/test_prove_tests.py` asserts the script exits non-zero for a mutant whose patch doesn't apply and for one that survives; the real run reports every mutant killed.
 
 ## 4. Runners
 

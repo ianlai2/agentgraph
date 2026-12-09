@@ -1,34 +1,77 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
+import os
 import sqlite3
 import time
 
 from .control import HUMAN, Control, _enqueue
+from .records import RunRecords
 from .store import Store
-from .types import AgentInput, Limits, Node
+from .types import AgentInput, EdgeViolation, InvalidAction, Limits, Node, RunContext, RunnerFailure, RunResult
+
+LIVE = ("running", "paused")  # run states in which an in-flight action may still be applied
+
+
+class _LeaseLost(Exception):
+    """Raised inside the apply transaction when the fencing token no longer matches."""
+
+
+def check_graph(nodes: list[Node], limits: Limits) -> None:
+    """Load-time validation: unique names, known edges, and the vendor gate (design D9)."""
+    names = [n.name for n in nodes]
+    if len(set(names)) != len(names):
+        raise ValueError(f"duplicate node names in {names}")
+    if HUMAN in names:
+        raise ValueError(f"no agent may be named {HUMAN!r}: that mailbox belongs to the operator")
+    for n in nodes:
+        bad = [t for t in n.can_message if t not in names and t != HUMAN]
+        if bad:
+            raise ValueError(f"{n.name} has edges to unknown nodes {bad}")
+    if limits.allow_same_vendor:
+        return
+    vendor = {n.name: getattr(n.runner, "vendor", None) for n in nodes}
+    for v in (n for n in nodes if n.role == "verifier"):
+        for i in (n for n in nodes if n.role == "implementer"):
+            if vendor[v.name] is not None and vendor[v.name] == vendor[i.name]:
+                raise ValueError(
+                    f"verifier {v.name!r} and implementer {i.name!r} both use vendor {vendor[v.name]!r}; "
+                    "a verifier must use a different vendor. To accept this knowingly, pass "
+                    "--allow-same-vendor or set AGENTGRAPH_ALLOW_SAME_VENDOR=1 (recorded in every run record)."
+                )
 
 
 class Orchestrator:
-    def __init__(self, nodes: list[Node], db_path: str = "agentgraph.db", limits: Limits | None = None):
+    def __init__(
+        self,
+        nodes: list[Node],
+        db_path: str = "agentgraph.db",
+        limits: Limits | None = None,
+        runs_db: str | None = None,
+    ):
+        limits = limits or Limits()
+        if os.environ.get("AGENTGRAPH_ALLOW_SAME_VENDOR") == "1" and not limits.allow_same_vendor:
+            limits = dataclasses.replace(limits, allow_same_vendor=True)
+        self.limits = limits
+        check_graph(nodes, limits)
         self.nodes = {n.name: n for n in nodes}
-        for n in nodes:
-            bad = [t for t in n.can_message if t not in self.nodes and t != HUMAN]
-            if bad:
-                raise ValueError(f"{n.name} has edges to unknown nodes {bad}")
-        self.store = Store(db_path)
+        self.clock = limits.clock
+        self.store = Store(db_path, self.clock)
+        runs_db = runs_db or os.path.join(os.path.dirname(os.path.abspath(db_path)), "runs.db")
+        self.records = RunRecords(runs_db, self.clock)
         self.control = Control(self.store)
         with self.store.tx() as db:
             for n in nodes:
                 db.execute(
                     "INSERT OR REPLACE INTO nodes VALUES(?,?,?,?)",
-                    (n.name, json.dumps(n.can_message), int(n.can_finish), time.time()),
+                    (n.name, json.dumps(n.can_message), int(n.can_finish), self.clock()),
                 )
-        self.limits = limits or Limits()
         self._wake = {name: asyncio.Event() for name in self.nodes}
         self._done: dict[str, asyncio.Event] = {}
         self._tasks: list[asyncio.Task] = []
+        self._inflight: set[RunContext] = set()
 
     # ---- public API -------------------------------------------------------
     def start_run(self, goal: str, entry: str) -> str:
@@ -45,24 +88,36 @@ class Orchestrator:
     async def wait(self, run_id: str, timeout: float | None = None) -> sqlite3.Row:
         """Wait until the run ends (done, failed, stalled or cancelled)."""
         ev = self._done.setdefault(run_id, asyncio.Event())
+        ev.clear() if self._status(run_id) in LIVE else ev.set()
         await asyncio.wait_for(ev.wait(), timeout)
         return self.store.db.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone()
 
     def start(self):
+        # Fresh events per event loop, so an orchestrator can be started again under a new loop.
+        self._wake = {name: asyncio.Event() for name in self.nodes}
+        self._done = {rid: asyncio.Event() for rid in self._done}
         for node in self.nodes.values():
             for i in range(node.concurrency):
                 self._tasks.append(asyncio.create_task(self._worker(node), name=f"{node.name}#{i}"))
         self._tasks.append(asyncio.create_task(self._watchdog(), name="watchdog"))
 
     async def stop(self):
+        for ctx in list(self._inflight):  # shutdown: tell every runner to stop and kill its process tree
+            ctx.cancel.set()
         for t in self._tasks:
             t.cancel()
         await asyncio.gather(*self._tasks, return_exceptions=True)
+        self._tasks.clear()
 
     # ---- internals --------------------------------------------------------
+    def _status(self, run_id: str) -> str | None:
+        row = self.store.db.execute("SELECT status FROM runs WHERE id=?", (run_id,)).fetchone()
+        return row["status"] if row else None
+
     def _claim(self, agent: str) -> list[sqlite3.Row]:
-        """Lease every ready message for the oldest pending run in this agent's inbox."""
-        now = time.time()
+        """Lease every ready message for the oldest pending run in this agent's inbox.
+        Each claim bumps `attempts`, which is the batch's fencing token (design D4)."""
+        now = self.clock()
         with self.store.tx() as db:
             row = db.execute(
                 "SELECT m.run_id FROM messages m JOIN runs r ON r.id=m.run_id"
@@ -91,11 +146,39 @@ class Orchestrator:
                 except TimeoutError:
                     pass
                 continue
-            await self._handle(node, sorted(batch, key=lambda r: r["id"]))
+            try:
+                await self._handle(node, sorted(batch, key=lambda r: r["id"]))
+            except Exception as e:  # noqa: BLE001 - a bug in one batch must not kill the worker for good
+                self.store.log(batch[0]["run_id"], node.name, "worker_error", repr(e)[:500])
+
+    async def _heartbeat(self, run_id: str, fence: list[tuple[int, int]], ctx: RunContext, why: dict):
+        """Extend the lease every lease/3 while the runner works; stop the runner if the run
+        ended or the lease was reclaimed by someone else."""
+        every = self.limits.lease_seconds / 3
+        while True:
+            await asyncio.sleep(every)
+            now = self.clock()
+            with self.store.tx() as db:
+                st = db.execute("SELECT status FROM runs WHERE id=?", (run_id,)).fetchone()["status"]
+                if st not in LIVE:
+                    why["reason"] = "cancelled"
+                    ctx.cancel.set()
+                    return
+                renewed = sum(
+                    db.execute(
+                        "UPDATE messages SET lease_until=? WHERE id=? AND status='leased' AND attempts=?",
+                        (now + self.limits.lease_seconds, mid, token),
+                    ).rowcount
+                    for mid, token in fence
+                )
+            if renewed < len(fence):
+                why["reason"] = "lease_lost"
+                ctx.cancel.set()
+                return
 
     async def _handle(self, node: Node, batch: list[sqlite3.Row]):
         run_id = batch[0]["run_id"]
-        ids = [m["id"] for m in batch]
+        fence = [(m["id"], m["attempts"]) for m in batch]
         run = self.store.db.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone()
         if run["calls"] >= self.limits.max_calls:
             return self._finish(run_id, "failed", f"call budget ({self.limits.max_calls}) exhausted")
@@ -114,37 +197,58 @@ class Orchestrator:
             node.can_message,
             node.can_finish,
         )
+        gpu_left = None if self.limits.max_gpu_hours is None else self.limits.max_gpu_hours - (run["gpu_hours"] or 0)
+        ctx = RunContext(run_id, node.name, max(t for _, t in fence), node.workdir, gpu_left)
         self.store.log(run_id, node.name, "invoke", json.dumps([m["sender"] for m in batch]))
-        try:
-            action = await node.provider.act(inp)
-            self._validate(node, action)
-        except Exception as e:  # noqa: BLE001 - any provider failure is retryable
-            return self._fail_batch(node, run_id, batch, repr(e))
 
-        woken = set()
-        with self.store.tx() as db:
-            st = db.execute("SELECT status FROM runs WHERE id=?", (run_id,)).fetchone()["status"]
-            if st not in ("running", "paused"):
-                return  # cancelled remotely mid-call: discard the action
-            for a in action.get("artifacts", []):
-                db.execute(
-                    "INSERT OR REPLACE INTO artifacts VALUES(?,?,?,?,?)",
-                    (run_id, a["key"], a["content"], node.name, time.time()),
-                )
-            for s in action.get("send", []):
-                if (
-                    s["to"] == HUMAN
-                    and db.execute(  # don't ask the human the same open question twice
-                        "SELECT 1 FROM messages WHERE run_id=? AND recipient=? AND status='queued' AND content=?",
-                        (run_id, HUMAN, s["content"]),
-                    ).fetchone()
-                ):
-                    continue
-                _enqueue(db, run_id, node.name, s["to"], s["content"], parent=ids[-1])
-                if s["to"] in self._wake:
-                    woken.add(s["to"])
-            db.execute(f"UPDATE messages SET status='done' WHERE id IN ({','.join('?' * len(ids))})", ids)
-            hops = db.execute("SELECT hops FROM runs WHERE id=?", (run_id,)).fetchone()["hops"]
+        why: dict[str, str] = {}
+        self._inflight.add(ctx)
+        hb = asyncio.create_task(self._heartbeat(run_id, fence, ctx, why))
+        t0 = time.monotonic()
+        meta: dict = {}
+        action: dict = {}
+        err = ""
+        try:
+            res = await asyncio.to_thread(node.runner.run, inp, ctx)
+            if not isinstance(res, RunResult):
+                raise InvalidAction(f"runner returned {type(res).__name__}, not a RunResult")
+            meta = dict(res.meta or {})
+            action = self._validate(node, res.action)
+            outcome = "ok"
+        except RunnerFailure as e:
+            outcome, err = e.outcome, f"{type(e).__name__}: {e}"
+        except Exception as e:  # noqa: BLE001 - an unexpected runner crash is a retryable runner error
+            outcome, err = "runner_error", repr(e)
+        finally:
+            hb.cancel()
+            await asyncio.gather(hb, return_exceptions=True)
+            self._inflight.discard(ctx)
+        wall = time.monotonic() - t0
+        meta.setdefault("vendor", getattr(node.runner, "vendor", None))
+
+        woken: set[str] = set()
+        hops = run["hops"]
+        if outcome == "ok":
+            outcome, woken, hops = self._apply(node, run_id, fence, action)
+        elif why.get("reason"):
+            outcome = why["reason"]  # the failure was caused by our own cancel or a lost lease
+        self._account(run_id, meta)
+        self.records.append(
+            run_id=run_id,
+            agent=node.name,
+            attempt=ctx.attempt,
+            runner=getattr(node.runner, "name", type(node.runner).__name__),
+            outcome=outcome,
+            wall_seconds=wall,
+            meta=meta,
+            detail=err,
+            same_vendor_override=self.limits.allow_same_vendor,
+        )
+        if outcome in ("cancelled", "lease_lost"):
+            return
+        if outcome != "ok":
+            return self._fail_batch(node, run_id, fence, err)
+
         self.store.log(
             run_id,
             node.name,
@@ -159,38 +263,112 @@ class Orchestrator:
         )
         if action.get("final"):
             return self._finish(run_id, "done", action["final"])
+        if over := self._over_budget(run_id):
+            return self._finish(run_id, "failed", over)
         if hops > self.limits.max_hops:
             return self._finish(run_id, "failed", f"hop limit ({self.limits.max_hops}) exceeded")
         for t in woken:
             self._wake[t].set()
 
-    def _validate(self, node: Node, action: dict):
-        if not isinstance(action, dict):
-            raise ValueError("action is not an object")
-        for s in action.get("send", []):
-            if s.get("to") not in node.can_message:
-                raise ValueError(f"{node.name} may not message {s.get('to')!r}; allowed: {node.can_message}")
-        if action.get("final") and not node.can_finish:
-            raise ValueError(f"{node.name} is not allowed to finish the run")
+    def _apply(self, node: Node, run_id: str, fence, action: dict) -> tuple[str, set[str], int]:
+        """Apply an action atomically, only if the run is live and we still hold every lease."""
+        woken: set[str] = set()
+        now = self.clock()
+        try:
+            with self.store.tx() as db:
+                st = db.execute("SELECT status, hops FROM runs WHERE id=?", (run_id,)).fetchone()
+                if st["status"] not in LIVE:
+                    return "cancelled", woken, st["hops"]  # cancelled remotely mid-call: discard the action
+                for mid, token in fence:
+                    done = db.execute(
+                        "UPDATE messages SET status='done' WHERE id=? AND status='leased' AND attempts=?", (mid, token)
+                    )
+                    if done.rowcount != 1:
+                        raise _LeaseLost()  # rolls the whole transaction back
+                for a in action.get("artifacts", []):
+                    db.execute(
+                        "INSERT OR REPLACE INTO artifacts VALUES(?,?,?,?,?)",
+                        (run_id, a["key"], a["content"], node.name, now),
+                    )
+                for s in action.get("send", []):
+                    if (
+                        s["to"] == HUMAN
+                        and db.execute(  # don't ask the human the same open question twice
+                            "SELECT 1 FROM messages WHERE run_id=? AND recipient=? AND status='queued' AND content=?",
+                            (run_id, HUMAN, s["content"]),
+                        ).fetchone()
+                    ):
+                        continue
+                    _enqueue(db, run_id, node.name, s["to"], s["content"], parent=fence[-1][0], now=now)
+                    if s["to"] in self._wake:
+                        woken.add(s["to"])
+                hops = db.execute("SELECT hops FROM runs WHERE id=?", (run_id,)).fetchone()["hops"]
+        except _LeaseLost:
+            return "lease_lost", set(), 0
+        return "ok", woken, hops
 
-    def _fail_batch(self, node, run_id, batch, err):
-        self.store.log(run_id, node.name, "error", err)
-        now = time.time()
+    def _account(self, run_id: str, meta: dict) -> None:
+        tokens = int(meta.get("tokens_in") or 0) + int(meta.get("tokens_out") or 0)
+        gpu = float(meta.get("gpu_hours") or 0.0)
+        if tokens or gpu:
+            self.store.db.execute(
+                "UPDATE runs SET tokens=tokens+?, gpu_hours=gpu_hours+? WHERE id=?", (tokens, gpu, run_id)
+            )
+
+    def _over_budget(self, run_id: str) -> str | None:
+        run = self.store.db.execute("SELECT tokens, gpu_hours FROM runs WHERE id=?", (run_id,)).fetchone()
+        lim = self.limits
+        if lim.max_tokens is not None and run["tokens"] >= lim.max_tokens:
+            return f"token budget ({lim.max_tokens}) exhausted: {run['tokens']} used"
+        if lim.max_gpu_hours is not None and run["gpu_hours"] >= lim.max_gpu_hours:
+            return f"GPU-hours budget ({lim.max_gpu_hours}) exhausted: {run['gpu_hours']:.2f} used"
+        return None
+
+    def _validate(self, node: Node, action) -> dict:
+        if not isinstance(action, dict):
+            raise InvalidAction(f"action is a {type(action).__name__}, not an object")
+        for key, kind in (("send", list), ("artifacts", list)):
+            if not isinstance(action.get(key, []), kind):
+                raise InvalidAction(f"{key!r} must be a list")
+        for s in action.get("send", []):
+            if not isinstance(s, dict) or not isinstance(s.get("to"), str) or not isinstance(s.get("content"), str):
+                raise InvalidAction("each send needs string 'to' and 'content'")
+        for a in action.get("artifacts", []):
+            if not isinstance(a, dict) or not isinstance(a.get("key"), str) or not isinstance(a.get("content"), str):
+                raise InvalidAction("each artifact needs string 'key' and 'content'")
+        if not isinstance(action.get("final", ""), str):
+            raise InvalidAction("'final' must be a string")
+        for s in action.get("send", []):
+            if s["to"] not in node.can_message:
+                raise EdgeViolation(f"{node.name} may not message {s['to']!r}; allowed: {node.can_message}")
+        if action.get("final") and not node.can_finish:
+            raise EdgeViolation(f"{node.name} is not allowed to finish the run")
+        return action
+
+    def _fail_batch(self, node, run_id, fence, err):
+        self.store.log(run_id, node.name, "error", err[:500])
+        now = self.clock()
         with self.store.tx() as db:
-            for m in batch:
-                if m["attempts"] >= self.limits.max_attempts:
-                    db.execute("UPDATE messages SET status='dead', error=? WHERE id=?", (err, m["id"]))
+            for mid, token in fence:  # fenced: only touch messages we still hold
+                if token >= self.limits.max_attempts:
+                    db.execute(
+                        "UPDATE messages SET status='dead', error=? WHERE id=? AND status='leased' AND attempts=?",
+                        (err[:500], mid, token),
+                    )
                 else:  # exponential backoff: hold the lease, the claim query retries it once it expires
-                    delay = min(self.limits.lease_seconds, self.limits.retry_base * 2 ** (m["attempts"] - 1))
-                    db.execute("UPDATE messages SET lease_until=?, error=? WHERE id=?", (now + delay, err, m["id"]))
+                    delay = min(self.limits.lease_seconds, self.limits.retry_base * 2 ** (token - 1))
+                    db.execute(
+                        "UPDATE messages SET lease_until=?, error=? WHERE id=? AND status='leased' AND attempts=?",
+                        (now + delay, err[:500], mid, token),
+                    )
 
     def _finish(self, run_id, status, result):
         with self.store.tx() as db:
             cur = db.execute("SELECT status FROM runs WHERE id=?", (run_id,)).fetchone()["status"]
-            if cur not in ("running", "paused"):
+            if cur not in LIVE:
                 return
             db.execute(
-                "UPDATE runs SET status=?, result=?, updated=? WHERE id=?", (status, result, time.time(), run_id)
+                "UPDATE runs SET status=?, result=?, updated=? WHERE id=?", (status, result, self.clock(), run_id)
             )
             db.execute(
                 "UPDATE messages SET status='cancelled' WHERE run_id=? AND status IN ('queued','leased')", (run_id,)
@@ -202,15 +380,15 @@ class Orchestrator:
         """Wake agents with expired leases; fail runs that went quiet without finishing."""
         while True:
             await asyncio.sleep(self.limits.poll_seconds)
-            now = time.time()
+            now = self.clock()
             for r in self.store.db.execute(
                 "SELECT DISTINCT recipient FROM messages WHERE status='leased' AND lease_until<?", (now,)
             ):
                 if r["recipient"] in self._wake:
                     self._wake[r["recipient"]].set()
             for rid, ev in self._done.items():
-                st = self.store.db.execute("SELECT status FROM runs WHERE id=?", (rid,)).fetchone()
-                if st and st["status"] in ("done", "failed", "cancelled"):
+                st = self._status(rid)
+                if st and st not in LIVE:
                     ev.set()
             for run in self.store.db.execute("SELECT id, updated FROM runs WHERE status='running'").fetchall():
                 live = self.store.db.execute(

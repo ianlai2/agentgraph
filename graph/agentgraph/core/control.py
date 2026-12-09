@@ -9,16 +9,20 @@ from .store import Store
 HUMAN = "human"  # special mailbox: agents may ask the operator; replies come from the console
 
 
-def _enqueue(db, run_id, sender, recipient, content, parent=None):
-    idem = hashlib.sha256(
-        f"{run_id}|{parent}|{sender}|{recipient}|{content}|{parent or time.time()}".encode()
-    ).hexdigest()
-    db.execute(
+def _enqueue(db, run_id, sender, recipient, content, parent=None, now: float | None = None) -> bool:
+    """Queue a message. Idempotent per (run, parent, sender, recipient, content) when a parent is given.
+    Returns True if a new message was stored; only new messages count as hops."""
+    now = time.time() if now is None else now
+    idem = hashlib.sha256(f"{run_id}|{parent}|{sender}|{recipient}|{content}|{parent or now}".encode()).hexdigest()
+    cur = db.execute(
         "INSERT OR IGNORE INTO messages(run_id,sender,recipient,content,status,idem,created)"
         " VALUES(?,?,?,?,'queued',?,?)",
-        (run_id, sender, recipient, content, idem, time.time()),
+        (run_id, sender, recipient, content, idem, now),
     )
-    db.execute("UPDATE runs SET hops=hops+1, updated=? WHERE id=?", (time.time(), run_id))
+    if cur.rowcount != 1:
+        return False
+    db.execute("UPDATE runs SET hops=hops+1, updated=? WHERE id=?", (now, run_id))
+    return True
 
 
 class Control:
@@ -32,9 +36,10 @@ class Control:
         run_id = uuid.uuid4().hex[:12]
         with self.store.tx() as db:
             db.execute(
-                "INSERT INTO runs(id,goal,status,updated) VALUES(?,?,?,?)", (run_id, goal, "running", time.time())
+                "INSERT INTO runs(id,goal,status,updated) VALUES(?,?,?,?)",
+                (run_id, goal, "running", self.store.clock()),
             )
-            _enqueue(db, run_id, "user", entry, goal)
+            _enqueue(db, run_id, "user", entry, goal, now=self.store.clock())
         self.store.log(run_id, "user", "start", f"-> {entry}: {goal}")
         return run_id
 
@@ -46,8 +51,8 @@ class Control:
             if not st or st["status"] not in ("running", "paused", "stalled"):
                 raise ValueError(f"run {run_id} has ended")
             if st["status"] == "stalled":  # a new instruction revives a stalled run
-                db.execute("UPDATE runs SET status='running' WHERE id=?", (run_id,))
-            _enqueue(db, run_id, sender, to, content)
+                db.execute("UPDATE runs SET status='running', updated=? WHERE id=?", (self.store.clock(), run_id))
+            _enqueue(db, run_id, sender, to, content, now=self.store.clock())
             if sender == HUMAN:
                 db.execute(
                     "UPDATE messages SET status='done' WHERE run_id=? AND recipient=? AND status='queued'",
@@ -67,7 +72,7 @@ class Control:
             cur = db.execute("SELECT status FROM runs WHERE id=?", (run_id,)).fetchone()
             if not cur or cur["status"] not in allowed[status]:
                 raise ValueError(f"cannot go from {cur and cur['status']} to {status}")
-            db.execute("UPDATE runs SET status=?, updated=? WHERE id=?", (status, time.time(), run_id))
+            db.execute("UPDATE runs SET status=?, updated=? WHERE id=?", (status, self.store.clock(), run_id))
             if status == "cancelled":
                 db.execute(
                     "UPDATE messages SET status='cancelled' WHERE run_id=? AND status IN ('queued','leased')", (run_id,)

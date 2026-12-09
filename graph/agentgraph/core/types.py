@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import threading
+import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -50,26 +53,98 @@ class AgentInput:
     can_finish: bool
 
 
-class Provider(Protocol):
-    async def act(self, inp: AgentInput) -> dict: ...
+# ---- runner contract (design D2) ---------------------------------------------
+
+
+class RunnerFailure(Exception):
+    """Base of the typed runner errors. `outcome` is the run-record outcome class."""
+
+    outcome = "runner_error"
+
+
+class InvalidAction(RunnerFailure):
+    outcome = "invalid_action"
+
+
+class EdgeViolation(RunnerFailure):
+    outcome = "edge_violation"
+
+
+class RunnerError(RunnerFailure):
+    outcome = "runner_error"
+
+
+class RunnerAuthError(RunnerFailure):
+    outcome = "auth_error"
+
+
+class RunnerRateLimited(RunnerFailure):
+    outcome = "rate_limited"
+
+
+class RunnerTimeout(RunnerFailure):
+    outcome = "timeout"
+
+
+class BudgetExceeded(RunnerFailure):
+    outcome = "budget_exceeded"
+
+
+@dataclass(eq=False)  # hashable by identity: the orchestrator keeps a set of in-flight contexts
+class RunContext:
+    """What a runner may know about its invocation besides the prompt input."""
+
+    run_id: str
+    agent: str
+    attempt: int = 1
+    workdir: str | None = None
+    gpu_hours_remaining: float | None = None
+    env: dict[str, str] | None = None
+    cancel: threading.Event = field(default_factory=threading.Event)
+
+    def cancelled(self) -> bool:
+        """True once the run is cancelled, the lease is lost, or the orchestrator shuts down."""
+        return self.cancel.is_set()
+
+
+@dataclass
+class RunResult:
+    action: Any
+    meta: dict[str, Any] = field(default_factory=dict)
+
+
+class Runner(Protocol):
+    name: str
+    vendor: str
+
+    def run(self, inp: AgentInput, ctx: RunContext) -> RunResult: ...
 
 
 @dataclass
 class Node:
     name: str
-    provider: Provider
+    runner: Runner
     system: str
     can_message: list[str] = field(default_factory=list)
     can_finish: bool = False
     concurrency: int = 1
+    role: str | None = None  # "implementer" | "verifier" | None (design D9)
+    permission: str = "read-only"  # "read-only" | "edit" | "full" (design D3, D12)
+    workdir: str | None = None
+    gpus: float = 0.0
 
 
 @dataclass
 class Limits:
     max_hops: int = 50  # total messages per run
     max_calls: int = 40  # total agent invocations per run
+    max_tokens: int | None = None  # reported tokens per run; None = unlimited
+    max_gpu_hours: float | None = None  # GPU-hours per run; None = unlimited
     max_attempts: int = 5  # per message before dead-letter
     retry_base: float = 2.0  # seconds; doubles each attempt (capped at lease_seconds)
-    lease_seconds: float = 120  # must exceed the slowest model call
+    lease_seconds: float = 120  # renewed by the heartbeat every lease/3 while a runner works
     poll_seconds: float = 1.0  # fallback poll for cross-process senders
     stall_seconds: float = 5.0  # idle time before a run is declared stalled
+    allow_same_vendor: bool = False  # vendor-gate override (design D9)
+    allow_full: bool = False  # permits permission="full" nodes
+    clock: Callable[[], float] = time.time  # injectable for tests

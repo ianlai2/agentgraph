@@ -1,0 +1,74 @@
+"""3.9 Every runner invocation is recorded in a runs database separate from the mailbox."""
+
+import os
+
+from agentgraph.core import Node, RunRecords, RunResult
+
+from .conftest import FnRunner, act, drive, records
+
+COLUMNS = {
+    "run_id",
+    "agent",
+    "attempt",
+    "ts",
+    "runner",
+    "vendor",
+    "model",
+    "cli_version",
+    "session_id",
+    "sha",
+    "tokens_in",
+    "tokens_out",
+    "gpu_hours",
+    "wall_seconds",
+    "outcome",
+    "detail",
+    "same_vendor_override",
+    "gate_result",
+    "verdict",
+    "correction_class",
+}
+
+
+def test_record_has_the_d5_columns(make_orc):
+    meta = {
+        "vendor": "anthropic",
+        "model": "sonnet",
+        "cli_version": "2.1.340",
+        "session_id": "S",
+        "tokens_in": 10,
+        "tokens_out": 5,
+        "sha": "abc",
+    }
+    r = FnRunner(lambda i, c: RunResult(act(final="ok"), meta), name="claude-cli")
+    orc = make_orc([Node("a", r, "", can_finish=True)])
+    row = drive(orc, "g", "a")
+    (rec,) = records(orc, row["id"])
+    assert set(rec) >= COLUMNS
+    assert rec["outcome"] == "ok" and rec["runner"] == "claude-cli" and rec["vendor"] == "anthropic"
+    assert rec["tokens_in"] == 10 and rec["session_id"] == "S" and rec["wall_seconds"] >= 0
+    assert rec["gate_result"] is None and rec["verdict"] is None and rec["correction_class"] is None
+
+
+def test_invalid_output_is_classified_and_retried(make_orc):
+    outs = iter(["not an action", act(final="ok")])
+    orc = make_orc([Node("a", FnRunner(lambda i, c: next(outs)), "", can_finish=True)])
+    row = drive(orc, "g", "a")
+    assert row["status"] == "done"
+    assert [r["outcome"] for r in records(orc, row["id"])] == ["invalid_action", "ok"]
+
+
+def test_records_outlive_the_mailbox(make_orc, tmp_path):
+    orc = make_orc([Node("a", FnRunner(lambda i, c: act(final="ok")), "", can_finish=True)])
+    row = drive(orc, "g", "a")
+    assert orc.records.path != orc.store.path
+    orc.store.close()
+    for suffix in ("", "-wal", "-shm"):
+        if os.path.exists(orc.store.path + suffix):
+            os.remove(orc.store.path + suffix)
+    again = RunRecords(orc.records.path)
+    try:
+        n = again.db.execute("SELECT COUNT(*) c FROM run_records WHERE run_id=?", (row["id"],)).fetchone()["c"]
+    finally:
+        again.close()
+    assert n == 1

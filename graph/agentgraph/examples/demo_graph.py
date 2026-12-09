@@ -7,25 +7,12 @@ to swap in. Run:  python demo.py            (scripted, one run, prints the trace
 
 import asyncio
 import os
-import random
 import sys
 
-from agentgraph.core import AgentInput, Limits, Node, Orchestrator
+from agentgraph.core import Limits, Node, Orchestrator
+from agentgraph.runners.scripted import ScriptedRunner
 
-
-class Scripted:
-    """Stands in for an LLM: simulates latency and decides whom to ping from its inbox and the board."""
-
-    def __init__(self, fn, flaky: float = 0.0):
-        self.fn, self.flaky = fn, flaky
-
-    async def act(self, inp: AgentInput) -> dict:
-        await asyncio.sleep(random.uniform(0.05, 0.3))
-        if random.random() < self.flaky:
-            raise TimeoutError("simulated provider timeout")
-        out = {"notes": "", "send": [], "artifacts": [], "final": ""}
-        out.update(self.fn(inp))
-        return out
+Scripted = ScriptedRunner  # the demo's stand-in for an agent
 
 
 def planner(inp):
