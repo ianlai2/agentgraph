@@ -108,3 +108,34 @@ def test_lost_lease_cancels_the_runner(make_orc):
     assert seen["noticed_before_shutdown"] and seen["cancelled"] is True
     assert records(orc, run_id)[-1]["outcome"] == "lease_lost"
     assert orc.store.db.execute("SELECT status FROM runs WHERE id=?", (run_id,)).fetchone()["status"] != "done"
+
+
+def test_a_heartbeat_that_fails_cancels_the_runner_as_lease_lost(make_orc):
+    """Steering's review of mailbox-invariants, finding 2: an exception in the heartbeat (a locked database)
+    was swallowed by `gather(..., return_exceptions=True)`. The runner kept working with no lease being
+    renewed, so another worker could reclaim while it worked. Now it is cancelled, as a lost lease."""
+    import sqlite3
+
+    seen = {}
+
+    def waits(inp, ctx):
+        real = orc.store.tx
+
+        def locked():
+            raise sqlite3.OperationalError("database is locked")
+
+        orc.store.tx = locked  # every heartbeat from now on fails
+        try:
+            deadline = time.time() + 5
+            while not ctx.cancelled() and time.time() < deadline:
+                time.sleep(0.02)
+            seen["cancelled"] = ctx.cancelled()
+        finally:
+            orc.store.tx = real
+        return act(final="too late")
+
+    orc = make_orc([Node("a", FnRunner(waits), "", can_finish=True)], lease_seconds=0.3, max_attempts=1)
+    row = drive(orc, "g", "a", timeout=8)
+    assert seen["cancelled"] is True
+    assert records(orc, row["id"])[0]["outcome"] == "lease_lost"
+    assert row["status"] != "done"

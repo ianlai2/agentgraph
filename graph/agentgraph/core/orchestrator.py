@@ -191,22 +191,36 @@ class Orchestrator:
         """Lease every ready message for the oldest pending run in this agent's inbox.
         Each claim bumps `attempts`, which is the batch's fencing token (design D4)."""
         now = self.clock()
+        cap = self.limits.max_attempts
         with self.store.tx() as db:
+            # An expired lease on the last attempt is dead, not reclaimed: its worker died without reporting
+            # (a crash mid-call), and reclaiming it on every restart would never end (mailbox review, 1).
+            why = f"lease expired on attempt {cap} of {cap}: the worker stopped without reporting"
+            dead = db.execute(
+                "UPDATE messages SET status='dead', error=? WHERE recipient=? AND status='leased'"
+                " AND lease_until<? AND attempts>=? RETURNING id, run_id",
+                (why, agent, now, cap),
+            ).fetchall()
+            for d in dead:  # a dead worker ends in a recorded failure, not silence (steering: stop the line)
+                db.execute(
+                    "INSERT INTO events(run_id,ts,agent,kind,detail) VALUES(?,?,?,?,?)",
+                    (d["run_id"], now, agent, "dead_letter", f"message {d['id']}: {why}"),
+                )
             row = db.execute(
                 "SELECT m.run_id FROM messages m JOIN runs r ON r.id=m.run_id"
                 " WHERE m.recipient=? AND r.status='running' AND"
-                " (m.status='queued' OR (m.status='leased' AND m.lease_until<?))"
+                " (m.status='queued' OR (m.status='leased' AND m.lease_until<?)) AND m.attempts<?"
                 " ORDER BY m.id LIMIT 1",
-                (agent, now),
+                (agent, now, cap),
             ).fetchone()
             if not row:
                 return []
             return db.execute(
                 "UPDATE messages SET status='leased', lease_until=?, attempts=attempts+1"
                 " WHERE recipient=? AND run_id=? AND"
-                " (status='queued' OR (status='leased' AND lease_until<?))"
+                " (status='queued' OR (status='leased' AND lease_until<?)) AND attempts<?"
                 " RETURNING *",
-                (now + self.limits.lease_seconds, agent, row["run_id"], now),
+                (now + self.limits.lease_seconds, agent, row["run_id"], now, cap),
             ).fetchall()
 
     async def _worker(self, node: Node):
@@ -230,24 +244,37 @@ class Orchestrator:
         every = self.limits.lease_seconds / 3
         while True:
             await asyncio.sleep(every)
-            now = self.clock()
-            with self.store.tx() as db:
-                st = db.execute("SELECT status FROM runs WHERE id=?", (run_id,)).fetchone()["status"]
-                if st not in LIVE:
-                    why["reason"] = "cancelled"
-                    ctx.cancel.set()
-                    return
-                renewed = sum(
-                    db.execute(
-                        "UPDATE messages SET lease_until=? WHERE id=? AND status='leased' AND attempts=?",
-                        (now + self.limits.lease_seconds, mid, token),
-                    ).rowcount
-                    for mid, token in fence
-                )
+            try:
+                renewed, ended = self._renew(run_id, fence)
+            except Exception as e:  # noqa: BLE001 - a lease we cannot renew is a lease we may have lost (review, 2)
+                self.store.log(run_id, ctx.agent, "heartbeat_error", repr(e)[:500])
+                why["reason"] = "lease_lost"
+                ctx.cancel.set()
+                return
+            if ended:
+                why["reason"] = "cancelled"
+                ctx.cancel.set()
+                return
             if renewed < len(fence):
                 why["reason"] = "lease_lost"
                 ctx.cancel.set()
                 return
+
+    def _renew(self, run_id: str, fence: list[tuple[int, int]]) -> tuple[int, bool]:
+        """Extend the batch's leases; returns (messages renewed, whether the run has ended)."""
+        now = self.clock()
+        with self.store.tx() as db:
+            st = db.execute("SELECT status FROM runs WHERE id=?", (run_id,)).fetchone()["status"]
+            if st not in LIVE:
+                return 0, True
+            renewed = sum(
+                db.execute(
+                    "UPDATE messages SET lease_until=? WHERE id=? AND status='leased' AND attempts=?",
+                    (now + self.limits.lease_seconds, mid, token),
+                ).rowcount
+                for mid, token in fence
+            )
+        return renewed, False
 
     async def _handle(self, node: Node, batch: list[sqlite3.Row]):
         run_id = batch[0]["run_id"]
@@ -310,10 +337,10 @@ class Orchestrator:
 
         woken: set[str] = set()
         hops = run["hops"]
-        if outcome == "ok":
+        if why.get("reason"):  # we stopped this runner (run ended, lease lost or unrenewable): never apply
+            outcome = why["reason"]
+        elif outcome == "ok":
             outcome, woken, hops = self._apply(node, run_id, fence, action)
-        elif why.get("reason"):
-            outcome = why["reason"]  # the failure was caused by our own cancel or a lost lease
         self._account(run_id, meta)
         self.records.append(
             run_id=run_id,

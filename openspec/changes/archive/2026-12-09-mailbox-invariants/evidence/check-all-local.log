@@ -1,8 +1,4 @@
 ::group::uv run ruff check .
-   Building agentgraph @ file:///home/user/agentgraph/graph
-      Built agentgraph @ file:///home/user/agentgraph/graph
-Uninstalled 1 package in 3ms
-Installed 1 package in 1ms
 All checks passed!
 ::endgroup::
 ::group::uv run ruff format --check .
@@ -35,12 +31,12 @@ core is stdlib-only and knows nothing of runners, console, cli, notify or serve 
 Contracts: 1 kept, 0 broken.
 ::endgroup::
 ::group::uv run pytest
-........................................................................ [ 21%]
-..............................................................s...s...s. [ 42%]
-..s..................................................................... [ 63%]
-.....................s.................................................. [ 84%]
-.....................................................                    [100%]
-336 passed, 5 skipped in 103.76s (0:01:43)
+........................................................................ [ 20%]
+................................................................s...s... [ 41%]
+s...s................................................................... [ 62%]
+.......................s................................................ [ 83%]
+.......................................................                  [100%]
+338 passed, 5 skipped in 94.51s (0:01:34)
 ::endgroup::
 ::group::uv run python scripts/prove_tests.py
 killed    edges-not-checked                tests/core/test_edges.py::test_message_to_non_neighbour_is_rejected
@@ -213,11 +209,17 @@ killed    undeclared-runner-is-probed      tests/runners/test_permissions.py::te
 killed    undeclared-runner-runs-no-agent-code tests/runners/test_permissions.py::test_a_runner_that_declares_nothing_gets_the_unsafe_answer
 killed    wrapper-trusts-an-undeclared-inner tests/runners/test_permissions.py::test_a_runner_that_declares_nothing_gets_the_unsafe_answer
 killed    any-claude-version-counts-as-probed tests/runners/test_permissions.py::test_a_claude_version_nobody_probed_is_refused_above_read_only
-killed=170 survived=0 missing=0 error=0 of 170 mutants
+killed    mbx-claim-has-no-attempts-cap    tests/core/test_mailbox_invariants.py::TestMailboxInvariants
+killed    claim-cap-not-dead-lettered      tests/core/test_retry.py::test_an_expired_lease_on_the_last_attempt_is_dead_lettered_not_reclaimed
+killed    heartbeat-error-swallowed        tests/core/test_leases.py::test_a_heartbeat_that_fails_cancels_the_runner_as_lease_lost
+killed    stopped-runner-result-applied    tests/core/test_leases.py::test_a_heartbeat_that_fails_cancels_the_runner_as_lease_lost
+killed    mbx-reclaim-keeps-the-token      tests/core/test_mailbox_invariants.py::TestMailboxInvariants
+killed    mbx-call-budget-not-checked      tests/core/test_mailbox_invariants.py::TestMailboxInvariants
+killed    mbx-spend-budget-not-checked-before-the-call tests/core/test_mailbox_invariants.py::TestMailboxInvariants
+killed=177 survived=0 missing=0 error=0 of 177 mutants
 ::endgroup::
 all checks passed
-........................................................................ [ 84%]
-.............                                                            [100%]
-85 passed in 0.41s
+........................................................................ [ 82%]
+...............                                                          [100%]
+87 passed in 0.40s
 check-all passed
-exit=0

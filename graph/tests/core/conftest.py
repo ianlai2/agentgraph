@@ -27,6 +27,21 @@ class FakeClock:
         self.offset += seconds
 
 
+class StepClock:
+    """A clock that only moves when the test advances it: no lease expires because the machine was slow
+    (steering's review of mailbox-invariants, risk 4). For tests that call the mailbox directly; async
+    tests that sleep need `FakeClock`, which follows real time."""
+
+    def __init__(self, start: float = 1_000_000.0) -> None:
+        self.now = start
+
+    def __call__(self) -> float:
+        return self.now
+
+    def advance(self, seconds: float) -> None:
+        self.now += seconds
+
+
 def act(send: list[tuple[str, str]] | None = None, final: str = "", artifacts: dict[str, str] | None = None) -> dict:
     return {
         "notes": "",

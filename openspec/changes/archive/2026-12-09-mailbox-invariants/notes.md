@@ -31,3 +31,17 @@ check at the highest layer that works.
 ## 2026-12-09 12:20 UTC — after the archive
 - CI at `598ba3d`: Windows timed out in the state machine (60 s per test). Fixed test-side only (C40). The machine runs in 7.6 s locally.
 - `mbx-dead-letter-one-attempt-early` then survived (C40) and is killed again. Two named sequences now pin the two cases the search found only by chance.
+
+## 2026-12-09 17:40 UTC — steering's review of this change, fixed
+
+- **Finding 1, a real defect:** `_claim` had no attempts cap. A message whose worker died without reporting was reclaimed on every restart. Now an expired lease at `max_attempts` is dead-lettered inside the claim's transaction, and the claim predicate has `attempts < max_attempts`.
+- **Risk 2, a real defect:** a heartbeat exception was swallowed. Now it logs `heartbeat_error`, cancels the runner and records `lease_lost`.
+  - Also changed: when the orchestrator stopped a runner (run ended, lease lost or unrenewable), its result is never applied, even if no one else holds the lease. Before, a runner that ignored the cancel and returned could still have its result applied.
+- **Risk 4:** the machine uses `StepClock`, not `FakeClock`, so no lease expires because the machine was slow. `FakeClock` stays for the async tests, which sleep in real time.
+- **Risks 5 and 6:** `steer` asserts both the refused and the allowed transitions against the same table `Control.set_status` uses. Broken variants were added (see `tasks.md` 3.4).
+- **Budgets:** a call that reaches a spending budget ends the run at once. The pre-call check matters only for calls that fail but still spend, so the machine's `invoke` also makes invalid-action calls.
+- **Question (`core/control.py:17`): intended.** `_enqueue` is idempotent only when a parent is given, which is how an agent's sends are de-duplicated across a retried apply. A `ping` with no parent is the operator speaking, and two identical notes ("continue", "continue") can both be deliberate, so each is stored.
+  - The cost: a console request that is retried at the HTTP level (a double submit) is stored twice. That shows up as one extra hop and is harmless to fencing.
+  - If the user wants that suppressed, the fix is a client-supplied request id, not a time-based key. Not changed tonight.
+- **The machine still doesn't model** the async heartbeat and watchdog loops or concurrent workers. Those are covered by `test_leases.py` and `test_budgets.py`, not by the machine.
+

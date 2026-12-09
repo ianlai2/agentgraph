@@ -7,6 +7,7 @@ the spec delta after every step. Derandomized, so CI sees the same examples ever
 
 from __future__ import annotations
 
+import asyncio
 import shutil
 import tempfile
 from pathlib import Path
@@ -18,9 +19,9 @@ from hypothesis import strategies as st
 from hypothesis.errors import InvalidArgument
 from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, precondition, rule
 
-from agentgraph.core import Node, Orchestrator
+from agentgraph.core import Node, Orchestrator, RunResult
 
-from .conftest import FakeClock, FnRunner, act, fast_limits
+from .conftest import FnRunner, StepClock, act, fast_limits
 
 
 def event(label: str) -> None:
@@ -37,27 +38,57 @@ TERMINAL = {"done", "dead", "cancelled"}
 LIVE = {"running", "paused", "stalled"}
 MAX_ATTEMPTS = 3
 LEASE = 10.0
+MAX_CALLS = 5  # small budgets, so the machine reaches every budget branch of `_handle` (review, item 3)
+MAX_TOKENS = 250
+MAX_GPU = 1.0
+COSTS = {"free": {}, "tokens": {"tokens_in": 100, "tokens_out": 50}, "gpu": {"gpu_hours": 0.4}}  # per call
+ALLOWED = {"paused": ("running",), "running": ("paused", "stalled"), "cancelled": ("running", "paused", "stalled")}
 
 
 class Mailbox(RuleBasedStateMachine):
     def __init__(self):
         super().__init__()
         self.dir = Path(tempfile.mkdtemp(prefix="mailbox-"))
-        self.clock = FakeClock()
-        nodes = [
-            Node("a", FnRunner(lambda i, c: act()), "", ["a", "b", "human"], can_finish=True),
-            Node("b", FnRunner(lambda i, c: act()), "", ["a", "human"]),
-        ]
-        limits = fast_limits(clock=self.clock, max_attempts=MAX_ATTEMPTS, lease_seconds=LEASE, retry_base=1.0)
-        self.orc = Orchestrator(nodes, str(self.dir / "m.db"), limits, runs_db=str(self.dir / "runs.db"))
-        self.db = self.orc.store.db
-        for db in (self.db, self.orc.records.db):  # invariants, not durability: skip fsync (Windows CI was >60 s)
-            db.execute("PRAGMA synchronous=OFF")
+        self.clock = StepClock()  # moves only when a rule moves it (review, risk 4)
+        self.open()
         self.runs: list[str] = []
         self.held: list[tuple[str, str, list[tuple[int, int]]]] = []  # (agent, run, fence) per batch
         self.terminal: dict[int, str] = {}  # message id -> terminal status first seen
         self.attempts: dict[int, int] = {}
         self.unretried: set[int] = set()  # failed with retry=False: may be dead before max attempts
+        self.seen: set[int] = set()  # every message id ever stored: none may disappear
+        self.ended: dict[str, str] = {}  # run id -> the status it ended in: it never changes again
+        self.restarts = 0
+        self.cost: dict = {}
+        self.valid = True
+
+    def open(self):
+        """Open (or reopen, after a crash) the orchestrator on the same files."""
+
+        def spend(to):  # each call costs what `invoke` chose and hands the work on, until a budget stops the run
+            def run(inp, ctx):  # an invalid action still spends: the call failed, and is retried (budget risk 10)
+                action = act(send=[(to, f"step {ctx.attempt}")]) if self.valid else {"send": "not a list"}
+                return RunResult(action, dict(self.cost))
+
+            return run
+
+        nodes = [
+            Node("a", FnRunner(spend("b")), "", ["a", "b", "human"], can_finish=True),
+            Node("b", FnRunner(spend("a")), "", ["a", "human"]),
+        ]
+        limits = fast_limits(
+            clock=self.clock,
+            max_attempts=MAX_ATTEMPTS,
+            lease_seconds=LEASE,
+            retry_base=1.0,
+            max_calls=MAX_CALLS,
+            max_tokens=MAX_TOKENS,
+            max_gpu_hours=MAX_GPU,
+        )
+        self.orc = Orchestrator(nodes, str(self.dir / "m.db"), limits, runs_db=str(self.dir / "runs.db"))
+        self.db = self.orc.store.db
+        for db in (self.db, self.orc.records.db):  # invariants, not durability: skip fsync (Windows CI was >60 s)
+            db.execute("PRAGMA synchronous=OFF")
 
     def teardown(self):
         self.orc.store.close()
@@ -107,10 +138,50 @@ class Mailbox(RuleBasedStateMachine):
     @rule(i=st.integers(0, 9), status=st.sampled_from(["paused", "running", "cancelled"]))
     def steer(self, i, status):
         run = self.runs[i % len(self.runs)]
+        before = self.run_status(run)
         try:
             self.orc.control.set_status(run, status)
         except ValueError:
-            pass
+            assert before not in ALLOWED[status], f"{before} -> {status} was refused"
+            assert self.run_status(run) == before
+        else:
+            assert before in ALLOWED[status], f"{before} -> {status} was allowed"
+            assert self.run_status(run) == status
+
+    @rule()
+    def crash_and_reopen(self):
+        """The orchestrator process dies and starts again on the same database. The workers that held
+        batches died with it and report nothing: their leases expire and are reclaimed, up to the cap."""
+        self.held = []
+        self.orc.store.close()
+        self.orc.records.close()
+        self.open()
+        self.restarts += 1
+        event("crash and reopen")
+
+    @rule(agent=st.sampled_from(AGENTS), cost=st.sampled_from(sorted(COSTS)), valid=st.booleans())
+    def invoke(self, agent, cost, valid):
+        """A worker claims and runs a batch through `_handle`, which checks the budgets before the call."""
+        batch = self.orc._claim(agent)
+        if not batch:
+            return
+        run = batch[0]["run_id"]
+        before = dict(self.db.execute("SELECT * FROM runs WHERE id=?", (run,)).fetchone())
+        over = before["calls"] >= MAX_CALLS or before["tokens"] >= MAX_TOKENS or before["gpu_hours"] >= MAX_GPU
+        self.cost, self.valid = COSTS[cost], valid
+        asyncio.run(self.orc._handle(self.orc.nodes[agent], sorted(batch, key=lambda r: r["id"])))
+        after = dict(self.db.execute("SELECT * FROM runs WHERE id=?", (run,)).fetchone())
+        if over:
+            event("invoke: over budget, so no call")
+            assert after["calls"] == before["calls"], "a call was made over budget"
+            assert after["status"] == "failed"
+        else:
+            assert after["calls"] == before["calls"] + 1
+        # Spending budgets end the run on the call that reaches them; the call budget stops the next call (above).
+        spent = after["tokens"] >= MAX_TOKENS or after["gpu_hours"] >= MAX_GPU
+        if spent and not over and valid and before["status"] == "running":
+            assert after["status"] == "failed" and "budget" in (after["result"] or ""), after
+            event(f"budget ended the run: {after['result'].split(' ')[0]}")
 
     @precondition(lambda self: self.held)
     @rule(i=st.integers(0, 9))
@@ -120,7 +191,7 @@ class Mailbox(RuleBasedStateMachine):
         try:
             self.orc.control.set_status(run, "cancelled")
         except ValueError:
-            assert self.run_status(run) not in LIVE  # only an ended run refuses
+            assert self.run_status(run) not in ALLOWED["cancelled"]  # only an ended run refuses
 
     @rule(seconds=st.sampled_from([0.5, 3.0, LEASE + 1]))
     def time_passes(self, seconds):
@@ -141,6 +212,7 @@ class Mailbox(RuleBasedStateMachine):
         for m in batch:
             old = before[m["id"]]
             ready = old["status"] == "queued" or (old["status"] == "leased" and old["lease_until"] < now)
+            ready = ready and old["attempts"] < MAX_ATTEMPTS  # no claim past the last attempt (review, 1)
             assert ready, f"claimed a message that was not ready: {old}"
             assert m["attempts"] == old["attempts"] + 1
         self.held.append((agent, run, [(m["id"], m["attempts"]) for m in batch]))
@@ -226,6 +298,34 @@ class Mailbox(RuleBasedStateMachine):
         for m in self.rows():
             if m["status"] == "dead":
                 assert m["attempts"] >= MAX_ATTEMPTS or m["id"] in self.unretried, m
+
+    @invariant()
+    def attempts_never_pass_the_cap(self):
+        for m in self.rows():
+            assert m["attempts"] <= MAX_ATTEMPTS, m
+
+    @invariant()
+    def no_message_is_lost(self):
+        ids = {m["id"] for m in self.rows()}
+        assert self.seen <= ids, f"lost {self.seen - ids}"
+        self.seen = ids
+        for m in self.rows():
+            if m["status"] == "leased":
+                assert m["lease_until"] is not None, m  # a leased message always expires, so it is never stuck
+
+    @invariant()
+    def an_ended_run_stays_ended(self):
+        for run in self.runs:
+            st = self.run_status(run)
+            if run in self.ended:
+                assert st == self.ended[run], f"{run} left {self.ended[run]} for {st}"
+            elif st not in LIVE:
+                self.ended[run] = st
+
+    @invariant()
+    def no_run_spends_past_its_call_budget(self):
+        for r in self.db.execute("SELECT calls FROM runs"):
+            assert r["calls"] <= MAX_CALLS
 
     @invariant()
     def hops_count_the_stored_messages(self):
