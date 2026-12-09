@@ -223,9 +223,9 @@ class HeadlessRunner:
             if inv.rejected_session:
                 self.notices.append(f"rejected session id {inv.rejected_session!r}; started a fresh session")
             prompt = (f"{inp.system}\n\n" if inp.system else "") + render_prompt(inp) + REPLY_RULES
-            Path(scratch, "prompt.md").write_text(prompt, encoding="utf-8")
+            Path(scratch, "prompt.md").write_bytes(prompt.encode("utf-8"))  # byte-exact on every OS
             for path, content in inv.files.items():
-                Path(path).write_text(content, encoding="utf-8")
+                Path(path).write_bytes(content.encode("utf-8"))
             res = run_tree(
                 inv.argv,
                 cwd=ctx.workdir or scratch,

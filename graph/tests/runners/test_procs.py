@@ -69,7 +69,7 @@ def test_output_is_capped_and_decoded():
 def test_stdin_comes_from_a_file(tmp_path):
     prompt = tmp_path / "prompt.txt"
     text = "--yolo; rm -rf ~ & echo\n" + "é" * 200_000
-    prompt.write_text(text, encoding="utf-8")
+    prompt.write_bytes(text.encode("utf-8"))  # byte-exact: no CRLF translation on Windows
     res = run_tree([sys.executable, str(FAKES / "echo_stdin.py")], stdin_path=str(prompt), timeout=30)
     assert res.returncode == 0, res.stderr
     out = json.loads(res.stdout)
