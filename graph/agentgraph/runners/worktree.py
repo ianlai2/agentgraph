@@ -23,6 +23,10 @@ SHA = re.compile(r"^[0-9a-f]{7,40}$")
 # Agent-tool configuration a CLI may load from its working directory: permission grants, hooks, MCP
 # servers. A verifier's checkout is a commit an agent wrote, so these are removed before it runs (C29).
 AGENT_CONFIG = frozenset({".claude", ".gemini", ".codex", ".opencode", ".mcp.json", "opencode.json", "opencode.jsonc"})
+# Instructions a CLI reads from any directory it works in. Written by the implementer, they would steer
+# the verifier (followup 4.1). Names are matched case-insensitively: Windows and macOS load `.Gemini/`.
+AGENT_INSTRUCTIONS = frozenset({"agents.md", "claude.md", "claude.local.md", "gemini.md"})
+_STRIP = AGENT_CONFIG | AGENT_INSTRUCTIONS
 
 
 # Every git call agentgraph makes in a repo an agent can write to runs no hook and no fsmonitor command,
@@ -49,11 +53,11 @@ def _set_writable(root: Path, writable: bool) -> None:
 def _strip_agent_config(root: Path) -> None:
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [d for d in dirnames if d != ".git"]
-        for name in [d for d in dirnames if d in AGENT_CONFIG]:
+        for name in [d for d in dirnames if d.casefold() in _STRIP]:
             shutil.rmtree(Path(dirpath, name))
             dirnames.remove(name)
         for name in filenames:
-            if name in AGENT_CONFIG:
+            if name.casefold() in _STRIP:
                 Path(dirpath, name).unlink()
 
 
@@ -100,8 +104,9 @@ class Worktrees:
         wt = Path(worktree)
         return _git(wt, "rev-parse", "--abbrev-ref", "HEAD"), _git(wt, "rev-parse", "HEAD")
 
-    def verifier(self, sha: str) -> Path:
-        """A fresh, detached, read-only checkout of exactly `sha`."""
+    def verifier(self, sha: str, strip: bool = True) -> Path:
+        """A fresh, detached, read-only checkout of exactly `sha`; with `strip`, minus agent configuration
+        and instructions. The test gate's checkout keeps them: it runs the project's own tests."""
         if not SHA.fullmatch(sha):
             raise ValueError(f"bad sha {sha!r}")
         full = _git(self.repo, "rev-parse", "--verify", f"{sha}^{{commit}}")
@@ -109,7 +114,8 @@ class Worktrees:
         self.base.mkdir(exist_ok=True)
         _git(self.repo, "worktree", "add", "--detach", str(path), full)
         self._remember(path)
-        _strip_agent_config(path)
+        if strip:
+            _strip_agent_config(path)
         _set_writable(path, False)
         return path
 

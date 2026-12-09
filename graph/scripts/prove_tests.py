@@ -929,7 +929,7 @@ MUTANTS += [
             ),
             (
                 "agentgraph/runners/handoff.py",
-                "gate, report = self._gate(repo.verifier(sha), ctx)",
+                "gate, report = self._gate(repo.verifier(sha, strip=False), ctx)",
                 "gate, report = self._gate(path, ctx)",
             ),
             (
@@ -1036,6 +1036,26 @@ MUTANTS += [
         "worktree-git-runs-repo-hooks",
         "tests/runners/test_handoff.py::test_the_handoff_commit_runs_no_repo_hook_or_fsmonitor",
         [(WT, '["git", *NO_REPO_CODE, "-C", str(repo), *args]', '["git", "-C", str(repo), *args]')],
+    ),
+    Mutant(
+        "instructions-reach-the-verifier",
+        "tests/runners/test_handoff.py::test_instruction_files_are_stripped_for_the_agent_but_not_the_gate",
+        [(WT, "_STRIP = AGENT_CONFIG | AGENT_INSTRUCTIONS", "_STRIP = AGENT_CONFIG")],
+    ),
+    Mutant(
+        "strip-is-case-sensitive",
+        "tests/runners/test_handoff.py::test_instruction_files_are_stripped_for_the_agent_but_not_the_gate",
+        [(WT, "if name.casefold() in _STRIP:", "if name in _STRIP:")],
+    ),
+    Mutant(
+        "strip-dirs-case-sensitive",
+        "tests/runners/test_handoff.py::test_instruction_files_are_stripped_for_the_agent_but_not_the_gate",
+        [(WT, "if d.casefold() in _STRIP]", "if d in _STRIP]")],
+    ),
+    Mutant(
+        "the-gate-loses-agents-md",
+        "tests/runners/test_handoff.py::test_instruction_files_are_stripped_for_the_agent_but_not_the_gate",
+        [(HANDOFF_, "self._gate(repo.verifier(sha, strip=False), ctx)", "self._gate(repo.verifier(sha), ctx)")],
     ),
 ]
 

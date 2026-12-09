@@ -197,7 +197,7 @@ class VerifierHandoff(_Wrapper):
         self._check_branch_head(repo, handoff, sha)
         gate = None
         if self.test_command:  # in its own checkout: the code it runs can't touch what the agent reviews (7.1)
-            gate, report = self._gate(repo.verifier(sha), ctx)
+            gate, report = self._gate(repo.verifier(sha, strip=False), ctx)
             inp = dataclasses.replace(inp, artifacts={**inp.artifacts, "gate": report})
         path = repo.verifier(sha)
         # The prompt inlines only artifacts the inbox names as `key` (C24: run 2's verifier saw one line of it).

@@ -23,3 +23,11 @@ A contained `edit` agent SHALL be refused writes under the working directory's `
 - **GIVEN** a repo whose config sets `core.fsmonitor` and whose hooks include `post-commit` and `post-checkout`
 - **WHEN** the implementer handoff checks out, stages and commits
 - **THEN** none of them runs
+
+### Requirement: Verifier checkouts lose instruction files, the gate's checkout keeps them
+The verifier's checkout SHALL have no `AGENTS.md`, `CLAUDE.md`, `GEMINI.md` or agent-tool configuration at any depth, matched without regard to case. The test gate's checkout SHALL keep them.
+
+#### Scenario: Instruction files are stripped for the agent only
+- **GIVEN** a handoff commit with `AGENTS.md`, `sub/CLAUDE.md` and `.Gemini/settings.json`
+- **WHEN** the verifier runs with a test gate
+- **THEN** the agent's checkout has none of them, and the gate's checkout has `AGENTS.md`

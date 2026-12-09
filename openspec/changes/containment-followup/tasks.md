@@ -12,7 +12,7 @@
 
 ## 4. Verifier inputs (risks 5, 6, 7, 8)
 
-- [ ] 4.1 Strip `AGENTS.md`, `CLAUDE.md`, `GEMINI.md` at any depth, case-insensitively; the gate's checkout is not stripped
+- [x] 4.1 Strip `AGENTS.md`, `CLAUDE.md`, `GEMINI.md` at any depth, case-insensitively; the gate's checkout is not stripped
 - [ ] 4.2 `gate` is reserved to the verifier handoff; no gate is recorded as `none` and logged on `final`
 
 ## 5. Jobs and handoffs (risks 10 and 14)
