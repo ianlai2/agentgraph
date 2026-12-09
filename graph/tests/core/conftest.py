@@ -90,8 +90,7 @@ def make_orc(tmp_path):
 
     yield _make
     for orc in made:
-        orc.store.close()
-        orc.records.close()
+        orc.close()
 
 
 def drive(orc: Orchestrator, goal: str, entry: str, timeout: float = 10.0, during=None):

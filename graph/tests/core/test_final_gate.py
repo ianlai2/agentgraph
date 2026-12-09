@@ -75,8 +75,7 @@ def test_a_failing_verdict_or_gate_blocks_final(make_orc):
         row = drive(orc, "g", "c", timeout=3.0)
         assert row["status"] != "done"
         assert any(r["outcome"] == "invalid_action" and "verdict" in r["detail"] for r in records(orc, row["id"]))
-        orc.store.close()
-        orc.records.close()
+        orc.close()
 
 
 def test_a_verdict_on_an_older_handoff_does_not_count(make_orc):

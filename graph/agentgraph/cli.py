@@ -351,8 +351,7 @@ async def serve(args, nodes: list[Node], limits: Limits) -> None:
             t.cancel()
         server.shutdown()
         await orc.stop()  # in-flight runners are told to stop; their messages are retried after restart
-        orc.store.close()
-        orc.records.close()
+        orc.close()
         print("stopped", flush=True)
 
 

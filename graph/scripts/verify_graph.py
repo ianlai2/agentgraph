@@ -263,8 +263,7 @@ def main(argv: list[str] | None = None) -> int:
         run_id, seconds = asyncio.run(drive(orc, args.goal, args.entry, args.timeout))
         doc["run"] = evidence(orc, run_id, seconds, timed_out=seconds >= args.timeout)
     finally:
-        orc.store.close()
-        orc.records.close()
+        orc.close()
         if args.keep:
             print(f"mailbox kept: {tmp}", file=sys.stderr)
         else:

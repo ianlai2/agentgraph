@@ -588,5 +588,4 @@ def test_an_implementer_and_verifier_graph_with_a_python_gate_runs_end_to_end(re
         rec = orc.records.db.execute("SELECT gate_result, verdict FROM run_records WHERE agent='verifier'").fetchone()
         assert tuple(rec) == ("pass", "pass")
     finally:
-        orc.store.close()
-        orc.records.close()
+        orc.close()

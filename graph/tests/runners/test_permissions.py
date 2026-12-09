@@ -23,8 +23,7 @@ def test_full_without_opt_in_is_refused(tmp_path):
 
 def test_full_with_opt_in_loads(tmp_path):
     orc = Orchestrator([node("full")], str(tmp_path / "m.db"), Limits(allow_full=True))
-    orc.store.close()
-    orc.records.close()
+    orc.close()
 
 
 def test_runner_permission_counts_even_if_node_says_otherwise(tmp_path):
@@ -36,8 +35,7 @@ def test_runner_permission_counts_even_if_node_says_otherwise(tmp_path):
 @pytest.mark.parametrize("permission", ["read-only", "edit"])
 def test_lower_levels_load(tmp_path, permission):
     orc = Orchestrator([node(permission)], str(tmp_path / "m.db"))
-    orc.store.close()
-    orc.records.close()
+    orc.close()
 
 
 def _agent_code_nodes():
@@ -65,8 +63,7 @@ def test_running_agent_written_code_needs_the_opt_in(tmp_path, kind):
         Orchestrator([n], str(tmp_path / "m.db"), Limits(allow_unprobed=True))
     assert "builder" in str(e.value) and "--allow-full" in str(e.value) and "code" in str(e.value)
     orc = Orchestrator([n], str(tmp_path / "ok.db"), Limits(allow_full=True, allow_unprobed=True))
-    orc.store.close()
-    orc.records.close()
+    orc.close()
 
 
 def test_an_edit_agent_without_a_test_command_needs_no_opt_in(tmp_path):
@@ -77,8 +74,7 @@ def test_an_edit_agent_without_a_test_command_needs_no_opt_in(tmp_path):
         permission="edit",
     )
     orc = Orchestrator([n], str(tmp_path / "m.db"))
-    orc.store.close()
-    orc.records.close()
+    orc.close()
 
 
 @pytest.mark.parametrize("cli", ["codex-cli", "gemini-cli", "opencode-cli"])
@@ -101,8 +97,7 @@ def test_an_unprobed_cli_is_refused_at_every_level(tmp_path, cli, permission):
         str(tmp_path / "ok.db"),
         Limits(allow_full=True, allow_unprobed=True),
     )
-    orc.store.close()
-    orc.records.close()
+    orc.close()
 
 
 class _DuckRunner:
@@ -134,8 +129,7 @@ def test_a_runner_that_declares_nothing_gets_the_unsafe_answer(tmp_path, wrapped
     orc = Orchestrator(
         [Node("worker", runner, "")], str(tmp_path / "ok.db"), Limits(allow_full=True, allow_unprobed=True)
     )
-    orc.store.close()
-    orc.records.close()
+    orc.close()
 
 
 @pytest.mark.parametrize("version", ["2.1.999", None])
@@ -150,13 +144,11 @@ def test_a_claude_version_nobody_probed_is_refused(tmp_path, version):
         orc = Orchestrator(
             [Node("worker", runner, "")], str(tmp_path / f"ok-{permission}.db"), Limits(allow_unprobed=True)
         )
-        orc.store.close()
-        orc.records.close()
+        orc.close()
 
 
 @pytest.mark.parametrize("version", ["2.1.303", "2.1.340"])
 def test_a_probed_claude_version_may_edit(tmp_path, version):
     runner = HeadlessRunner("claude-cli", permission="edit", exe=["claude"], cli_version=version)
     orc = Orchestrator([Node("worker", runner, "")], str(tmp_path / "m.db"))
-    orc.store.close()
-    orc.records.close()
+    orc.close()

@@ -97,8 +97,7 @@ class Mailbox(RuleBasedStateMachine):
             db.execute("PRAGMA synchronous=OFF")
 
     def teardown(self):
-        self.orc.store.close()
-        self.orc.records.close()
+        self.orc.close()
         shutil.rmtree(self.dir, ignore_errors=True)
 
     # ---- helpers ------------------------------------------------------------
@@ -160,8 +159,7 @@ class Mailbox(RuleBasedStateMachine):
         may report it late, after the restart (verification of 153ff60, item 3), so the batches stay in `held`
         and `complete` or `fail` may replay them: fencing must hold across the restart, exactly once."""
         self.pre_crash |= {tuple(fence) for _, _, fence in self.held}
-        self.orc.store.close()
-        self.orc.records.close()
+        self.orc.close()
         self.open()
         self.restarts += 1
         event("crash and reopen")

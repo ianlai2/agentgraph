@@ -188,6 +188,14 @@ class Orchestrator:
                 self._tasks.append(asyncio.create_task(self._worker(node), name=f"{node.name}#{i}"))
         self._tasks.append(asyncio.create_task(self._watchdog(), name="watchdog"))
 
+    def close(self) -> None:
+        """Close both databases, mailbox and run records, so their files can be deleted, also on Windows.
+        Call it after stop()."""
+        try:
+            self.store.close()
+        finally:
+            self.records.close()
+
     async def stop(self):
         for ctx in list(self._inflight):  # shutdown: tell every runner to stop and kill its process tree
             ctx.cancel.set()

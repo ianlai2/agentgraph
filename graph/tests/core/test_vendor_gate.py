@@ -32,8 +32,7 @@ def test_different_vendor_allowed(tmp_path, monkeypatch):
     ns = nodes()
     ns[1].runner.vendor = "openai"  # type: ignore[attr-defined]
     orc = Orchestrator(ns, str(tmp_path / "m.db"), Limits())
-    orc.store.close()
-    orc.records.close()
+    orc.close()
 
 
 def test_override_allowed_and_recorded(make_orc):
@@ -47,5 +46,4 @@ def test_override_by_environment(tmp_path, monkeypatch):
     monkeypatch.setenv("AGENTGRAPH_ALLOW_SAME_VENDOR", "1")
     orc = Orchestrator(nodes(), str(tmp_path / "m.db"))
     assert orc.limits.allow_same_vendor is True
-    orc.store.close()
-    orc.records.close()
+    orc.close()

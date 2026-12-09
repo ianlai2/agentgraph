@@ -1561,6 +1561,11 @@ MUTANTS += [
         "tests/core/test_budgets.py::test_parallel_calls_share_the_runs_gpu_hours",
         [(ORC, "state_dir=self.state_dir, gpu_pool=pool", "state_dir=self.state_dir, gpu_pool=None")],
     ),
+    Mutant(
+        "close-leaves-the-records-open",
+        "tests/core/test_run_records.py::test_close_releases_both_databases",
+        [(ORC, "        finally:\n            self.records.close()", "        finally:\n            pass")],
+    ),
 ]
 
 # Test files with no mutant, and why. tests/test_prove_tests.py::test_every_test_file_has_a_mutant

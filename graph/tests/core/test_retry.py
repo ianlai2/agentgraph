@@ -67,8 +67,7 @@ def test_an_expired_lease_on_the_last_attempt_is_dead_lettered_not_reclaimed(tmp
         kinds = [r["kind"] for r in orc.store.db.execute("SELECT kind FROM events")]
         assert "dead_letter" in kinds  # the dead worker's failure is recorded on the run
     finally:
-        orc.store.close()
-        orc.records.close()
+        orc.close()
 
 
 def test_a_paused_runs_expired_last_lease_waits_for_the_resume(tmp_path):
@@ -99,8 +98,7 @@ def test_a_paused_runs_expired_last_lease_waits_for_the_resume(tmp_path):
         status = orc.store.db.execute("SELECT status FROM messages WHERE id=?", (m["id"],)).fetchone()[0]
         assert status == "dead"
     finally:
-        orc.store.close()
-        orc.records.close()
+        orc.close()
 
 
 def test_a_run_dead_lettered_on_the_claim_path_ends_stalled(tmp_path):
@@ -131,5 +129,4 @@ def test_a_run_dead_lettered_on_the_claim_path_ends_stalled(tmp_path):
         row = asyncio.run(go())
         assert row["status"] == "stalled" and "1 dead-lettered" in row["result"]
     finally:
-        orc.store.close()
-        orc.records.close()
+        orc.close()

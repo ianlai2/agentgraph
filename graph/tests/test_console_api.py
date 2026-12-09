@@ -24,8 +24,7 @@ def console(tmp_path):
     base = f"http://127.0.0.1:{server.server_address[1]}"
     yield base, orc
     server.shutdown()
-    orc.store.close()
-    orc.records.close()
+    orc.close()
 
 
 def call(base, method, path, body=None, token=TOKEN, ctype="application/json"):

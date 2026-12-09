@@ -139,5 +139,4 @@ def test_the_mailbox_may_not_sit_inside_an_agents_working_directory(tmp_path):
     assert "console token" in str(e.value) and "--db" in str(e.value)
     (tmp_path / "elsewhere").mkdir()
     orc = Orchestrator([node], str(tmp_path / "elsewhere" / "agentgraph.db"))  # outside: fine
-    orc.store.close()
-    orc.records.close()
+    orc.close()

@@ -105,8 +105,7 @@ def test_any_process_running_agents_on_the_database_redacts_the_console_token(tm
     try:
         assert tok not in redact(f"the agent wrote {tok}", env={})
     finally:
-        orc.store.close()
-        orc.records.close()
+        orc.close()
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX file modes")
