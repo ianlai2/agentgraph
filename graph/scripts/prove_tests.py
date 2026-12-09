@@ -640,6 +640,77 @@ MUTANTS += [
             )
         ],
     ),
+    # mailbox-invariants: each invariant of the state machine, broken on purpose.
+    Mutant(
+        "mbx-completion-ignores-fencing",
+        "tests/core/test_mailbox_invariants.py::TestMailboxInvariants",
+        [
+            (
+                ORC,
+                "                        raise _LeaseLost()  # rolls the whole transaction back",
+                "                        pass",
+            )
+        ],
+    ),
+    Mutant(
+        "mbx-claim-ignores-run-status",
+        "tests/core/test_mailbox_invariants.py::TestMailboxInvariants",
+        [(ORC, "\" WHERE m.recipient=? AND r.status='running' AND\"", '" WHERE m.recipient=? AND"')],
+    ),
+    Mutant(
+        "mbx-claim-takes-live-leases",
+        "tests/core/test_mailbox_invariants.py::TestMailboxInvariants",
+        [
+            (
+                ORC,
+                "(m.status='queued' OR (m.status='leased' AND m.lease_until<?))",
+                "(m.status IN ('queued','leased') AND ?>0)",
+            ),
+            (
+                ORC,
+                "(status='queued' OR (status='leased' AND lease_until<?))",
+                "(status IN ('queued','leased') AND ?>0)",
+            ),
+        ],
+    ),
+    Mutant(
+        "mbx-stale-failure-dead-letters",
+        "tests/core/test_mailbox_invariants.py::TestMailboxInvariants",
+        [
+            (
+                ORC,
+                "\"UPDATE messages SET status='dead', error=? WHERE id=? AND status='leased' AND attempts=?\"",
+                "\"UPDATE messages SET status='dead', error=? WHERE id=? AND attempts<=?\"",
+            )
+        ],
+    ),
+    Mutant(
+        "mbx-dead-letter-one-attempt-early",
+        "tests/core/test_mailbox_invariants.py::TestMailboxInvariants",
+        [
+            (
+                ORC,
+                "if not retry or token >= self.limits.max_attempts:",
+                "if not retry or token >= self.limits.max_attempts - 1:",
+            )
+        ],
+    ),
+    Mutant(
+        "mbx-cancel-leaves-leased-messages",
+        "tests/core/test_mailbox_invariants.py::TestMailboxInvariants",
+        [
+            (
+                CTL,
+                "WHERE run_id=? AND status IN ('queued','leased')\", (run_id,)",
+                "WHERE run_id=? AND status IN ('queued')\", (run_id,)",
+            )
+        ],
+    ),
+    Mutant(
+        "mbx-duplicate-send-counts-a-hop",
+        "tests/core/test_mailbox_invariants.py::TestMailboxInvariants",
+        [(CTL, "    if cur.rowcount != 1:\n        return False\n", "")],
+    ),
 ]
 
 # runner-containment (defect 5): a job orphan is killed only when its identity is verified.
