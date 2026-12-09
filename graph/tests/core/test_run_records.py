@@ -72,3 +72,32 @@ def test_records_outlive_the_mailbox(make_orc, tmp_path):
     finally:
         again.close()
     assert n == 1
+
+
+def test_a_call_in_flight_at_shutdown_is_still_recorded(make_orc):
+    """The run ends (a fan-out sibling finished it) while `slow` is mid-call; stopping the workers
+    must still leave one record per call. It used to drop the record: the worker task was cancelled
+    before `records.append`."""
+    import threading
+
+    started = threading.Event()
+
+    def slow(inp, ctx):
+        started.set()
+        ctx.cancel.wait(10)  # a runner that honours cancel, like the CLI runners
+        return act(final="too late")
+
+    def lead(inp, ctx):
+        if not any(m["from"] == "lead" for m in inp.inbox) and inp.inbox[0]["from"] == "user":
+            return act(send=[("slow", "work"), ("lead", "self")])
+        started.wait(5)
+        return act(final="finished without slow")
+
+    orc = make_orc(
+        [Node("lead", FnRunner(lead), "L", ["slow", "lead"], can_finish=True), Node("slow", FnRunner(slow), "S", [])]
+    )
+    row = drive(orc, "g", "lead", timeout=10)
+    assert row["status"] == "done"
+    recs = records(orc, row["id"])
+    assert len(recs) == row["calls"] == 3
+    assert sorted(r["outcome"] for r in recs if r["agent"] == "slow") == ["cancelled"]

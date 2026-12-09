@@ -117,3 +117,21 @@ def test_serve_refuses_a_bad_graph_before_listening(tmp_path, bad):
     assert proc.returncode != 0
     assert "console:" not in proc.stdout
     assert not db.exists()
+
+
+def test_a_custom_graph_gets_live_limits_not_the_demos(tmp_path, monkeypatch):
+    """Only the scripted demo graph gets the 5 s lease; a real graph keeps --lease-seconds."""
+    from agentgraph import cli
+
+    seen = {}
+
+    async def fake_serve(args, nodes, limits):
+        seen["lease"], seen["retry"] = limits.lease_seconds, limits.retry_base
+
+    monkeypatch.setattr(cli, "serve", fake_serve)
+    monkeypatch.setenv("AGENTGRAPH_ENV", str(tmp_path / "absent.env"))
+    db = str(tmp_path / "m.db")
+    assert cli.main(["--db", db, "serve", "--graph", "tests.cli.graphs:headless_graph", "--lease-seconds", "77"]) == 0
+    assert seen == {"lease": 77, "retry": 2.0}
+    assert cli.main(["--db", db, "serve"]) == 0
+    assert seen == {"lease": 5, "retry": 0.2}

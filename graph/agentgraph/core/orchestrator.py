@@ -215,6 +215,7 @@ class Orchestrator:
         meta: dict = {}
         action: dict = {}
         err = ""
+        stopping = False
         try:
             res = await asyncio.to_thread(node.runner.run, inp, ctx)
             if not isinstance(res, RunResult):
@@ -226,6 +227,8 @@ class Orchestrator:
             outcome, err = e.outcome, f"{type(e).__name__}: {e}"
         except Exception as e:  # noqa: BLE001 - an unexpected runner crash is a retryable runner error
             outcome, err = "runner_error", repr(e)
+        except asyncio.CancelledError:  # workers stopping: record the call, then let the task end
+            outcome, err, stopping = "cancelled", "workers stopped while the runner was working", True
         finally:
             hb.cancel()
             await asyncio.gather(hb, return_exceptions=True)
@@ -251,6 +254,8 @@ class Orchestrator:
             detail=err,
             same_vendor_override=self.limits.allow_same_vendor,
         )
+        if stopping:  # the messages keep their lease and are retried after a restart
+            raise asyncio.CancelledError
         if outcome in ("cancelled", "lease_lost"):
             return
         if outcome != "ok":

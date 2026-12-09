@@ -79,7 +79,8 @@ def doctor() -> dict:
 
 def run_tests(command: str) -> dict:
     t0 = time.monotonic()
-    proc = subprocess.run(shlex.split(command), cwd=GRAPH, capture_output=True, text=True, timeout=1800)
+    argv = command if os.name == "nt" else shlex.split(command)  # Windows parses its own command lines
+    proc = subprocess.run(argv, cwd=GRAPH, capture_output=True, text=True, timeout=1800)
     lines = (proc.stdout + proc.stderr).strip().splitlines()
     summary = next(
         (ln for ln in reversed(lines) if re.search(r"\d+ (passed|failed|errors?)\b", ln)), lines[-1] if lines else ""

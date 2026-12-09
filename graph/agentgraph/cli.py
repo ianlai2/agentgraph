@@ -167,6 +167,8 @@ def cmd_start(args) -> int:
     store = Store(path)
     try:
         print(Control(store).start_run(args.goal, args.entry))
+    except ValueError as e:  # e.g. the database was registered by a different graph
+        raise CliError(str(e)) from None
     finally:
         store.close()
     return 0
@@ -282,7 +284,7 @@ def cmd_serve(args) -> int:
     if args.port is None:
         args.port = int(os.environ.get("PORT", "8765"))
     nodes, limits = validated(args)
-    if mode(args) == "scripted":  # the demo agents answer instantly; keep retries quick
+    if mode(args) == "scripted" and not args.graph:  # the demo agents answer instantly; keep retries quick
         limits.lease_seconds, limits.retry_base = 5, 0.2
     else:
         limits.lease_seconds = args.lease_seconds

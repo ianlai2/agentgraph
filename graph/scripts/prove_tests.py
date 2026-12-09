@@ -441,6 +441,33 @@ MUTANTS += [
         "tests/cli/test_dry_run.py::test_dry_run_json_is_pure_json_and_the_flag_works_after_the_command",
         [(CLI, "contextlib.redirect_stdout(sys.stderr)", "contextlib.nullcontext()")],
     ),
+    Mutant(
+        "shutdown-drops-the-in-flight-record",
+        "tests/core/test_run_records.py::test_a_call_in_flight_at_shutdown_is_still_recorded",
+        [
+            (
+                ORC,
+                '        except asyncio.CancelledError:  # workers stopping: record the call, then let the task end\n            outcome, err, stopping = "cancelled", "workers stopped while the runner was working", True\n',
+                "",
+            )
+        ],
+    ),
+    Mutant(
+        "start-traceback-on-unknown-agent",
+        "tests/cli/test_commands.py::test_start_against_a_database_of_another_graph",
+        [
+            (
+                CLI,
+                "    except ValueError as e:  # e.g. the database was registered",
+                "    except KeyError as e:  # e.g. the database was registered",
+            )
+        ],
+    ),
+    Mutant(
+        "custom-graph-gets-demo-limits",
+        "tests/cli/test_serve.py::test_a_custom_graph_gets_live_limits_not_the_demos",
+        [(CLI, 'if mode(args) == "scripted" and not args.graph:', 'if mode(args) == "scripted":')],
+    ),
 ]
 
 # Test files with no mutant, and why. tests/test_prove_tests.py::test_every_test_file_has_a_mutant

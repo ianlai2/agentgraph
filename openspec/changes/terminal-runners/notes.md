@@ -25,6 +25,9 @@ becomes a check at the highest layer that works, in this phase.
 | C16 | 2026-12-09 | CI | `stale-check` | Two pushes (7972f0f, fbd12dd) failed CI on `ruff format` of `scripts/prove_tests.py`; most likely an edit after the last full local check (exact cause lost to a context compaction) | Not yet (first occurrence). Practice: full `check.sh` after the *last* edit, output to a file, `$?` tested, then commit |
 | C17 | 2026-12-09 | CI (ubuntu) | `env-dependent-test` | `test_old_models_env_fails_at_graph_load` passed here only because `claude` is on this machine's PATH; in CI the planner's PATH check fired before the coder's legacy spec was read | Test is now hermetic (empty PATH); `live_graph` checks every spec's form (`parse_spec`) before any PATH lookup; mutant `path-checked-before-spec-form` |
 | C18 | 2026-12-09 | CI (windows) | `windows-portability` | Second Windows-only break (after the CRLF stdin one, fbd12dd): argv goldens assumed `/` separators | **Twice rule:** the Windows CI leg is the check and runs every push; tests compare paths through a `posix()` normaliser, never raw strings, and prompt files are written with `write_bytes` |
+| C19 | 2026-12-09 | evidence check (CI, flaky) | `lost-record` | verify-graph's `one_record_per_call` check failed once in CI: a call in flight when the workers stopped was counted but never recorded (the worker task was cancelled before `records.append`) | `_handle` records such a call as `cancelled`, then lets the task end; deterministic test `test_a_call_in_flight_at_shutdown_is_still_recorded`, mutant `shutdown-drops-the-in-flight-record`. The evidence checks are what found it |
+| C20 | 2026-12-09 | advisor review | `windows-portability` | Third Windows-only break: `verify_graph --tests` split the command with POSIX `shlex`, mangling the Windows interpreter path | Already under the C18 twice-rule check (Windows CI leg); Windows gets the command line unsplit |
+| C21 | 2026-12-09 | advisor review | `cli-defaults` | `graph serve --graph custom:fn` got the scripted demo's 5 s lease and ignored `--lease-seconds`; `graph start` printed a traceback for an agent the database's graph doesn't serve | Both fixed with tests and mutants (`custom-graph-gets-demo-limits`, `start-traceback-on-unknown-agent`) |
 | C8 | 2026-12-09 | steering review | `doc-fact` | Proposal said all four CLIs were logged in on the user's PC; only `claude` is installed there | Not yet (first occurrence) |
 
 ## Decisions made while user away
@@ -99,10 +102,14 @@ user did not confirm that delegation in this session. So:
   - 2.1–2.2: SDK import ban, core layering contract.
   - 3.1–3.12: runner contract in core, heartbeat and fencing, budgets, separate
     `runs.db`, vendor gate, human gate, 24 named mutants all killed (c93bdc1).
-- Next: section 4. Order: probe real `claude` once with the D3 argv and the D10
-  environment (fixture marked `real`); smoke the other three CLIs
-  unauthenticated for `auth_error` fixtures; then 4.2 procs and 4.3 env as their
-  own commit, read the Windows result, then 4.4–4.11.
+- Next (updated 07:55 UTC): 8.2, one real claude-cli run on a toy ML repo,
+  via a handoff wrapper runner (implementer commits and writes `{branch, sha}`
+  as an artifact; verifier checks out that SHA read-only). Rehearse the exact
+  command against the replay fake first, then exactly one real run. Then 8.3
+  dogfood through `graph serve` with questions relayed to steering, then
+  section 9.
+- Done since: sections 5, 6 and 7 and 8.1 (commits 1690e90 to 9e1029d), with
+  corrections C12 to C21 logged above.
 - Watch out:
   - uv in this container needs `export UV_SYSTEM_CERTS=1
     SSL_CERT_FILE=/root/.ccr/ca-bundle.crt` and `unset UV_NATIVE_TLS`. Run from

@@ -22,7 +22,7 @@ def verify(tmp_path: Path, *args: str) -> tuple[int, dict, str]:
 
 
 def test_scripted_run_writes_the_evidence_fields(tmp_path):
-    fake_tests = f"{sys.executable} -c \"print('== 3 passed, 1 skipped in 0.1s ==')\""
+    fake_tests = f'"{sys.executable}" -c "print(\'== 3 passed, 1 skipped in 0.1s ==\')"'
     code, ev, out = verify(tmp_path, "--tests", fake_tests)
     assert code == 0, out
     assert ev["schema"] == 1 and ev["mode"] == "scripted"
@@ -54,7 +54,7 @@ def test_a_question_for_the_human_stops_the_drive_unanswered(tmp_path):
 
 def test_failing_tests_fail_the_verification(tmp_path):
     code, ev, _ = verify(
-        tmp_path, "--tests", f"{sys.executable} -c \"import sys; print('2 passed, 1 failed'); sys.exit(1)\""
+        tmp_path, "--tests", f'"{sys.executable}" -c "import sys; print(\'2 passed, 1 failed\'); sys.exit(1)"'
     )
     assert code == 1 and ev["run"]["outcome"] == "done"
     assert ev["tests"]["failed"] == 1 and ev["tests"]["exit_code"] == 1

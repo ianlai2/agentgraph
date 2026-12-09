@@ -78,3 +78,17 @@ def test_ping_to_an_agent_the_graph_does_not_have(tmp_path):
     p = graph_cli("ping", run_id, "--to", "codr", "--message", "x", db=db)
     assert p.returncode != 0 and "codr" in p.stderr and len(p.stderr.strip().splitlines()) == 1
     assert rows(db, "SELECT COUNT(*) n FROM messages WHERE recipient='codr'") == [{"n": 0}]
+
+
+def test_start_against_a_database_of_another_graph(tmp_path):
+    """The entry is valid for --graph but no worker of the graph registered in this database serves it."""
+    from agentgraph.core import Limits, Orchestrator
+    from tests.cli.graphs import headless_graph
+
+    db = tmp_path / "m.db"
+    orc = Orchestrator(headless_graph(), str(db), Limits())  # registers planner and coder only
+    orc.store.close()
+    orc.records.close()
+    p = graph_cli("start", "--goal", "g", "--entry", "reviewer", db=db)  # demo graph has a reviewer
+    assert p.returncode != 0 and "reviewer" in p.stderr
+    assert len(p.stderr.strip().splitlines()) == 1, p.stderr
