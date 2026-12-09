@@ -40,7 +40,7 @@ A worker SHALL lease every message it takes. While its runner is still working, 
 - **THEN** worker A's action is discarded, neither its messages nor its artifacts are written, and only worker B's outcome marks the messages done
 
 ### Requirement: Failed work is retried with backoff and then dead-lettered
-When a runner fails, the messages SHALL be retried after a delay that doubles with each attempt, up to the lease length. After the maximum number of attempts, the messages SHALL be marked dead and kept with the last error.
+When a runner fails, the messages SHALL be retried after a delay that doubles with each attempt, up to the lease length. After the maximum number of attempts, the messages SHALL be marked dead and kept with the last error. A retry SHALL be shown why the previous attempt at the same messages was rejected.
 
 #### Scenario: Retry succeeds
 - **GIVEN** a runner that fails once and then succeeds, and a maximum of 3 attempts
@@ -51,6 +51,29 @@ When a runner fails, the messages SHALL be retried after a delay that doubles wi
 - **GIVEN** a runner that always fails, and a maximum of 2 attempts
 - **WHEN** a message is processed
 - **THEN** the message is marked dead with the error recorded, and no further attempt is made
+
+#### Scenario: A retry is told why
+- **GIVEN** an agent whose action was rejected because a message it sent lacked a required artifact
+- **WHEN** the same messages are retried
+- **THEN** the agent's input and prompt carry the rejection, naming the missing artifact
+
+### Requirement: An agent is never woken without the input it needs
+A runner MAY declare the artifacts (and JSON fields) it needs. The orchestrator SHALL reject an action that messages such an agent while they are missing, naming what is missing, and SHALL NOT invoke the agent without them: its messages are dead-lettered at once, spending no call. A runner that finds its input missing SHALL fail as `precondition_missing`, which is never retried.
+
+#### Scenario: Message to the verifier before any handoff
+- **GIVEN** a verifier that needs a `handoff` artifact with `branch` and `sha`
+- **WHEN** an agent messages the verifier without one, or with one that lacks `sha`
+- **THEN** the action is rejected as `invalid_action` with an error naming the missing artifact or field, and the verifier is not invoked
+
+#### Scenario: Verifier started without a handoff
+- **GIVEN** a run whose entry is that verifier and no `handoff` artifact
+- **WHEN** the verifier's message is claimed
+- **THEN** the message is dead after one attempt with the reason, the run's call count stays 0, no run record is written, and the run ends as stalled
+
+#### Scenario: A missing precondition is not retried
+- **GIVEN** a runner that fails with `precondition_missing`
+- **WHEN** its message is processed with a maximum of 5 attempts
+- **THEN** it is invoked once and the message is dead
 
 ### Requirement: Runs stop at their budgets
 Each run SHALL have limits on messages sent (hops), runner invocations, tokens (when runners report them) and GPU-hours used. A run that would exceed any of them SHALL end as failed, with the limit named in its result. GPU-hours SHALL be enforced while a job is still running, not only when it completes.
@@ -133,7 +156,7 @@ When a run is cancelled while an agent is working, the agent's eventual action S
 - **THEN** no new message or artifact exists for that run
 
 ### Requirement: Every runner invocation is recorded
-Each invocation SHALL append a run record, with the columns listed in design D5, to a runs database that is separate from the disposable mailbox database. Each record SHALL carry one outcome class: `ok`, `invalid_action`, `edge_violation`, `runner_error`, `auth_error`, `rate_limited`, `timeout`, `budget_exceeded`, `cancelled` or `lease_lost` (the action was discarded because another worker had reclaimed the lease).
+Each invocation SHALL append a run record, with the columns listed in design D5, to a runs database that is separate from the disposable mailbox database. Each record SHALL carry one outcome class: `ok`, `invalid_action`, `edge_violation`, `runner_error`, `auth_error`, `rate_limited`, `timeout`, `budget_exceeded`, `precondition_missing`, `cancelled` or `lease_lost` (the action was discarded because another worker had reclaimed the lease).
 
 #### Scenario: Records outlive the mailbox
 - **GIVEN** a finished run with run records

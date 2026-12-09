@@ -51,6 +51,7 @@ class AgentInput:
     artifacts: dict[str, str]  # shared board for this run
     can_message: list[str]
     can_finish: bool
+    retry_error: str = ""  # why the previous attempt at these messages was rejected, if it was
 
 
 # ---- runner contract (design D2) ---------------------------------------------
@@ -88,6 +89,12 @@ class RunnerTimeout(RunnerFailure):
 
 class BudgetExceeded(RunnerFailure):
     outcome = "budget_exceeded"
+
+
+class PreconditionMissing(RunnerFailure):
+    """The input this agent needs does not exist yet. Never retried: the same input would fail again."""
+
+    outcome = "precondition_missing"
 
 
 @dataclass(eq=False)  # hashable by identity: the orchestrator keeps a set of in-flight contexts

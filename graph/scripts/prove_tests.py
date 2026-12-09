@@ -101,7 +101,7 @@ MUTANTS = [
     Mutant(
         "never-dead-letter",
         "tests/core/test_retry.py::test_retries_exhausted_dead_letters",
-        [(ORC, "if token >= self.limits.max_attempts:", "if token >= self.limits.max_attempts + 100:")],
+        [(ORC, "if not retry or token >= self.limits.max_attempts:", "if token >= self.limits.max_attempts + 100:")],
     ),
     Mutant(
         "ignore-call-budget",
@@ -516,6 +516,75 @@ MUTANTS += [
         "toy-graph-without-handoff",
         "tests/runners/test_toy_graph.py::test_rehearsal_of_the_real_run",
         [(TOY, 'ImplementerHandoff(make("implementer", "edit"), CHANGE)', 'make("implementer", "edit")')],
+    ),
+    # C23 graph-topology: a node's input is a precondition checked in code, never retried.
+    Mutant(
+        "send-to-a-node-without-its-input",
+        "tests/core/test_preconditions.py::test_a_send_to_a_node_whose_input_is_missing_is_rejected_by_name",
+        [(ORC, "if missing := _missing(target, board):", 'if missing := "":')],
+    ),
+    Mutant(
+        "precondition-ignores-missing-fields",
+        "tests/core/test_preconditions.py::test_a_send_to_a_node_whose_input_is_missing_is_rejected_by_name",
+        [
+            (
+                ORC,
+                "if absent := [f for f in fields if not (isinstance(doc.get(f), str) and doc[f])]:",
+                "if absent := []:",
+            )
+        ],
+    ),
+    Mutant(
+        "node-invoked-without-its-input",
+        "tests/core/test_preconditions.py::test_a_node_is_never_invoked_without_its_input_and_no_call_is_spent",
+        [(ORC, "if missing := _missing(node, arts):", 'if missing := "":')],
+    ),
+    Mutant(
+        "missing-input-retried-before-the-call",
+        "tests/core/test_preconditions.py::test_a_node_is_never_invoked_without_its_input_and_no_call_is_spent",
+        [(ORC, "fence, err, retry=False)", "fence, err, retry=True)")],
+    ),
+    Mutant(
+        "missing-input-retried-after-the-call",
+        "tests/core/test_preconditions.py::test_a_runner_that_finds_its_input_missing_is_not_retried",
+        [(ORC, "retry=outcome != PreconditionMissing.outcome)", "retry=True)")],
+    ),
+    Mutant(
+        "retry-not-told-why",
+        "tests/core/test_preconditions.py::test_a_retry_is_told_why_the_previous_attempt_was_rejected",
+        [(ORC, '"\\n".join(dict.fromkeys(m["error"] for m in batch if m["error"])),', '"",')],
+    ),
+    Mutant(
+        "prompt-hides-the-retry-error",
+        "tests/core/test_preconditions.py::test_a_retry_is_told_why_the_previous_attempt_was_rejected",
+        [("agentgraph/core/prompt.py", "if inp.retry_error", "if False")],
+    ),
+    Mutant(
+        "verifier-declares-no-input",
+        "tests/runners/test_handoff.py::test_the_verifier_declares_the_handoff_it_needs",
+        [(HANDOFF_, '= {HANDOFF: ["branch", "sha"]}', "= {}")],
+    ),
+    Mutant(
+        "missing-handoff-is-retryable",
+        "tests/runners/test_handoff.py::test_verifier_refuses_a_bad_handoff_before_checking_anything_out",
+        [
+            (
+                HANDOFF_,
+                'raise PreconditionMissing(f"no {HANDOFF!r} artifact',
+                'raise InvalidAction(f"no {HANDOFF!r} artifact',
+            )
+        ],
+    ),
+    Mutant(
+        "coordinator-can-wake-the-verifier",
+        "tests/runners/test_toy_graph.py::test_only_the_implementer_can_wake_the_verifier",
+        [
+            (
+                TOY,
+                'COORDINATOR, ["implementer"], can_finish=True',
+                'COORDINATOR, ["implementer", "verifier"], can_finish=True',
+            )
+        ],
     ),
 ]
 

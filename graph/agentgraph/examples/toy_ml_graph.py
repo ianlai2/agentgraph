@@ -1,4 +1,4 @@
-"""Coordinator -> implementer -> verifier on the toy ML repo (terminal-runners task 8.2).
+"""Coordinator -> implementer -> verifier -> coordinator on the toy ML repo (terminal-runners task 8.2).
 
     python -m agentgraph.examples.toy_ml_graph prepare /tmp/toy     # copy + git init + first commit
     uv run python scripts/verify_graph.py --graph agentgraph.examples.toy_ml_graph:graph \
@@ -8,6 +8,9 @@ Every agent runs `claude-cli:sonnet` unless TOY_<AGENT>=<runner spec> says other
 TOY_VERIFIER=codex-cli:<model> for a cross-vendor verifier). The implementer works in a worktree on
 branch `toy-change` and its changes are committed by code; the verifier gets a read-only checkout of
 that commit, where code runs the tests first and shows the agent the result.
+
+The topology is a strict pipeline, and the verifier cannot be messaged or called without a handoff
+(`VerifierHandoff.requires`): the first real run woke it in parallel with the implementer (C23).
 """
 
 from __future__ import annotations
@@ -31,18 +34,26 @@ GOAL = (
     "the line w*x+b on the data, with a unittest for it. All tests must pass with `python -m unittest`."
 )
 
-COORDINATOR = f"""You coordinate one small change to a Python project in your working directory.
+PIPELINE = f"""The team is a fixed pipeline: coordinator -> implementer -> verifier -> coordinator.
+The orchestrator (code, not an agent) commits the implementer's changes and writes the `{HANDOFF}`
+artifact {{"branch", "sha"}} for the verifier; it is authoritative, so trust it."""
+
+COORDINATOR = f"""{PIPELINE}
+You coordinate one small change to a Python project in your working directory. Never edit files.
 On the goal: send the implementer precise instructions (what to add, where, and the test to add).
+You cannot message the verifier: it starts only once the implementer's work is committed.
 When the verifier reports: if its verdict starts with "pass", finish with a two-sentence summary that
 names the commit in the `{HANDOFF}` artifact; if it starts with "fail", send the implementer the
-verifier's findings once, and finish with the failure if it fails again. Never edit files yourself."""
+verifier's findings once, and finish with the failure if it fails again."""
 
-IMPLEMENTER = f"""You implement the coordinator's instructions in your working directory, a git worktree.
-Edit the files, then run `{TEST_COMMAND}` and fix failures. Do not commit: the orchestrator commits
-your changes after you reply and hands the commit to the verifier. Reply by sending the verifier a
-short note of what you changed."""
+IMPLEMENTER = f"""{PIPELINE}
+You implement the coordinator's instructions in your working directory, a git worktree.
+Edit the files, then run `{TEST_COMMAND}` and fix failures. Do not commit and do not write the
+`{HANDOFF}` artifact: the orchestrator does both after you reply. Reply by sending the verifier (the
+only agent you can message) a short note of what you changed."""
 
-VERIFIER = f"""You verify one commit, checked out read-only in your working directory. The `gate`
+VERIFIER = f"""{PIPELINE}
+You verify one commit, checked out read-only in your working directory. The `gate`
 artifact holds the output of `{TEST_COMMAND}`, already run on this checkout. Read the changed code
 and the gate output. Reply with an artifact `{VERDICT}` whose content starts with "pass:" or "fail:"
 followed by one sentence of reasons, and send the coordinator the same text. Do not edit files."""
@@ -52,14 +63,12 @@ def build(make: Callable[[str, str], Any], test_argv: list[str] | None = None) -
     """The graph, given `make(agent, permission) -> runner`."""
     test_argv = test_argv or [sys.executable, "-m", "unittest"]
     return [
-        Node(
-            "coordinator", make("coordinator", "read-only"), COORDINATOR, ["implementer", "verifier"], can_finish=True
-        ),
+        Node("coordinator", make("coordinator", "read-only"), COORDINATOR, ["implementer"], can_finish=True),
         Node(
             "implementer",
             ImplementerHandoff(make("implementer", "edit"), CHANGE),
             IMPLEMENTER,
-            ["verifier", "coordinator"],
+            ["verifier"],
             role="implementer",
             permission="edit",
         ),
@@ -67,7 +76,7 @@ def build(make: Callable[[str, str], Any], test_argv: list[str] | None = None) -
             "verifier",
             VerifierHandoff(make("verifier", "read-only"), test_command=test_argv),
             VERIFIER,
-            ["coordinator", "implementer"],
+            ["coordinator"],
             role="verifier",
         ),
     ]

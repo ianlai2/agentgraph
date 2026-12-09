@@ -5,7 +5,8 @@ Wrap any runner:
     ImplementerHandoff(inner, change_id)  runs `inner` in the change's worktree (under the node's
         workdir, a git repo), commits whatever it changed as `agentgraph`, and adds a `handoff`
         artifact {"branch", "sha"} to its action.
-    VerifierHandoff(inner, test_command)  reads the `handoff` artifact, checks the SHA, makes a fresh
+    VerifierHandoff(inner, test_command)  declares that it needs the `handoff` artifact (`requires`, so
+        the orchestrator refuses to message or call it without one), reads it, checks the SHA, makes a fresh
         read-only checkout of exactly that commit, runs the test command there itself (the objective
         gate, recorded as `gate_result` and shown to the agent as a `gate` artifact), then runs `inner`
         in the checkout. The agent reports its verdict as a `verdict` artifact starting with "pass" or
@@ -26,7 +27,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from agentgraph.core.types import AgentInput, InvalidAction, RunContext, RunnerError, RunResult
+from agentgraph.core.types import AgentInput, InvalidAction, PreconditionMissing, RunContext, RunnerError, RunResult
 
 from .env import child_env, redact
 from .procs import run_tree
@@ -87,6 +88,9 @@ class ImplementerHandoff(_Wrapper):
 
 
 class VerifierHandoff(_Wrapper):
+    # Read by the orchestrator: no send to this agent, and no call of it, without a handoff (C23).
+    requires: dict[str, list[str]] = {HANDOFF: ["branch", "sha"]}  # noqa: RUF012 - read-only class data
+
     def __init__(self, inner: Any, test_command: list[str] | None = None, test_timeout: float = 300.0):
         super().__init__(inner)
         self.test_command, self.test_timeout = test_command, test_timeout
@@ -109,8 +113,10 @@ class VerifierHandoff(_Wrapper):
 
     def run(self, inp: AgentInput, ctx: RunContext) -> RunResult:
         raw = inp.artifacts.get(HANDOFF)
+        if raw is None:
+            raise PreconditionMissing(f"no {HANDOFF!r} artifact to verify yet")
         try:
-            handoff = json.loads(raw) if raw else None
+            handoff = json.loads(raw)
         except ValueError:
             handoff = None
         sha = handoff.get("sha") if isinstance(handoff, dict) else None

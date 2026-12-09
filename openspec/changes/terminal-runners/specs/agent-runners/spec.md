@@ -154,6 +154,11 @@ An implementer agent SHALL work in `.worktrees/<change-id>` on branch `<change-i
 - **WHEN** the graph is loaded or the run is cancelled
 - **THEN** the vendor gate and the `full` opt-in see the inner runner's vendor and permission, and the cancel event reaches the inner runner's process tree
 
+#### Scenario: The verifier cannot start without a handoff
+- **GIVEN** a verifier wrapper
+- **WHEN** a graph is built with it
+- **THEN** it declares that it needs a `handoff` artifact with `branch` and `sha`, and if it is invoked without one anyway it fails as `precondition_missing` before checking anything out
+
 ### Requirement: Runner specs are validated before anything runs
 A runner spec (for example `claude-cli:sonnet`, `codex-cli:<model>`, `job:local`, `scripted`) SHALL be validated when the graph loads. Validation SHALL check that the runner exists, that the CLI is installed, and that its version matches the pin, or is reported as unpinned when it does not.
 

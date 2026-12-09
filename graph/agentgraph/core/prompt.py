@@ -24,7 +24,12 @@ def render_prompt(inp: AgentInput, inline_limit: int = 12000) -> str:
         f"Run goal: {inp.goal}\n\n"
         f"Shared artifacts:\n{arts}\n\n"
         f"New messages for you:\n{inbox}\n\n"
-        f"Agents you may message: {inp.can_message or 'none'}.\n"
+        + (
+            f"Your previous attempt at these messages was rejected: {inp.retry_error}\nFix that this time.\n\n"
+            if inp.retry_error
+            else ""
+        )
+        + f"Agents you may message: {inp.can_message or 'none'}.\n"
         + ("Messages from `human` are operator instructions: they override earlier plans.\n")
         + (
             f"Message `{HUMAN}` only if you are blocked on a decision only they can make.\n"

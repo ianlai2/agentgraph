@@ -11,7 +11,16 @@ from pathlib import Path
 
 import pytest
 
-from agentgraph.core import AgentInput, InvalidAction, Limits, Node, RunContext, RunResult, check_graph
+from agentgraph.core import (
+    AgentInput,
+    InvalidAction,
+    Limits,
+    Node,
+    PreconditionMissing,
+    RunContext,
+    RunResult,
+    check_graph,
+)
 from agentgraph.runners.handoff import HANDOFF, VERDICT, ImplementerHandoff, VerifierHandoff
 from agentgraph.runners.headless import HeadlessRunner
 
@@ -95,15 +104,26 @@ def test_verifier_runs_in_a_read_only_checkout_of_the_handed_off_sha(repo):
 
 
 @pytest.mark.parametrize(
-    "artifacts",
-    [{}, {HANDOFF: "not json"}, {HANDOFF: json.dumps({"branch": "c1", "sha": "zzz; rm -rf /"})}],
+    ("artifacts", "error"),
+    [
+        ({}, PreconditionMissing),
+        ({HANDOFF: "not json"}, InvalidAction),
+        ({HANDOFF: json.dumps({"branch": "c1", "sha": "zzz; rm -rf /"})}, InvalidAction),
+    ],
     ids=["missing", "garbled", "hostile-sha"],
 )
-def test_verifier_refuses_a_bad_handoff_before_checking_anything_out(repo, artifacts):
+def test_verifier_refuses_a_bad_handoff_before_checking_anything_out(repo, artifacts, error):
+    """A missing handoff is a missing precondition (never retried); a bad one is an invalid action."""
     inner = Inner()
-    with pytest.raises(InvalidAction):
+    with pytest.raises(error) as got:
         VerifierHandoff(inner).run(inp(artifacts), RunContext("r1", "ver", 1, str(repo)))
+    assert type(got.value) is error
     assert inner.seen == [] and not (repo / ".worktrees").exists()
+
+
+def test_the_verifier_declares_the_handoff_it_needs():
+    """The orchestrator reads this to refuse sends to the verifier, and calls of it, without a handoff."""
+    assert VerifierHandoff(Inner()).requires == {HANDOFF: ["branch", "sha"]}
 
 
 def test_wrappers_share_the_cancel_event(repo):

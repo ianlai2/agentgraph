@@ -76,13 +76,18 @@ SCRIPT = {
 }
 
 
-def rehearsal():
+def rehearsal(replay_run_1: bool = False):
     d = Path(tempfile.mkdtemp(prefix="toy-rehearsal-"))
+    script = dict(SCRIPT)
+    if replay_run_1:
+        # The first real run's opening move, verbatim: it messaged implementer and verifier at once (C23).
+        first = json.loads((FIX / "claude" / "real_run1_coordinator.json").read_text(encoding="utf-8"))
+        script["coordinator"] = [{"action": json.loads(first["result"])}, *SCRIPT["coordinator"]]
     template = json.loads((FIX / "claude" / "ok_action.json").read_text(encoding="utf-8"))
 
     def make(agent: str, permission: str) -> HeadlessRunner:
         seq = []
-        for n, step in enumerate(SCRIPT[agent]):
+        for n, step in enumerate(script[agent]):
             reply = {
                 **template,
                 "result": json.dumps(step["action"]),
@@ -97,3 +102,8 @@ def rehearsal():
         return HeadlessRunner("claude-cli", "sonnet", permission, exe=exe, test_command=TEST_COMMAND)
 
     return build(make)
+
+
+def rehearsal_of_run_1():
+    """Run 1's coordinator opening, replayed against today's graph: refused once, then the pipeline."""
+    return rehearsal(replay_run_1=True)

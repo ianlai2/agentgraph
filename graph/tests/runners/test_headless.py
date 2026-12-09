@@ -151,3 +151,19 @@ def test_no_raw_output_by_default(tmp_path, monkeypatch):
     r, _ = fake_runner(tmp_path, "claude-cli", scenario(tmp_path, stdout="claude/ok_action.json"))
     r.run(inp(), ctx(tmp_path))
     assert not (tmp_path / "raw").exists()
+
+
+@pytest.mark.parametrize(
+    ("fixture", "session", "sends"),
+    [
+        ("claude/real_run1_coordinator.json", "9ce96a86-3b54-47ca-b67e-2ca340c785bb", ["implementer", "verifier"]),
+        ("claude/real_run1_implementer.json", "45dfb892-2e49-4f5a-8a86-8439c828a195", ["verifier", "coordinator"]),
+    ],
+)
+def test_real_agent_turns_from_the_first_real_run_parse(tmp_path, fixture, session, sends):
+    """Whole real `claude -p` replies from 8.2 run 1 (one with a permission denial in it)."""
+    r, _ = fake_runner(tmp_path, "claude-cli", scenario(tmp_path, stdout=fixture))
+    res = r.run(inp(), ctx(tmp_path))
+    assert [s["to"] for s in res.action["send"]] == sends
+    assert res.meta["session_id"] == session
+    assert res.meta["tokens_in"] > 10_000 and res.meta["tokens_out"] > 500

@@ -5,6 +5,7 @@
 | Edges and finish rights checked on every action and at load | `graph/agentgraph/core/orchestrator.py` | `graph/tests/core/test_edges.py` | Edges restrict who may message whom |
 | Leases with heartbeat and fencing on (id, attempts) | `graph/agentgraph/core/orchestrator.py` | `graph/tests/core/test_leases.py` | Messages are leased, and a lease is renewed while work continues |
 | Exponential backoff, then dead letter | `graph/agentgraph/core/orchestrator.py` | `graph/tests/core/test_retry.py` | Failed work is retried with backoff and then dead-lettered |
+| Agents declare the artifacts they need; sends without them are refused, calls without them never happen, and the missing input is never retried | `graph/agentgraph/core/orchestrator.py`, `graph/agentgraph/runners/handoff.py` | `graph/tests/core/test_preconditions.py`, `graph/tests/runners/test_toy_graph.py` | An agent is never woken without the input it needs |
 | Hop, call, token and GPU-hour budgets | `graph/agentgraph/core/orchestrator.py`, `graph/agentgraph/core/types.py` | `graph/tests/core/test_budgets.py`, `graph/tests/runners/test_job.py::test_gpu_budget_reached_mid_job_kills_it` | Runs stop at their budgets |
 | Watchdog marks quiet runs stalled | `graph/agentgraph/core/orchestrator.py` | `graph/tests/core/test_stall.py` | Quiet runs are reported as stalled |
 | Idempotent sends and de-duplicated questions | `graph/agentgraph/core/control.py` | `graph/tests/core/test_idempotency.py` | Repeated sends do not duplicate work |

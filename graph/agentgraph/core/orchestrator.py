@@ -10,7 +10,17 @@ import time
 from .control import HUMAN, Control, _enqueue
 from .records import RunRecords
 from .store import Store
-from .types import AgentInput, EdgeViolation, InvalidAction, Limits, Node, RunContext, RunnerFailure, RunResult
+from .types import (
+    AgentInput,
+    EdgeViolation,
+    InvalidAction,
+    Limits,
+    Node,
+    PreconditionMissing,
+    RunContext,
+    RunnerFailure,
+    RunResult,
+)
 
 LIVE = ("running", "paused")  # run states in which an in-flight action may still be applied
 
@@ -48,6 +58,32 @@ def check_graph(nodes: list[Node], limits: Limits) -> None:
                     "a verifier must use a different vendor. To accept this knowingly, pass "
                     "--allow-same-vendor or set AGENTGRAPH_ALLOW_SAME_VENDOR=1 (recorded in every run record)."
                 )
+
+
+def _requires(node: Node) -> dict[str, list[str]]:
+    """The artifacts (and their JSON fields) a node's runner needs before it can act."""
+    return getattr(node.runner, "requires", None) or {}
+
+
+def _missing(node: Node, board: dict[str, str]) -> str:
+    """Describe what `node` needs that the board lacks; empty when nothing is missing."""
+    problems = []
+    for key, fields in _requires(node).items():
+        if key not in board:
+            problems.append(f"artifact {key!r} is missing")
+            continue
+        try:
+            doc = json.loads(board[key])
+        except ValueError:
+            doc = None
+        if not isinstance(doc, dict):
+            problems.append(f"artifact {key!r} is not a JSON object with fields {fields}")
+            continue
+        if absent := [f for f in fields if not (isinstance(doc.get(f), str) and doc[f])]:
+            problems.append(f"artifact {key!r} lacks {', '.join(map(repr, absent))}")
+    if not problems:
+        return ""
+    return f"{node.name} needs {'; '.join(problems)}"
 
 
 class Orchestrator:
@@ -187,13 +223,13 @@ class Orchestrator:
         run_id = batch[0]["run_id"]
         fence = [(m["id"], m["attempts"]) for m in batch]
         run = self.store.db.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone()
+        arts = self._artifacts(run_id)
+        if missing := _missing(node, arts):  # never invoke an agent without its input, nor spend a call on it
+            err = f"{PreconditionMissing.__name__}: not invoked: {missing}"
+            return self._fail_batch(node, run_id, fence, err, retry=False)
         if run["calls"] >= self.limits.max_calls:
             return self._finish(run_id, "failed", f"call budget ({self.limits.max_calls}) exhausted")
         self.store.db.execute("UPDATE runs SET calls=calls+1 WHERE id=?", (run_id,))
-        arts = {
-            r["key"]: r["content"]
-            for r in self.store.db.execute("SELECT key, content FROM artifacts WHERE run_id=?", (run_id,))
-        }
         inp = AgentInput(
             run_id,
             run["goal"],
@@ -203,6 +239,7 @@ class Orchestrator:
             arts,
             node.can_message,
             node.can_finish,
+            "\n".join(dict.fromkeys(m["error"] for m in batch if m["error"])),
         )
         gpu_left = None if self.limits.max_gpu_hours is None else self.limits.max_gpu_hours - (run["gpu_hours"] or 0)
         ctx = RunContext(run_id, node.name, max(t for _, t in fence), node.workdir, gpu_left)
@@ -221,7 +258,7 @@ class Orchestrator:
             if not isinstance(res, RunResult):
                 raise InvalidAction(f"runner returned {type(res).__name__}, not a RunResult")
             meta = dict(res.meta or {})
-            action = self._validate(node, res.action)
+            action = self._validate(node, res.action, run_id)
             outcome = "ok"
         except RunnerFailure as e:
             outcome, err = e.outcome, f"{type(e).__name__}: {e}"
@@ -259,7 +296,7 @@ class Orchestrator:
         if outcome in ("cancelled", "lease_lost"):
             return
         if outcome != "ok":
-            return self._fail_batch(node, run_id, fence, err)
+            return self._fail_batch(node, run_id, fence, err, retry=outcome != PreconditionMissing.outcome)
 
         self.store.log(
             run_id,
@@ -336,7 +373,11 @@ class Orchestrator:
             return f"GPU-hours budget ({lim.max_gpu_hours}) exhausted: {run['gpu_hours']:.2f} used"
         return None
 
-    def _validate(self, node: Node, action) -> dict:
+    def _artifacts(self, run_id: str) -> dict[str, str]:
+        rows = self.store.db.execute("SELECT key, content FROM artifacts WHERE run_id=?", (run_id,))
+        return {r["key"]: r["content"] for r in rows}
+
+    def _validate(self, node: Node, action, run_id: str) -> dict:
         if not isinstance(action, dict):
             raise InvalidAction(f"action is a {type(action).__name__}, not an object")
         for key, kind in (("send", list), ("artifacts", list)):
@@ -355,14 +396,23 @@ class Orchestrator:
                 raise EdgeViolation(f"{node.name} may not message {s['to']!r}; allowed: {node.can_message}")
         if action.get("final") and not node.can_finish:
             raise EdgeViolation(f"{node.name} is not allowed to finish the run")
+        board = None
+        for s in action.get("send", []):
+            target = self.nodes.get(s["to"])
+            if target is None or not _requires(target):
+                continue
+            if board is None:  # what the board will hold once this action is applied
+                board = {**self._artifacts(run_id), **{a["key"]: a["content"] for a in action.get("artifacts", [])}}
+            if missing := _missing(target, board):
+                raise InvalidAction(f"message to {s['to']!r} rejected: {missing}")
         return action
 
-    def _fail_batch(self, node, run_id, fence, err):
+    def _fail_batch(self, node, run_id, fence, err, retry: bool = True):
         self.store.log(run_id, node.name, "error", err[:500])
         now = self.clock()
         with self.store.tx() as db:
             for mid, token in fence:  # fenced: only touch messages we still hold
-                if token >= self.limits.max_attempts:
+                if not retry or token >= self.limits.max_attempts:
                     db.execute(
                         "UPDATE messages SET status='dead', error=? WHERE id=? AND status='leased' AND attempts=?",
                         (err[:500], mid, token),

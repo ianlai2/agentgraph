@@ -33,30 +33,55 @@ def test_prepare_makes_a_fresh_repo_and_refuses_an_existing_dir(tmp_path):
         prepare(repo)
 
 
-def test_rehearsal_of_the_real_run(tmp_path):
+@pytest.mark.parametrize(
+    ("graph", "outcomes"),
+    [
+        ("rehearsal", ["ok", "ok", "ok", "ok"]),
+        ("rehearsal_of_run_1", ["edge_violation", "ok", "ok", "ok", "ok"]),
+    ],
+)
+def test_rehearsal_of_the_real_run(tmp_path, graph, outcomes):
     repo = prepare(tmp_path / "toy")
     base = git(repo, "rev-parse", "main")
     out, raw = tmp_path / "ev.json", tmp_path / "raw"
     argv = [
-        sys.executable, str(VERIFY), "--graph", "tests.runners.toy_rehearsal:rehearsal",
+        sys.executable, str(VERIFY), "--graph", f"tests.runners.toy_rehearsal:{graph}",
         "--workdir", str(repo), "--goal", GOAL, "--entry", "coordinator", "--allow-same-vendor",
         "--max-calls", "8", "--timeout", "90", "--raw-dir", str(raw), "--out", str(out),
     ]  # fmt: skip
     p = subprocess.run(argv, cwd=tmp_path, capture_output=True, text=True, timeout=150)
-    ev = json.loads(out.read_text(encoding="utf-8"))
     assert p.returncode == 0, p.stdout + p.stderr
+    ev = json.loads(out.read_text(encoding="utf-8"))
     checks = {c["name"]: c["ok"] for c in ev["checks"]}
     assert checks == {
         "run_done": True, "one_record_per_call": True, "nobody_answered_for_the_human": True, "tests_pass": True,
         "verifier_saw_the_handoff_sha": True, "verdict_recorded": True, "verdict_agrees_with_test_gate": True,
     }  # fmt: skip
     run = ev["run"]
-    assert [r["agent"] for r in run["records"]] == ["coordinator", "implementer", "verifier", "coordinator"]
+    agents = ["coordinator", "implementer", "verifier", "coordinator"]
+    assert [r["agent"] for r in run["records"]] == ["coordinator"] * (len(outcomes) - 4) + agents
+    assert [r["outcome"] for r in run["records"]] == outcomes
+    if len(outcomes) > 4:  # the refused send names the edge, and the retry is told why
+        assert "may not message 'verifier'" in run["records"][0]["detail"]
     handoff = json.loads(run["artifacts"]["handoff"]["content"])
     assert handoff["branch"] == "toy-change"
-    ver = run["records"][2]
+    ver = run["records"][-2]
     assert (ver["sha"], ver["gate_result"], ver["verdict"]) == (handoff["sha"], "pass", "pass")
     assert "def r2_score" in git(repo, "show", f"{handoff['sha']}:model.py")
     assert git(repo, "rev-parse", "main") == base, "the main checkout is untouched"
-    assert len(list(raw.iterdir())) == 4
+    assert len(list(raw.iterdir())) == len(outcomes)
     assert all(r["same_vendor_override"] == 1 for r in run["records"])
+
+
+def test_only_the_implementer_can_wake_the_verifier():
+    """Regression from the first real run (C23): the coordinator messaged the verifier in parallel."""
+    from agentgraph.examples.toy_ml_graph import build
+    from agentgraph.runners.scripted import ScriptedRunner
+
+    nodes = {n.name: n for n in build(lambda a, p: ScriptedRunner(lambda i: {}, latency=(0, 0)))}
+    assert {n: node.can_message for n, node in nodes.items()} == {
+        "coordinator": ["implementer"],
+        "implementer": ["verifier"],
+        "verifier": ["coordinator"],
+    }
+    assert nodes["verifier"].runner.requires == {"handoff": ["branch", "sha"]}  # type: ignore[attr-defined]

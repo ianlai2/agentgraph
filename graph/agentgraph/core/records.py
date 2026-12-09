@@ -17,6 +17,7 @@ OUTCOMES = (
     "rate_limited",
     "timeout",
     "budget_exceeded",
+    "precondition_missing",
     "cancelled",
     "lease_lost",
 )

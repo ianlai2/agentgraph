@@ -52,6 +52,7 @@ node (path from the repo root), `ruff:` a lint rule in `graph/pyproject.toml`,
 | Questions to the human are only ever answered by a human | `test:graph/tests/core/test_human_gate.py::test_question_to_human_is_never_claimed_by_an_agent` |
 | A stale worker cannot complete work it lost the lease on | `test:graph/tests/core/test_leases.py::test_stale_worker_cannot_complete_reclaimed_work` |
 | Runs stop at their budgets | `test:graph/tests/core/test_budgets.py::test_call_budget`; `test:graph/tests/core/test_budgets.py::test_gpu_hours_budget` |
+| An agent is never messaged or called without the input it declares (a verifier needs a `handoff`); a missing input is never retried and spends no call | `test:graph/tests/core/test_preconditions.py::test_a_send_to_a_node_whose_input_is_missing_is_rejected_by_name`; `test:graph/tests/core/test_preconditions.py::test_a_node_is_never_invoked_without_its_input_and_no_call_is_spent`; `test:graph/tests/core/test_preconditions.py::test_a_runner_that_finds_its_input_missing_is_not_retried`; `test:graph/tests/runners/test_handoff.py::test_the_verifier_declares_the_handoff_it_needs` |
 | A verifier sees exactly the handed-off commit, read-only | `test:graph/tests/runners/test_worktree.py::test_verifier_sees_exactly_the_handed_off_sha` |
 | `features/` maps every spec requirement to code and tests | `test:tests/repo/test_features_map.py::test_every_requirement_is_mapped` |
 | Skill copies for each harness are real files with the same content | `test:tests/repo/test_skills.py::test_skill_copies_are_identical_real_files` |
