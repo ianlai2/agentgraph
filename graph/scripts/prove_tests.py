@@ -902,6 +902,17 @@ MUTANTS += [
         "tests/core/test_final_gate.py::test_a_graph_without_a_verifier_finishes_freely",
         [(ORC, """        if not verifiers:\n            return ""\n""", "")],
     ),
+    Mutant(
+        "budget-checked-only-after-success",
+        "tests/core/test_budgets.py::test_retries_stop_at_the_token_budget",
+        [
+            (
+                ORC,
+                '        if over := self._over_budget(run_id):  # before the spend, so failing calls can\'t keep spending\n            return self._finish(run_id, "failed", over)\n',
+                "",
+            )
+        ],
+    ),
 ]
 
 # Test files with no mutant, and why. tests/test_prove_tests.py::test_every_test_file_has_a_mutant

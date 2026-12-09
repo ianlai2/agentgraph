@@ -230,6 +230,8 @@ class Orchestrator:
             return self._fail_batch(node, run_id, fence, err, retry=False)
         if run["calls"] >= self.limits.max_calls:
             return self._finish(run_id, "failed", f"call budget ({self.limits.max_calls}) exhausted")
+        if over := self._over_budget(run_id):  # before the spend, so failing calls can't keep spending
+            return self._finish(run_id, "failed", over)
         self.store.db.execute("UPDATE runs SET calls=calls+1 WHERE id=?", (run_id,))
         inp = AgentInput(
             run_id,

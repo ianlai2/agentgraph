@@ -18,6 +18,39 @@ An agent with the verifier role SHALL use a different vendor from every agent wi
 - **WHEN** the graph is loaded without the override
 - **THEN** loading fails as for labelled nodes
 
+### Requirement: Runs stop at their budgets
+Each run SHALL have limits on messages sent (hops), runner invocations, tokens (when runners report them) and GPU-hours used. A run that would exceed any of them SHALL end as failed, with the limit named in its result. GPU-hours SHALL be enforced while a job is still running, not only when it completes. The limits SHALL be checked before each invocation, including a retry after a failed call, so no call starts once a budget is exhausted.
+
+#### Scenario: Call budget exhausted
+- **GIVEN** a run with a limit of 2 invocations and agents that keep messaging each other
+- **WHEN** a third invocation would start
+- **THEN** the run ends as failed with a result naming the call budget, and pending messages are cancelled
+
+#### Scenario: GPU-hours budget exhausted
+- **GIVEN** a run with a limit of 1.0 GPU-hour
+- **WHEN** completed jobs report 1.2 GPU-hours in total
+- **THEN** the run ends as failed with a result naming the GPU-hours budget
+
+#### Scenario: GPU-hours budget reached by a running job
+- **GIVEN** a run with 0.5 GPU-hours left and a running job declared with 2 GPUs
+- **WHEN** the job's elapsed GPU-hours reach the remaining budget
+- **THEN** the job's process tree is killed, the outcome is `budget_exceeded`, and the run ends as failed naming the GPU-hours budget
+
+#### Scenario: Hop budget exhausted
+- **GIVEN** a run with a limit of 3 messages and two agents that keep messaging each other
+- **WHEN** a send would make the fourth message
+- **THEN** the run ends as failed with a result naming the hop budget
+
+#### Scenario: Token budget exhausted
+- **GIVEN** a run with a limit of 1000 tokens and a runner that reports 600 tokens per invocation
+- **WHEN** the second invocation is recorded
+- **THEN** the run ends as failed with a result naming the token budget
+
+#### Scenario: Retries stop at the token budget
+- **GIVEN** a node whose calls keep failing while each spends tokens, under a token budget
+- **WHEN** the budget is exhausted
+- **THEN** the run fails naming the token budget, and no further call is made
+
 ## ADDED Requirements
 
 ### Requirement: Only the producer may write a reserved artifact

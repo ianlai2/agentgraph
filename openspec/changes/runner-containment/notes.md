@@ -33,3 +33,13 @@
 - macOS: no reader, so it fails closed and orphans are never auto-killed there. macOS is not in CI.
 - The Windows reader and its test run only in Windows CI.
 | C33 | Restructuring orphaned mutant anchors twice: `verifier-checks-out-head-not-the-sha` (3.2) and `precondition-ignores-missing-fields` (5.2, already committed). Phase 1's never-dead-letter was the first time, so this is the second occurrence. | an edit moves code a mutant is anchored to | Re-anchored both | Twice rule: `test_every_mutant_target_occurs_exactly_once` checks every anchor in memory in the ordinary suite; on its first run it found the 5.2 orphan my grep had missed |
+
+## 2026-12-09 10:05 UTC — risks 7, 8, 9, 10 and 15
+- **Done:**
+  - 7: `final` needs a passing verdict on the current handoff.
+  - 8: the gate takes the role from the runner.
+  - 9: ping checks stored inputs; a steer answers only its recipient's questions.
+  - 10: budgets are checked before each call, retries included.
+  - 15: the version probe gets the child environment.
+- **Not done in risk 10:** reserving GPU-hours across parallel jobs. Each job still sees the run's full remaining GPU-hours, so two parallel jobs can overshoot by one job's worth. That needs a reservation table, and it belongs with backlog 5 (job-events).
+- **Risk 7 decision:** a node labelled `verifier` whose runner never states a verdict now blocks `final`. This is strict, as steering asked. One Phase 1 test, `test_override_allowed_and_recorded`, gave its verifier no verdict; it now states `pass`.
