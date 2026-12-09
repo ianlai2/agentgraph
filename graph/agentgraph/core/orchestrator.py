@@ -6,6 +6,7 @@ import json
 import os
 import sqlite3
 import time
+from pathlib import Path
 
 from .control import HUMAN, Control, _enqueue, missing_inputs
 from .records import RunRecords
@@ -66,6 +67,22 @@ def check_graph(nodes: list[Node], limits: Limits) -> None:
                 )
 
 
+def _check_data_outside_workdirs(nodes: list[Node], paths: list[str]) -> None:
+    """The mailbox, the run records and the console token beside them hold every message and the key to
+    the console. A contained agent reads its whole working directory, so they must be outside it (7.2)."""
+    for n in nodes:
+        if not n.workdir:
+            continue
+        work = Path(n.workdir).resolve()
+        for p in paths:
+            data = Path(p).resolve().parent
+            if data == work or work in data.parents:
+                raise ValueError(
+                    f"the mailbox directory {data} is inside agent {n.name!r}'s working directory {work}, "
+                    "where the agent could read every message and the console token; put --db outside it"
+                )
+
+
 def _role(node: Node) -> str:
     """A runner that knows its role (the handoff wrappers) decides it; a node label can't hide it."""
     return str(getattr(node.runner, "role", None) or node.role or "")
@@ -102,8 +119,9 @@ class Orchestrator:
             for key in sorted(getattr(n.runner, "produces", None) or ()):
                 self.producers.setdefault(key, []).append(n.name)
         self.clock = limits.clock
-        self.store = Store(db_path, self.clock)
         runs_db = runs_db or os.path.join(os.path.dirname(os.path.abspath(db_path)), "runs.db")
+        _check_data_outside_workdirs(nodes, [db_path, runs_db])
+        self.store = Store(db_path, self.clock)
         self.records = RunRecords(runs_db, self.clock)
         self.control = Control(self.store)
         with self.store.tx() as db:

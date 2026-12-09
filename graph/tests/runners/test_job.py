@@ -21,12 +21,22 @@ from .conftest import inp
 PY = sys.executable
 
 
+def workdir(tmp_path):
+    """The job's working directory, apart from the mailbox: an agent may not share a directory with it (7.2)."""
+    w = tmp_path / "work"
+    w.mkdir(exist_ok=True)
+    return w
+
+
 def test_successful_job_reports_metrics(tmp_path, make_orc):
     job = JobRunner([PY, "-c", "import json; json.dump({'acc': 0.91}, open('metrics.json', 'w'))"], "analyst", gpus=1)
     seen = []
     analyst = ScriptedRunner(lambda i: seen.append(i.inbox) or {"final": "ok"}, latency=(0, 0))
     orc = make_orc(
-        [Node("trainer", job, "", ["analyst"], workdir=str(tmp_path)), Node("analyst", analyst, "", can_finish=True)]
+        [
+            Node("trainer", job, "", ["analyst"], workdir=str(workdir(tmp_path))),
+            Node("analyst", analyst, "", can_finish=True),
+        ]
     )
     row = drive(orc, "train", "trainer", timeout=30)
     assert row["status"] == "done"
@@ -43,7 +53,7 @@ def test_failed_job_raises_with_exit_code_and_is_retried(tmp_path, make_orc):
     assert "exited 1" in str(e.value) and "CUDA out of memory" in str(e.value)
     orc = make_orc(
         [
-            Node("trainer", job, "", ["analyst"], workdir=str(tmp_path)),
+            Node("trainer", job, "", ["analyst"], workdir=str(workdir(tmp_path))),
             Node("analyst", ScriptedRunner(lambda i: {}), ""),
         ],
         max_attempts=2,
@@ -65,7 +75,7 @@ def test_gpu_budget_exceeded_outcome_is_recorded(tmp_path, make_orc):
     job = JobRunner([PY, "-c", "import time; time.sleep(30)"], "analyst", gpus=3600, poll=0.05)
     orc = make_orc(
         [
-            Node("trainer", job, "", ["analyst"], workdir=str(tmp_path)),
+            Node("trainer", job, "", ["analyst"], workdir=str(workdir(tmp_path))),
             Node("analyst", ScriptedRunner(lambda i: {}), ""),
         ],
         max_gpu_hours=0.5,

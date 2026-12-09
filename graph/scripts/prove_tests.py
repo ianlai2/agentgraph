@@ -934,6 +934,21 @@ MUTANTS += [
             ),
         ],
     ),
+    Mutant(
+        "mailbox-allowed-in-a-workdir",
+        "tests/core/test_preconditions.py::test_the_mailbox_may_not_sit_inside_an_agents_working_directory",
+        [(ORC, "        _check_data_outside_workdirs(nodes, [db_path, runs_db])\n", "")],
+    ),
+    Mutant(
+        "mailbox-allowed-in-a-workdir-subdir",
+        "tests/core/test_preconditions.py::test_the_mailbox_may_not_sit_inside_an_agents_working_directory",
+        [(ORC, "if data == work or work in data.parents:", "if data == work:")],
+    ),
+    Mutant(
+        "console-token-not-redacted",
+        "tests/runners/test_env.py::test_the_console_token_is_redacted",
+        [("agentgraph/console/server.py", "    register_secret(tok)  #", "    pass  #")],
+    ),
 ]
 
 # Test files with no mutant, and why. tests/test_prove_tests.py::test_every_test_file_has_a_mutant

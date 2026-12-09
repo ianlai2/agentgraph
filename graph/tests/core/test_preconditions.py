@@ -124,3 +124,20 @@ def test_a_steer_answers_only_the_agent_it_is_sent_to(make_orc):
         for r in orc.store.db.execute("SELECT sender FROM messages WHERE recipient=? AND status='queued'", (HUMAN,))
     ]
     assert open_qs == ["b"]
+
+
+def test_the_mailbox_may_not_sit_inside_an_agents_working_directory(tmp_path):
+    """Review checkpoint 7.2: the console token and every message live next to the mailbox. A contained
+    agent can read its whole working directory, so the mailbox must be outside every one of them."""
+    from agentgraph.core import Orchestrator
+
+    work = tmp_path / "repo"
+    (work / "data").mkdir(parents=True)
+    node = Node("coder", FnRunner(lambda inp, ctx: act()), "", workdir=str(work))
+    with pytest.raises(ValueError, match="coder") as e:
+        Orchestrator([node], str(work / "data" / "agentgraph.db"))
+    assert "console token" in str(e.value) and "--db" in str(e.value)
+    (tmp_path / "elsewhere").mkdir()
+    orc = Orchestrator([node], str(tmp_path / "elsewhere" / "agentgraph.db"))  # outside: fine
+    orc.store.close()
+    orc.records.close()

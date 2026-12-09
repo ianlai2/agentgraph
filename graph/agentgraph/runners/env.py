@@ -99,6 +99,16 @@ _TOKEN_SHAPES = re.compile(
 )
 
 
+# Secrets that live in files rather than the environment (the console token), registered by whoever loads them.
+_SECRETS: set[str] = set()
+
+
+def register_secret(value: str) -> None:
+    """Have `redact` replace this value from now on, in this process."""
+    if value and len(value) >= 6:
+        _SECRETS.add(value)
+
+
 def redact(text: str, env: Mapping[str, str] | None = None, limit: int = 500) -> str:
     """Cut to `limit` characters and replace token-shaped strings and deny-listed values."""
     env = os.environ if env is None else env
@@ -107,6 +117,8 @@ def redact(text: str, env: Mapping[str, str] | None = None, limit: int = 500) ->
         val = env.get(name)
         if val and len(val) >= 6:
             out = out.replace(val, "[redacted]")
+    for val in _SECRETS:
+        out = out.replace(val, "[redacted]")
     out = _TOKEN_SHAPES.sub("[redacted]", out)
     if len(out) > limit:
         out = out[:limit] + f"...[{len(out) - limit} more chars]"

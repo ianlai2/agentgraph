@@ -86,3 +86,11 @@ In a graph with a verifier, a `final` action SHALL be rejected unless the latest
 - **GIVEN** a latest verdict of `fail`, a failed gate, or a verdict on an older handoff SHA
 - **WHEN** the coordinator sends `final`
 - **THEN** the action is rejected and the run does not end
+
+### Requirement: The mailbox lives outside every agent's working directory
+A graph SHALL fail to load when the directory holding the mailbox or the run records (and so the console token) is, or is inside, any node's working directory, naming the agent and the `--db` setting. The console token SHALL be redacted wherever agentgraph redacts output.
+
+#### Scenario: A mailbox inside a workdir is refused
+- **GIVEN** an agent whose working directory contains the mailbox's directory
+- **WHEN** the graph is loaded
+- **THEN** loading fails naming the agent, the console token and `--db`
