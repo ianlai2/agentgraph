@@ -238,6 +238,8 @@ class JobRunner:
             raise RunnerError("job stopped: run cancelled or lease lost")
         if res.timed_out:
             raise RunnerTimeout(f"job exceeded {self.timeout:g}s and was killed with its process tree")
+        if res.overflowed:
+            raise RunnerError("job wrote more output than allowed and was killed with its process tree")
         if res.returncode != 0:
             tail = res.stderr[-2000:]
             raise RunnerError(f"job exited {res.returncode}: {redact(tail)}")

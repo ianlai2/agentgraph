@@ -281,6 +281,8 @@ class HeadlessRunner:
             raise RunnerError(f"{self.spec.exe} stopped: run cancelled or lease lost")
         if res.timed_out:
             raise RunnerTimeout(f"{self.spec.exe} exceeded {self.timeout:g}s and was killed with its process tree")
+        if res.overflowed:
+            raise RunnerError(f"{self.spec.exe} wrote more output than allowed and was killed with its process tree")
         p = PARSERS[self.name](res, last)
         if p.error or res.returncode not in (0, None):
             msg = redact(p.error or res.stderr or res.stdout or f"exit {res.returncode}")

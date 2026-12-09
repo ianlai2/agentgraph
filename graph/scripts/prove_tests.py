@@ -1566,6 +1566,36 @@ MUTANTS += [
         "tests/core/test_run_records.py::test_close_releases_both_databases",
         [(ORC, "        finally:\n            self.records.close()", "        finally:\n            pass")],
     ),
+    Mutant(
+        "output-capped-only-when-read",
+        "tests/runners/test_procs.py::test_a_child_that_writes_too_much_is_killed_while_it_runs",
+        [(PROCS, "os.fstat(err.fileno()).st_size > max_output:", "os.fstat(err.fileno()).st_size > 2**62:")],
+    ),
+    Mutant(
+        "run-loop-reaps-before-the-group-kill",
+        "tests/runners/test_procs.py::test_the_group_is_signalled_only_while_its_leader_is_unreaped",
+        [(PROCS, "            while not leader_exited(tree.proc):", "            while tree.proc.poll() is None:")],
+    ),
+    Mutant(
+        "kill-signals-a-reaped-leaders-group",
+        "tests/runners/test_procs.py::test_the_group_is_signalled_only_while_its_leader_is_unreaped",
+        [(PROCS, "        elif self.proc.returncode is None:", "        else:")],
+    ),
+    Mutant(
+        "windows-child-runs-before-its-job",
+        "tests/runners/test_procs.py::test_a_windows_child_runs_only_once_it_is_in_its_job",
+        [(PROCS, "        job.assign(proc)\n        job.resume(proc)", "        job.resume(proc)\n        job.assign(proc)")],
+    ),
+    Mutant(
+        "windows-child-not-started-suspended",
+        "tests/runners/test_procs.py::test_a_windows_child_runs_only_once_it_is_in_its_job",
+        [(PROCS, "    proc = start(CREATE_SUSPENDED)", "    proc = start(0)")],
+    ),
+    Mutant(
+        "windows-failed-assign-leaves-the-child",
+        "tests/runners/test_procs.py::test_a_windows_child_runs_only_once_it_is_in_its_job",
+        [(PROCS, "        proc.kill()  # TerminateProcess", "        pass  # TerminateProcess")],
+    ),
 ]
 
 # Test files with no mutant, and why. tests/test_prove_tests.py::test_every_test_file_has_a_mutant

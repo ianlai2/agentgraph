@@ -1,12 +1,17 @@
 """4.2 Runners own their process trees: kill on timeout and cancel, nothing else; capped UTF-8 output."""
 
 import json
+import os
 import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
-from agentgraph.runners.procs import pid_alive, run_tree
+import pytest
+
+from agentgraph.runners import procs
+from agentgraph.runners.procs import CREATE_SUSPENDED, ProcessTree, pid_alive, run_tree, start_in_job
 
 FAKES = Path(__file__).resolve().parents[1] / "fakes"
 
@@ -74,3 +79,80 @@ def test_stdin_comes_from_a_file(tmp_path):
     assert res.returncode == 0, res.stderr
     out = json.loads(res.stdout)
     assert out["stdin"] == text and out["argv"] == []
+
+
+def test_a_child_that_writes_too_much_is_killed_while_it_runs():
+    """Runner hardening 5.1: output went to temp files and was capped only when read back, so a child
+    could fill the disk before it exited. It is now killed once it writes more than max_output."""
+    flood = "import sys, time\nwhile True:\n    sys.stdout.write('x' * 65536); sys.stdout.flush(); time.sleep(0.01)"
+    res = run_tree([sys.executable, "-c", flood], timeout=8, max_output=1024 * 1024)  # ~6 MB/s at most
+    assert res.overflowed and not res.timed_out and res.returncode is None
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups; Windows uses a job object")
+def test_the_group_is_signalled_only_while_its_leader_is_unreaped(monkeypatch):
+    """Runner hardening 5.3: the loop reaped the child with poll() and then signalled its group. Once
+    reaped, the leader's pid (the group id) can be reused, so a stranger's group could be killed."""
+    trees: list[ProcessTree] = []
+    seen: list[int | None] = []
+    real = os.killpg
+
+    def killpg(pgid, sig):
+        seen.append(trees[0].proc.returncode)  # None while the leader is still unreaped
+        return real(pgid, sig)
+
+    monkeypatch.setattr(procs.os, "killpg", killpg)
+    res = run_tree([sys.executable, "-c", "pass"], timeout=30, on_start=trees.append)
+    assert res.returncode == 0 and seen and all(code is None for code in seen)
+
+    with open(os.devnull, "wb") as sink:
+        tree = ProcessTree([sys.executable, "-c", "pass"], cwd=None, env=None, stdin=None, stdout=sink, stderr=sink)
+    tree.proc.wait()  # reaped: its group id is no longer its own
+    seen.clear()
+    tree.kill()
+    assert seen == []
+
+
+class _FakeProc:
+    def __init__(self, log: list[str]):
+        self.log = log
+
+    def kill(self):
+        self.log.append("kill")
+
+    def wait(self):
+        self.log.append("wait")
+
+
+class _FakeJob:
+    def __init__(self, log: list[str], fail: str = ""):
+        self.log, self.fail = log, fail
+
+    def assign(self, proc):
+        self.log.append("assign")
+        if self.fail == "assign":
+            raise OSError("AssignProcessToJobObject failed")
+
+    def resume(self, proc):
+        self.log.append("resume")
+        if self.fail == "resume":
+            raise OSError("NtResumeProcess failed")
+
+
+def test_a_windows_child_runs_only_once_it_is_in_its_job():
+    """Runner hardening 5.2: the child ran before it was put in its job object, so anything it spawned
+    at once escaped the job, and a failed assign fell back to taskkill. Now it starts suspended, is put
+    in the job, then resumed; if either step fails it is killed and the start fails."""
+    log: list[str] = []
+
+    def start(flags: int) -> Any:
+        log.append(f"start {flags:#x}")
+        return _FakeProc(log)
+
+    start_in_job(start, _FakeJob(log))
+    assert log == [f"start {CREATE_SUSPENDED:#x}", "assign", "resume"]
+    for step in ("assign", "resume"):
+        log.clear()
+        with pytest.raises(OSError):
+            start_in_job(start, _FakeJob(log, fail=step))
+        assert log[-2:] == ["kill", "wait"] and ("resume" in log) == (step == "resume")

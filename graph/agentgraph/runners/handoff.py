@@ -175,7 +175,7 @@ class VerifierHandoff(_Wrapper):
                 cancelled=ctx.cancelled,
                 cap=64 * 1024,
             )
-        code = "timeout" if r.timed_out else r.returncode
+        code = "timeout" if r.timed_out else "output over the limit" if r.overflowed else r.returncode
         tail = "\n".join((r.stdout + r.stderr).strip().splitlines()[-40:])
         # The output is written by the code under test: it can forge an exit line or address the verifier, so
         # it is labelled as data, after the lines agentgraph wrote itself (runner hardening 1.2).
