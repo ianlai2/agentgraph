@@ -49,6 +49,10 @@ def read_capped(f: IO[bytes], cap: int = DEFAULT_CAP) -> tuple[str, bool]:
     return (head + marker + tail).decode("utf-8", errors="replace"), True
 
 
+def _last_error(ctypes_mod: Any) -> int:
+    return ctypes_mod.get_last_error()  # Windows only
+
+
 class _WinJob:
     """Minimal Windows job object via ctypes: kill-on-close, assign, terminate."""
 
@@ -59,7 +63,7 @@ class _WinJob:
         self.k32 = ctypes.WinDLL("kernel32", use_last_error=True)  # pyright: ignore[reportAttributeAccessIssue]
         self.handle = self.k32.CreateJobObjectW(None, None)
         if not self.handle:
-            raise OSError(ctypes.get_last_error()  # pyright: ignore[reportAttributeAccessIssue], "CreateJobObjectW failed")
+            raise OSError(_last_error(ctypes), "CreateJobObjectW failed")
 
         class BASIC(ctypes.Structure):
             _fields_ = [
@@ -91,7 +95,7 @@ class _WinJob:
         info.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
         ok = self.k32.SetInformationJobObject(self.handle, 9, ctypes.byref(info), ctypes.sizeof(info))
         if not ok:
-            raise OSError(ctypes.get_last_error()  # pyright: ignore[reportAttributeAccessIssue], "SetInformationJobObject failed")
+            raise OSError(_last_error(ctypes), "SetInformationJobObject failed")
 
     def assign(self, proc: subprocess.Popen) -> None:
         if not self.k32.AssignProcessToJobObject(self.handle, int(proc._handle)):  # type: ignore[attr-defined]

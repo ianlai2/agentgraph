@@ -17,6 +17,7 @@ becomes a check at the highest layer that works, in this phase.
 | C7 | 2026-12-09 | steering review | `spec-gap` | Second spec gap: prompts on argv, no process-tree ownership, no containment or secret allowlist, handoff unspecified | Twice rule: every runner requirement now needs a "hostile input" or "failure" scenario before code. Checked in review step 9.2 and in the tasks (4.2–4.4) |
 | C9 | 2026-12-09 | mutant run (3.12) | `weak-test` | `test_lost_lease_cancels_the_runner` passed even with lease-loss detection removed, because shutdown also cancels the runner | The test now requires the cancel to be seen within 1.5 s and before shutdown. The mutant prover is the check: it runs in CI |
 | C10 | 2026-12-09 | own test run | `silent-worker-death` | `RunContext` was an unhashable dataclass, so adding it to the in-flight set raised inside `_handle`, which killed the worker task with no log; runs hung until timeout | Workers now catch and log (`worker_error` event) instead of dying; `RunContext` hashes by identity |
+| C11 | 2026-12-09 | own commit | `masked-exit` | `check.sh` was piped through `grep \| head`, so its failure didn't stop the `&&` chain and a syntax error was committed (9d711ae), fixed in the next commit | Not yet (first occurrence). Practice now: write check output to a file and test `$?` before committing |
 | C8 | 2026-12-09 | steering review | `doc-fact` | Proposal said all four CLIs were logged in on the user's PC; only `claude` is installed there | Not yet (first occurrence) |
 
 ## Decisions made while user away
