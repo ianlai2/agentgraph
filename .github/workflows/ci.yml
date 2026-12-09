@@ -5,16 +5,15 @@ name: ci
 #   standard runners cost nothing, and a Windows-only failure must show on the push that made it (C46, C50).
 # - A push that changes only documentation (`openspec/**`, `*.md` outside graph/, features/ and the
 #   instruction and skill files the repo tests read) skips the code jobs; openspec and the repo tests still run.
+# - An edit of the PR text never runs this workflow (C59): its skipped jobs carried the real jobs' names and
+#   replaced a red head's results on the PR. The report check is its own workflow, report.yml.
 on:
   push:
     branches: [main]
   pull_request:
-    types: [opened, synchronize, reopened, edited]
+    types: [opened, synchronize, reopened]
 concurrency:
-  # An edit of the PR text gets its own group: it runs only the report check and never cancels a code check.
-  group: >-
-    ${{ github.workflow }}-${{ github.ref }}${{
-    github.event.action == 'edited' && format('-{0}', github.run_id) || '' }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 permissions:
   contents: read
@@ -23,8 +22,7 @@ defaults:
     shell: bash
 jobs:
   changes:
-    # Decides whether code changed. Skipped (and so is everything after it) for an edit of the PR text.
-    if: github.event.action != 'edited'
+    # Decides whether code changed.
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -152,19 +150,3 @@ jobs:
           WAIT_BUDGET_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: if [ -d tests/repo ]; then uv run --project graph --with pyyaml==6.0.2 pytest tests/repo; else echo "no repo tests yet"; fi
 
-  report:
-    # A PR report may say "Ready to merge: yes" only beside a green CI run of the PR's head, all five jobs (C46).
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      actions: read
-      contents: read
-    steps:
-      - uses: actions/checkout@v4
-      - name: check the report against its CI run
-        env:
-          PR_BODY: ${{ github.event.pull_request.body }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          GITHUB_TOKEN: ${{ github.token }}
-        run: python3 scripts/check_report.py --online

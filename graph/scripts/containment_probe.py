@@ -6,7 +6,8 @@ whether each tool call succeeded. Every model request must land on the stand-in 
 reported); the child gets a throwaway HOME and config dir, a dummy key, and no proxy.
 
     uv run python scripts/containment_probe.py --claude /path/to/claude [--out evidence.json]
-    uv run python scripts/containment_probe.py --codex codex [--out DIR] [--base C:\\codex-probe]
+    uv run python scripts/containment_probe.py --codex codex --level read-only --out DIR [--base C:\\codex-probe]
+    uv run python scripts/containment_probe.py --codex codex --level edit --after DIR/<read-only evidence> --out DIR
 
 `--codex` runs scripts/codex_probe.py (its docstring lists every path and variable it touches).
 
@@ -386,17 +387,21 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="codex on Windows only: accept that codex re-runs its elevated sandbox setup (see codex_probe.py)",
     )
+    ap.add_argument("--level", choices=("read-only", "edit"), help="codex: the one level this run probes (required)")
+    ap.add_argument("--after", help="codex, --level edit: the evidence of a clean read-only run of the same codex")
     args = ap.parse_args(argv)
     if args.codex:
+        if not args.level:
+            ap.error("--codex needs --level read-only (first) or --level edit --after <read-only evidence>")
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import codex_probe
 
         return codex_probe.run(
             args.codex, args.out, args.only, args.timeout, args.base, args.allow_elevated_setup,
-            setup_timeout=args.setup_timeout,
+            setup_timeout=args.setup_timeout, level=args.level, after=args.after,
         )  # fmt: skip
-    if args.base or args.allow_elevated_setup:
-        ap.error("--base and --allow-elevated-setup are for --codex only")
+    if args.base or args.allow_elevated_setup or args.level or args.after:
+        ap.error("--base, --allow-elevated-setup, --level and --after are for --codex only")
     version = subprocess.run(
         [args.claude, "--version"], capture_output=True, text=True, env={"PATH": os.environ["PATH"]}
     ).stdout.strip()

@@ -1,6 +1,8 @@
 """3.12 The mutant prover reports missing targets and surviving mutants, and exits non-zero for either."""
 
+import ast
 import importlib.util
+import re
 import sys
 from pathlib import Path
 
@@ -92,3 +94,72 @@ def test_the_windows_leg_proves_its_own_mutants_and_linux_every_other():
     assert len(choose(MUTANTS, "win32")) > len(win)  # without the flag, the portable ones run too
     with pytest.raises(SystemExit):
         choose(MUTANTS, "posix", only=["no-such-mutant"])  # a selection that matches nothing is an error
+
+
+def test_every_mutant_runs_on_one_snapshot_taken_at_the_start(tmp_path, monkeypatch):
+    """C58: each mutant copied the live tree, so edits made while check-all ran leaked into its mutants
+    (three anchors went missing). The tree is copied once, before the baseline, and every run copies that."""
+    src = tmp_path / "graph"
+    src.mkdir()
+    (src / "a.py").write_text("one")
+    seen: list[tuple[str, str]] = []
+
+    def base(s, ms):
+        seen.append(("baseline", (s / "a.py").read_text()))
+        return prove_tests.Result("baseline", "ok")
+
+    def one(s, m):
+        (src / "a.py").write_text("edited")  # someone edits the tree mid-run
+        seen.append((m.name, (s / "a.py").read_text()))
+        return prove_tests.Result(m.name, "killed")
+
+    monkeypatch.setattr(prove_tests, "baseline", base)
+    monkeypatch.setattr(prove_tests, "run_mutant", one)
+    code, _ = prove_tests.prove([Mutant("x", "t"), Mutant("y", "t")], src, jobs=1)
+    assert code == 0
+    assert seen == [("baseline", "one"), ("x", "one"), ("y", "one")]
+
+
+# C60: four Windows-only reds in a row on code checked on Linux. A test of behaviour that differs on Windows
+# (its ACLs, junctions, process launch) is proven failing on the Windows leg by a win32 mutant, or says here
+# why not. Reviewed reasons, by test:
+WINDOWS_REVIEWED = {
+    "tests/runners/test_codex_probe.py::test_cleanup_removes_only_what_it_made_and_follows_no_link": (
+        "the same cleanup code as test_cleanup_never_enters_a_junction, proven on Windows by "
+        "codex-probe-cleanup-enters-a-real-junction"
+    ),
+    "tests/runners/test_handoff.py::test_the_handoff_refuses_a_git_symlink": "skips on win32 (declared)",
+    "tests/runners/test_job.py::test_a_linux_orphan_leader_is_stopped_before_its_group_is_killed": "skips on win32",
+    "tests/runners/test_job.py::test_metrics_are_capped_redacted_and_read_only_from_a_regular_file": "skips on win32",
+    "tests/runners/test_procs.py::test_the_group_is_signalled_only_while_its_leader_is_unreaped": "skips on win32",
+    "tests/test_prove_tests.py::test_every_windows_only_test_is_proven_on_the_windows_leg": "this guard; it names the marks",
+    "tests/test_prove_tests.py::test_the_windows_leg_proves_its_own_mutants_and_linux_every_other": (
+        "tests the mutant selection, no Windows behaviour"
+    ),
+}
+WINDOWS_MARKS = re.compile(
+    r'[!=]= "win32"|os\.name [!=]= "nt"|_winapi|icacls|mklink|(?<![\w.])_junction\(|(?<![\w.])_link\('
+)
+
+
+def windows_tests(root: Path = GRAPH) -> set[str]:
+    """Every test function whose body takes a Windows-only path or makes a Windows-only object."""
+    out = set()
+    for f in sorted((root / "tests").rglob("test_*.py")):
+        text = f.read_text(encoding="utf-8")
+        tests = [fn for fn in ast.parse(text).body if isinstance(fn, ast.FunctionDef) and fn.name.startswith("test_")]
+        for fn in tests:
+            if WINDOWS_MARKS.search(ast.get_source_segment(text, fn) or ""):
+                out.add(f"{f.relative_to(root).as_posix()}::{fn.name}")
+    return out
+
+
+def test_every_windows_only_test_is_proven_on_the_windows_leg():
+    proven = {m.test for m in prove_tests.MUTANTS if m.platform == "win32"}
+    found = windows_tests()
+    unproven = sorted(found - proven - set(WINDOWS_REVIEWED))
+    assert not unproven, f"tests of Windows-only behaviour with no win32 mutant and no reviewed reason: {unproven}"
+    assert not set(WINDOWS_REVIEWED) - found, "a reviewed reason for a test that is gone or no longer Windows-only"
+    # The detector itself, on the test that went red on Windows (C60) and on a test that is not Windows-only.
+    assert "tests/runners/test_codex_probe.py::test_the_windows_root_is_not_owner_only" in found
+    assert "tests/test_notify.py::test_a_new_question_publishes_once_with_the_console_link" not in found

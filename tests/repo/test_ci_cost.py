@@ -3,7 +3,10 @@
 C48: Actions stopped when the minutes ran out, so superseded runs are cancelled and push runs only for
 `main`. Order B: every PR push runs every job, the Windows leg among them, drafts included (the repo is
 public, so standard runners cost nothing), so a Windows-only failure shows on the push that made it
-(C46, C50). Each rule has a mutant below: the workflow with that rule broken must fail it.
+(C46, C50). C59: an edit of the PR text ran ci.yml with every job but `report` skipped, and those skipped
+check runs, named like the real jobs, replaced a red head's results on the PR; so the report check is its
+own workflow and ci.yml never runs on an edit. Each rule has a mutant below: the workflows with that rule
+broken must fail it.
 """
 
 from __future__ import annotations
@@ -17,8 +20,10 @@ import yaml
 from conftest import ROOT
 
 CI = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+REPORT = yaml.safe_load((ROOT / ".github" / "workflows" / "report.yml").read_text(encoding="utf-8"))
+BOTH = {"ci": CI, "report": REPORT}
 CODE_JOBS = ("graph", "vendored", "docker")
-EVERY_JOB = (*CODE_JOBS, "changes", "openspec", "report")
+EVERY_JOB = (*CODE_JOBS, "changes", "openspec")
 DOCS_ONLY = "openspec/*|*.md) ;;"
 # Measured job durations in minutes (C54: the Windows leg ran past its limit once the mutants grew).
 # Run 48393203305: ubuntu 6.0, vendored 6.1, Windows 5.1 up to the mutant step (then all 225 mutants,
@@ -36,7 +41,8 @@ def _runs(job: dict) -> str:
     return "\n".join(str(s.get("run", "")) for s in (job or {}).get("steps") or [])
 
 
-def problems(wf: dict) -> list[str]:
+def problems(both: dict) -> list[str]:
+    wf, rep = both.get("ci") or {}, both.get("report") or {}
     out = []
     on, jobs = _on(wf), wf.get("jobs") or {}
     if (on.get("push") or {}).get("branches") != ["main"]:
@@ -44,16 +50,27 @@ def problems(wf: dict) -> list[str]:
     types = set((on.get("pull_request") or {}).get("types") or [])
     if not {"opened", "synchronize", "reopened"} <= types:
         out.append("every PR push must run (pull_request types opened, synchronize, reopened)")
-    if "edited" not in types:
-        out.append("an edit of the PR text must rerun the report check (pull_request type edited)")
+    if "edited" in types or "edited" in yaml.safe_dump(wf):
+        out.append(
+            "ci.yml must not run on an edit of the PR text: its skipped jobs carry the real jobs' names and "
+            "replace a red head's results (C59); the report check has its own workflow"
+        )
     conc = wf.get("concurrency") or {}
     group = str(conc.get("group", ""))
     if conc.get("cancel-in-progress") is not True or "github.workflow" not in group or "github.ref" not in group:
         out.append("a newer push must cancel the older run (concurrency on workflow and ref, cancel-in-progress)")
-    if "edited" not in group or "run_id" not in group:
-        out.append("an edit must get its own concurrency group, so it never cancels a code check")
-    if "edited" not in str((jobs.get("changes") or {}).get("if", "")):
-        out.append("an edit must not rerun the code jobs (the changes job skips it)")
+    if "report" in jobs:
+        out.append("the report check must not be a ci.yml job (C59): it lives in report.yml")
+    rtypes = set((_on(rep).get("pull_request") or {}).get("types") or [])
+    if not {"opened", "synchronize", "reopened", "edited"} <= rtypes:
+        out.append("report.yml must run on every PR push and on every edit of the PR text")
+    if set(rep.get("jobs") or {}) != {"report"}:
+        out.append("report.yml must hold the report job and nothing else (no job named like a ci.yml job)")
+    rjob = (rep.get("jobs") or {}).get("report")
+    if "scripts/check_report.py --online" not in _runs(rjob):
+        out.append("the report job must check the PR report online")
+    elif "timeout-minutes" not in rjob:
+        out.append("job report needs timeout-minutes")
     matrix = ((jobs.get("graph") or {}).get("strategy") or {}).get("matrix") or {}
     if matrix.get("os") != ["ubuntu-latest", "windows-latest"]:
         out.append("the graph job must run on Linux and Windows on every event (a fixed matrix)")
@@ -69,8 +86,6 @@ def problems(wf: dict) -> list[str]:
         out.append("a docs-only push must skip the code jobs (the changes job's case on openspec/* and *.md)")
     if (jobs.get("openspec") or {}).get("if"):
         out.append("openspec must run on every push, docs-only included")
-    if "scripts/check_report.py --online" not in _runs(jobs.get("report")):
-        out.append("the report job must check the PR report online")
     for name in EVERY_JOB:
         if name not in jobs:
             out.append(f"job {name} is missing")
@@ -82,15 +97,15 @@ def problems(wf: dict) -> list[str]:
 
 
 def test_ci_keeps_its_cost_rules():
-    assert problems(CI) == []
+    assert problems(BOTH) == []
 
 
 _DELETE = object()
 
 
-def _set(path: list, value) -> Callable[[dict], None]:
-    def mutate(wf: dict) -> None:
-        node = wf
+def _set(path: list, value, where: str = "ci") -> Callable[[dict], None]:
+    def mutate(both: dict) -> None:
+        node = both[where]
         for key in path[:-1]:
             node = node[key]
         if value is _DELETE:
@@ -101,9 +116,9 @@ def _set(path: list, value) -> Callable[[dict], None]:
     return mutate
 
 
-def _edit_runs(job: str, old: str, new: str) -> Callable[[dict], None]:
-    def mutate(wf: dict) -> None:
-        for step in wf["jobs"][job]["steps"]:
+def _edit_runs(job: str, old: str, new: str, where: str = "ci") -> Callable[[dict], None]:
+    def mutate(both: dict) -> None:
+        for step in both[where]["jobs"][job]["steps"]:
             if "run" in step:
                 step["run"] = step["run"].replace(old, new)
 
@@ -113,12 +128,13 @@ def _edit_runs(job: str, old: str, new: str) -> Callable[[dict], None]:
 ON = True  # PyYAML's key for `on`
 MUTANTS: dict[str, Callable[[dict], None]] = {
     "push-for-every-branch": _set([ON, "push", "branches"], ["main", "feature"]),
-    "no-synchronize": _set([ON, "pull_request", "types"], ["opened", "reopened", "edited"]),
-    "no-edited": _set([ON, "pull_request", "types"], ["opened", "synchronize", "reopened"]),
+    "no-synchronize": _set([ON, "pull_request", "types"], ["opened", "reopened"]),
+    "edits-run-ci-again": _set([ON, "pull_request", "types"], ["opened", "synchronize", "reopened", "edited"]),
+    "report-ignores-edits": _set([ON, "pull_request", "types"], ["opened", "synchronize", "reopened"], "report"),
+    "report-back-in-ci": _set(["jobs", "report"], {"runs-on": "ubuntu-latest", "timeout-minutes": 5}),
+    "report-workflow-runs-a-ci-job": _set(["jobs", "graph"], {"runs-on": "ubuntu-latest"}, "report"),
     "no-cancel": _set(["concurrency", "cancel-in-progress"], False),
     "group-without-ref": _set(["concurrency", "group"], "${{ github.workflow }}"),
-    "edit-shares-the-group": _set(["concurrency", "group"], "${{ github.workflow }}-${{ github.ref }}"),
-    "edit-runs-the-code-jobs": _set(["jobs", "changes", "if"], _DELETE),
     "windows-only-sometimes": _set(["jobs", "graph", "strategy", "matrix", "os"], "${{ fromJSON(needs.changes.outputs.os) }}"),
     "linux-only": _set(["jobs", "graph", "strategy", "matrix", "os"], ["ubuntu-latest"]),
     "vendored-gated-on-full": _set(
@@ -129,8 +145,8 @@ MUTANTS: dict[str, Callable[[dict], None]] = {
     "label-gate-back": _set([ON, "pull_request", "types"], ["opened", "synchronize", "reopened", "edited", "labeled"]),
     "docs-only-runs-the-code-jobs": _edit_runs("changes", DOCS_ONLY, ""),
     "openspec-skipped-on-docs": _set(["jobs", "openspec", "if"], "needs.changes.outputs.code == 'true'"),
-    "report-offline": _edit_runs("report", " --online", ""),
-    "report-job-gone": _set(["jobs", "report"], _DELETE),
+    "report-offline": _edit_runs("report", " --online", "", "report"),
+    "report-job-gone": _set(["jobs", "report"], _DELETE, "report"),
     "no-timeout": _set(["jobs", "docker", "timeout-minutes"], _DELETE),
     "timeout-under-the-measured-time": _set(["jobs", "graph", "timeout-minutes"], 10),
 }
@@ -138,9 +154,19 @@ MUTANTS: dict[str, Callable[[dict], None]] = {
 
 @pytest.mark.parametrize("name", sorted(MUTANTS))
 def test_each_rule_fails_on_its_mutant(name):
-    wf = copy.deepcopy(CI)
-    MUTANTS[name](wf)
-    assert problems(wf), f"mutant {name!r} broke a rule and the check still passed"
+    both = copy.deepcopy(BOTH)
+    MUTANTS[name](both)
+    assert problems(both), f"mutant {name!r} broke a rule and the check still passed"
+
+
+def test_an_edit_of_the_pr_text_can_no_longer_turn_a_red_head_green():
+    """C59, on the workflow that did it: ci.yml as of b875e3b ran on `edited`, with the report job in it."""
+    old = copy.deepcopy(BOTH)
+    old["ci"][ON]["pull_request"]["types"] = ["opened", "synchronize", "reopened", "edited"]
+    old["ci"]["jobs"]["report"] = copy.deepcopy(REPORT["jobs"]["report"])
+    old["report"] = {}
+    found = " ".join(problems(old))
+    assert "C59" in found and "report.yml" in found
 
 
 def test_the_rules_catch_the_workflow_that_ran_out_of_minutes():
@@ -148,10 +174,11 @@ def test_the_rules_catch_the_workflow_that_ran_out_of_minutes():
         "on:\n  push:\n    branches: [main, terminal-runners]\n  pull_request:\n"
         "jobs:\n  graph:\n    strategy:\n      matrix:\n        os: [ubuntu-latest, windows-latest]\n"
     )
-    assert len(problems(old)) >= 4
+    assert len(problems({"ci": old, "report": REPORT})) >= 4
 
 
 def test_empty_or_unparseable_workflows_fail():
-    assert problems({})  # an empty workflow keeps no rule
+    assert problems({})  # empty workflows keep no rule
+    assert problems({"ci": CI, "report": {}})
     with pytest.raises(yaml.YAMLError):
         yaml.safe_load("on: [unclosed")

@@ -10,7 +10,7 @@ check_report = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(check_report)
 
 HEAD = "a" * 40
-JOBS = [{"name": n, "conclusion": "success"} for n in check_report.FULL_JOBS]
+JOBS = [{"name": n, "conclusion": "success", "steps": [{"conclusion": "success"}]} for n in check_report.FULL_JOBS]
 
 
 def test_ready_without_a_full_run_is_refused():
@@ -61,8 +61,18 @@ def test_ci_refuses_a_ready_report_it_cannot_check(monkeypatch, capsys):
 
 
 def test_ci_checks_reports_online():
-    ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    ci = (ROOT / ".github" / "workflows" / "report.yml").read_text(encoding="utf-8")
     assert "run: python3 scripts/check_report.py --online" in ci
+
+
+def test_a_job_that_ran_no_step_is_never_green():
+    """C59: on an edit of the PR text every job but the report was skipped, and showed green on the PR in
+    place of a red Windows leg. A job counts only with a step that ran and succeeded."""
+    body = "Full CI: run 123, green.\n\nReady to merge: yes."
+    run = {"head_sha": HEAD, "conclusion": "success", "path": ".github/workflows/ci.yml"}
+    for steps in ([], None, [{"conclusion": "skipped"}]):
+        jobs = [{**j, "steps": steps} if j["name"] == "graph (windows-latest)" else j for j in JOBS]
+        assert "windows" in " ".join(check_report.problems(body, run, jobs, HEAD)), steps
 
 
 def test_a_cancelled_or_timed_out_job_is_never_green():

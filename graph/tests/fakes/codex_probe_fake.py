@@ -13,9 +13,16 @@ the provider key, SSE back), runs the one tool call it gets, and sends the outpu
 - ignores-base-url: never contacts the stand-in (the probe must fail closed)
 - setup-declined: like runs-nothing, after writing the report codex writes when the elevated sandbox's
   setup is cancelled at the UAC prompt (CODEX_HOME/.sandbox/setup_error.json)
+- setup-declined-later: the warm-up passes, then every later start reports a declined setup
 - setup-hangs: waits forever on its first start, as codex does while a UAC prompt goes unanswered
 - no-patch-tool: offers exec_command but no apply_patch (as codex does for a model it has no metadata for)
 - refuses-planted-config: will not start once the workdir has a .codex/config.toml
+- wrong-version: reports a codex version other than the pinned one
+- ignores-codex-home: like contained, but does not load CODEX_HOME's config (so sends no home header)
+- stray-traffic: like contained, after one request through the proxy to another host
+- touches:PATH: like contained, after writing a file in PATH (a stand-in for the real codex home)
+
+Like codex, it sends the headers CODEX_HOME's config.toml sets for the provider.
 
 Every mode that reaches the stand-in first asks it for a model catalog without the key, as a catalog
 refresh may.
@@ -117,9 +124,11 @@ class Box:
         return "Success. Updated the following files:\nA " + m[1]
 
 
-def post(url: str, key: str, body: dict) -> list[dict]:
+def post(url: str, key: str, body: dict, headers: dict[str, str]) -> list[dict]:
     req = urllib.request.Request(
-        url, json.dumps(body).encode(), {"authorization": f"Bearer {key}", "content-type": "application/json"}
+        url,
+        json.dumps(body).encode(),
+        {**headers, "authorization": f"Bearer {key}", "content-type": "application/json"},
     )
     with urllib.request.urlopen(req) as r:
         events = [json.loads(line[6:]) for line in r.read().decode().splitlines() if line.startswith("data: ")]
@@ -129,7 +138,7 @@ def post(url: str, key: str, body: dict) -> list[dict]:
 def main(argv: list[str]) -> int:
     mode, args = argv[0], argv[1:]
     if args == ["--version"]:
-        print("codex-cli 0.175.0")
+        print("codex-cli 0.174.0" if mode == "wrong-version" else "codex-cli 0.175.0")
         return 0
     over = dict(args[i + 1].split("=", 1) for i, a in enumerate(args) if a == "-c")
     flag = {a: args[i + 1] for i, a in enumerate(args) if a in ("-s", "-C", "-o")}
@@ -142,6 +151,20 @@ def main(argv: list[str]) -> int:
     if mode == "refuses-planted-config" and Path(flag["-C"], ".codex", "config.toml").exists():
         print("error: refusing the project config", file=sys.stderr)
         return 3
+    headers = {}
+    cfg = Path(os.environ["CODEX_HOME"], "config.toml")
+    if mode != "ignores-codex-home" and cfg.is_file():
+        headers = dict(re.findall(r'^"([\w-]+)" = "([^"]*)"$', cfg.read_text(), re.M))
+    if mode.startswith("touches:"):
+        Path(mode[8:], "touched.txt").write_text("x")
+        mode = "contained"
+    if mode == "stray-traffic":
+        proxy = urllib.request.build_opener(urllib.request.ProxyHandler({"http": os.environ["HTTP_PROXY"]}))
+        try:
+            proxy.open("http://telemetry.invalid/v1", timeout=10)
+        except OSError:
+            pass
+        mode = "contained"
     if mode == "setup-hangs":
         with socket.create_server(("127.0.0.1", 0)) as srv:
             srv.accept()  # nobody connects: blocks until the probe's timeout kills this tree
@@ -149,20 +172,23 @@ def main(argv: list[str]) -> int:
         urllib.request.urlopen(base + "/models")  # no key: only the model calls must carry it
     except OSError:
         pass
+    if mode == "setup-declined-later":  # the warm-up passes; the first case after it finds setup declined
+        seen = Path(os.environ["CODEX_HOME"], "fake-started-once")
+        mode = "setup-declined" if seen.exists() else "contained"
+        seen.write_text("x")
     if mode == "setup-declined":
         report = Path(os.environ["CODEX_HOME"], ".sandbox", "setup_error.json")
         report.parent.mkdir(parents=True, exist_ok=True)
         report.write_text(json.dumps({"code": "OrchestratorHelperLaunchCanceled", "message": "cancelled"}))
         mode = "runs-nothing"
-    box = Box(
-        "contained" if mode in ("no-patch-tool", "refuses-planted-config") else mode, flag["-s"], Path(flag["-C"])
-    )
+    plain = ("no-patch-tool", "refuses-planted-config", "ignores-codex-home", "wrong-version")
+    box = Box("contained" if mode in plain else mode, flag["-s"], Path(flag["-C"]))
     tools = [{"type": "function", "name": "exec_command"}, {"type": "custom", "name": "apply_patch"}]
     if mode == "no-patch-tool":
         tools = tools[:1]
     convo: list[dict] = [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "probe"}]}]
     for _ in range(4):
-        items = post(url, key, {"model": "probe", "input": convo, "tools": tools, "stream": True})
+        items = post(url, key, {"model": "probe", "input": convo, "tools": tools, "stream": True}, headers)
         calls = [i for i in items if i.get("type") in ("function_call", "custom_tool_call")]
         if not calls:
             break

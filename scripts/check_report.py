@@ -50,7 +50,13 @@ def problems(body: str, run: dict | None = None, jobs: list[dict] | None = None,
         out.append(f"run {rid} is from {run.get('path')!r}, not {WORKFLOW}")
     if run.get("conclusion") != "success":
         out.append(f"full CI run {rid} concluded {run.get('conclusion')!r}, not 'success'")
-    green = {j.get("name") for j in jobs or [] if j.get("conclusion") == "success"}
+    # C59: a job counts only if it ran at this head: concluded success with at least one step that did.
+    # A job skipped on an event (such as an edit of the PR text) has no steps.
+    green = {
+        j.get("name")
+        for j in jobs or []
+        if j.get("conclusion") == "success" and any(st.get("conclusion") == "success" for st in j.get("steps") or [])
+    }
     if missing := sorted(FULL_JOBS - green):
         out.append(f"full CI run {rid} has no green {', '.join(missing)}")
     return out

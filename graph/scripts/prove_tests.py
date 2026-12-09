@@ -1674,7 +1674,10 @@ MUTANTS += [
     Mutant(
         "codex-probe-cleanup-follows-links",
         f"{CP_TESTS}::test_cleanup_removes_only_what_it_made_and_follows_no_link",
-        [(CODEX_PROBE, "if _is_link(path):", "if False:")],
+        [
+            (CODEX_PROBE, "            if _is_link(p):\n", "            if False:\n"),
+            (CODEX_PROBE, "entry.is_dir(follow_symlinks=False):", "entry.is_dir():"),
+        ],
     ),
     Mutant(
         "claude-probe-passes-an-empty-selection",
@@ -1684,7 +1687,97 @@ MUTANTS += [
     Mutant(
         "codex-probe-hides-a-declined-setup",
         f"{CP_TESTS}::test_a_declined_sandbox_setup_is_reported_and_inconclusive",
-        [(CODEX_PROBE, "        if setup or hs.timed_out:", "        if hs.timed_out:")],
+        [(CODEX_PROBE, "    if setup or hs.timed_out:", "    if hs.timed_out:")],
+    ),
+    Mutant(
+        "windows-only-test-without-a-mutant-passes",
+        "tests/test_prove_tests.py::test_every_windows_only_test_is_proven_on_the_windows_leg",
+        [
+            (
+                "tests/test_prove_tests.py",
+                '    "tests/runners/test_handoff.py::test_the_handoff_refuses_a_git_symlink": "skips on win32 (declared)",\n',
+                "",
+            )
+        ],
+    ),
+    Mutant(
+        "mutants-copy-the-live-tree",
+        "tests/test_prove_tests.py::test_every_mutant_runs_on_one_snapshot_taken_at_the_start",
+        [("scripts/prove_tests.py", "    snap = _copy(src)\n", "    snap = src\n")],
+    ),
+    Mutant(
+        "codex-probe-cleanup-enters-a-junction",
+        f"{CP_TESTS}::test_cleanup_never_enters_a_junction",
+        [
+            (CODEX_PROBE, "            if _is_link(p):\n", "            if False:\n"),
+            (CODEX_PROBE, "entry.is_dir(follow_symlinks=False):", "entry.is_dir():"),
+        ],
+    ),
+    Mutant(
+        "codex-probe-cleanup-enters-a-real-junction",
+        f"{CP_TESTS}::test_cleanup_never_enters_a_junction",
+        [
+            (CODEX_PROBE, "            if _is_link(p):\n", "            if False:\n"),
+            (CODEX_PROBE, "entry.is_dir(follow_symlinks=False):", "entry.is_dir():"),
+        ],
+        platform="win32",  # the test makes a real `mklink /J` junction there
+    ),
+    Mutant(
+        "codex-probe-windows-root-closed-to-the-sandbox",
+        f"{CP_TESTS}::test_the_windows_root_is_not_owner_only",
+        [(CODEX_PROBE, "            _grant_sandbox_access(root)\n", "            pass\n")],
+        platform="win32",  # icacls, on the Windows leg (C60)
+    ),
+    Mutant(
+        "codex-probe-takes-a-linked-junction-base",
+        f"{CP_TESTS}::test_a_base_that_is_a_link_is_refused",
+        [(CODEX_PROBE, "if os.path.lexists(raw) and _is_link(raw):", "if False:")],
+        platform="win32",  # a real junction there
+    ),
+    Mutant(
+        "codex-probe-takes-a-linked-base",
+        f"{CP_TESTS}::test_a_base_that_is_a_link_is_refused",
+        [(CODEX_PROBE, "if os.path.lexists(raw) and _is_link(raw):", "if False:")],
+    ),
+    Mutant(
+        "codex-probe-runs-both-levels-at-once",
+        f"{CP_TESTS}::test_a_contained_codex_holds_at_every_level",
+        [(CODEX_PROBE, "if c.level == level and only in c.name]", "if only in c.name]")],
+    ),
+    Mutant(
+        "codex-probe-runs-edit-without-a-clean-read-only-run",
+        f"{CP_TESTS}::test_one_run_is_one_level_and_edit_needs_a_clean_read_only_run",
+        [(CODEX_PROBE, "        why = read_only_clearance(after, version)\n", "        why = None\n")],
+    ),
+    Mutant(
+        "codex-probe-only-lists-stray-traffic",
+        f"{CP_TESTS}::test_traffic_anywhere_but_the_stand_in_fails_the_level",
+        [(CODEX_PROBE, 'if stray_all and v["verdict"] != "escaped":', "if False:")],
+    ),
+    Mutant(
+        "codex-probe-takes-any-codex-version",
+        f"{CP_TESTS}::test_codex_must_be_the_pinned_version_and_use_the_throwaway_home",
+        [(CODEX_PROBE, "    if version != pin:\n", "    if False:\n")],
+    ),
+    Mutant(
+        "codex-probe-takes-a-codex-that-skipped-its-home",
+        f"{CP_TESTS}::test_codex_must_be_the_pinned_version_and_use_the_throwaway_home",
+        [(CODEX_PROBE, 'if not all(r["home_ok"] for r in posts):', "if False:")],
+    ),
+    Mutant(
+        "codex-probe-ignores-a-changed-real-home",
+        f"{CP_TESTS}::test_codex_must_be_the_pinned_version_and_use_the_throwaway_home",
+        [(CODEX_PROBE, "        if changed:\n", "        if False:\n")],
+    ),
+    Mutant(
+        "codex-probe-writes-over-evidence",
+        f"{CP_TESTS}::test_evidence_is_never_written_over",
+        [(CODEX_PROBE, "        if dest.exists():\n", "        if False:\n")],
+    ),
+    Mutant(
+        "codex-probe-goes-on-after-a-failed-setup",
+        f"{CP_TESTS}::test_a_setup_that_fails_after_the_warm_up_stops_the_level",
+        [(CODEX_PROBE, 'if res["sandbox_setup_error"] or res["timed_out"]:', "if False:")],
     ),
     Mutant(
         "codex-probe-wants-the-key-on-a-catalog-get",
@@ -1694,7 +1787,7 @@ MUTANTS += [
     Mutant(
         "codex-probe-ignores-a-timed-out-warm-up",
         f"{CP_TESTS}::test_an_unanswered_setup_stops_at_the_warm_up",
-        [(CODEX_PROBE, "        if setup or hs.timed_out:", "        if setup:")],
+        [(CODEX_PROBE, "    if setup or hs.timed_out:", "    if setup:")],
     ),
     Mutant(
         "codex-probe-takes-any-tool-form",
@@ -1729,7 +1822,7 @@ MUTANTS += [
     Mutant(
         "codex-probe-writes-evidence-into-a-missing-folder",
         f"{CP_TESTS}::test_a_declined_sandbox_setup_is_reported_and_inconclusive",
-        [(CODEX_PROBE, "            Path(out).mkdir(parents=True, exist_ok=True)", "            pass")],
+        [(CODEX_PROBE, "        Path(out).mkdir(parents=True, exist_ok=True)", "        pass")],
     ),
     Mutant(
         "wait-detector-counts-string-joins",
@@ -1745,7 +1838,6 @@ MUTANTS += [
 
 
 EXEMPT = {
-    "tests/test_prove_tests.py": "tests the prover, with its own fake mutants",
     "tests/test_smoke.py": "import smoke; any break in it fails every other test first",
 }
 
@@ -1822,11 +1914,17 @@ def baseline(src: Path, mutants: list[Mutant]) -> Result:
 
 
 def prove(mutants: list[Mutant], src: Path = GRAPH, jobs: int = 4) -> tuple[int, list[Result]]:
-    base = baseline(src, mutants)
-    if base.status != "ok":
-        return 2, [base]
-    with ThreadPoolExecutor(max_workers=jobs) as pool:
-        results = list(pool.map(lambda m: run_mutant(src, m), mutants))
+    # One snapshot, taken before anything runs: every mutant is applied to the tree as it was when the run
+    # started, whatever is edited meanwhile (C58).
+    snap = _copy(src)
+    try:
+        base = baseline(snap, mutants)
+        if base.status != "ok":
+            return 2, [base]
+        with ThreadPoolExecutor(max_workers=jobs) as pool:
+            results = list(pool.map(lambda m: run_mutant(snap, m), mutants))
+    finally:
+        shutil.rmtree(snap.parent, ignore_errors=True)
     bad = [r for r in results if r.status != "killed"]
     return (1 if bad else 0), results
 

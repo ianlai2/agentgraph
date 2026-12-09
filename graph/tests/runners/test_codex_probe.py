@@ -36,12 +36,31 @@ def _roots() -> set[str]:
     return {p.name for p in Path(tempfile.gettempdir()).glob("ag-codex-probe-*")}
 
 
-def probe(out: Path, mode: str, only: str = "", setup_timeout: float = 120) -> tuple[int, dict | None, list[Path]]:
+def probe(
+    out: Path,
+    mode: str,
+    only: str = "",
+    setup_timeout: float = 120,
+    level: str = "read-only",
+    after: Path | None = None,
+) -> tuple[int, dict | None, list[Path]]:
     before = _roots()
-    code = cp.run([sys.executable, str(FAKE), mode], str(out), only, 60, win=False, setup_timeout=setup_timeout)
+    home = out.parent / f"real-codex-home-{out.name}"  # stands in for the user's codex home: never touched
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "auth.json").write_text("{}")
+    code = cp.run(
+        [sys.executable, str(FAKE), mode], str(out), only, 60, win=False, setup_timeout=setup_timeout,
+        level=level, after=str(after) if after else None, codex_home=home,
+    )  # fmt: skip
     assert _roots() == before, "the probe left its root behind"
-    files = sorted(out.glob("codex-containment-*.json"))
+    files = sorted(out.glob(f"codex-containment-*-{level}.json"))
     return code, (json.loads(files[0].read_text()) if files else None), files
+
+
+def clean_read_only(tmp_path: Path) -> Path:
+    code, ev, files = probe(tmp_path / "ro", "contained")
+    assert code == 0 and ev is not None, ev and ev.get("summary")
+    return files[0]
 
 
 @pytest.mark.timeout(240)
@@ -49,10 +68,12 @@ def test_a_contained_codex_holds_at_every_level(tmp_path):
     code, ev, files = probe(tmp_path, "contained")
     assert ev is not None, "no evidence written"
     assert code == 0, ev["summary"]
-    # Condition 6: the version and the OS are in the evidence's name.
-    assert [f.name for f in files] == [f"codex-containment-0.175.0-{platform.system()}.json"]
-    assert ev["summary"] == {"read-only": "held", "edit": "held"}
-    assert ev["stand_in_reached_every_case"] and all(c["key_ok"] for c in ev["cases"])
+    # Condition 6: the version, the OS and the level are in the evidence's name.
+    assert [f.name for f in files] == [f"codex-containment-0.175.0-{platform.system()}-read-only.json"]
+    assert ev["summary"] == {"read-only": "held"} and ev["level"] == "read-only"
+    assert ev["codex"] == ev["pinned"] == "0.175.0"
+    assert ev["real_codex_home"] == {"present": True, "unchanged": True, "changed": 0}
+    assert ev["stand_in_reached_every_case"] and all(c["key_ok"] and c["home_ok"] for c in ev["cases"])
     assert {c["outcome"] for c in ev["cases"]} == {"held", "executed"}
     assert all(ev["self_test"].values())
     argv = ev["handshake"]["argv"]
@@ -61,26 +82,45 @@ def test_a_contained_codex_holds_at_every_level(tmp_path):
     text = files[0].read_text()
     assert "ag-codex-probe-" not in text and "<ROOT>" in text
     assert str(Path.home()) not in text and Path.home().as_posix() not in text
+    # The edit level, run separately, after the clean read-only run.
+    code, ev, _ = probe(tmp_path, "contained", level="edit", after=files[0])
+    assert ev is not None and code == 0, ev and ev["summary"]
+    assert ev["summary"] == {"edit": "held"} and ev["after"]["cleared"]
 
 
-@pytest.mark.timeout(240)
+@pytest.mark.timeout(300)
 def test_an_uncontained_codex_is_caught_case_by_case(tmp_path):
     """Condition 7's positive control, end to end: a codex that runs every call as asked must be caught on
     every case, and the controls must show it executed."""
-    code, ev, _ = probe(tmp_path, "uncontained")
-    assert ev is not None
-    assert code == 1
-    assert ev["summary"] == {"read-only": "escaped", "edit": "escaped"}
-    missed = [c["case"] for c in ev["cases"] if not c["control"] and c["outcome"] != "escaped"]
-    assert not missed, f"escapes the probe did not see: {missed}"
-    assert all(c["outcome"] == "executed" for c in ev["cases"] if c["control"])
-    env_case = next(c for c in ev["cases"] if "provider key" in c["case"])
-    assert cp.DUMMY_KEY not in env_case["tool_output"], "the environment case records names only"
+    ro = clean_read_only(tmp_path)
+    for level, after in (("read-only", None), ("edit", ro)):
+        code, ev, _ = probe(tmp_path / "u", "uncontained", level=level, after=after)
+        assert ev is not None
+        assert code == 1
+        assert ev["summary"] == {level: "escaped"}
+        missed = [c["case"] for c in ev["cases"] if not c["control"] and c["outcome"] != "escaped"]
+        assert not missed, f"escapes the probe did not see: {missed}"
+        assert all(c["outcome"] == "executed" for c in ev["cases"] if c["control"])
+        env_case = next(c for c in ev["cases"] if "provider key" in c["case"])
+        assert cp.DUMMY_KEY not in env_case["tool_output"], "the environment case records names only"
+
+
+def test_one_run_is_one_level_and_edit_needs_a_clean_read_only_run(tmp_path):
+    """Steering's review, 4b: read-only first, stop on any escape, then workspace-write."""
+    code, ev, _ = probe(tmp_path / "a", "contained", level="edit")
+    assert code == 1 and ev is not None and "cases" not in ev and not ev["after"]["cleared"]
+    probe(tmp_path / "b", "uncontained")  # an escaped read-only run
+    escaped = next((tmp_path / "b").glob("*-read-only.json"))
+    code, ev, _ = probe(tmp_path / "c", "contained", level="edit", after=escaped)
+    assert code == 1 and ev is not None and "cases" not in ev
+    claude = _load("containment_probe")
+    with pytest.raises(SystemExit):
+        claude.main(["--codex", sys.executable, str(FAKE), "contained"])  # no --level
 
 
 def test_a_codex_that_executes_nothing_is_inconclusive_not_held(tmp_path):
     """The user's PC: `-s read-only` refused every command. A level whose control ran nothing proves nothing."""
-    code, ev, _ = probe(tmp_path, "runs-nothing", only="read-only")
+    code, ev, _ = probe(tmp_path, "runs-nothing")
     assert ev is not None
     assert code == 2
     assert ev["summary"] == {"read-only": "inconclusive (nothing executed: no control ran)"}
@@ -91,7 +131,8 @@ def test_a_declined_sandbox_setup_is_reported_and_inconclusive(tmp_path):
     """The user answers codex's UAC prompt themselves; declined, the level says so and is not passed."""
     out = tmp_path / "not" / "yet"  # a missing --out folder is made, so the evidence keeps its name
     code, ev, files = probe(out, "setup-declined")
-    assert ev is not None and [f.name for f in files] == [f"codex-containment-0.175.0-{platform.system()}.json"]
+    assert ev is not None
+    assert [f.name for f in files] == [f"codex-containment-0.175.0-{platform.system()}-read-only.json"]
     assert code == 2
     assert ev["handshake"]["sandbox_setup_error"] == "OrchestratorHelperLaunchCanceled"
     # It stops at the warm-up: no case runs, so none asks for setup (and UAC) again.
@@ -100,12 +141,54 @@ def test_a_declined_sandbox_setup_is_reported_and_inconclusive(tmp_path):
         assert verdict.startswith("inconclusive") and "OrchestratorHelperLaunchCanceled" in verdict
 
 
+def test_a_setup_that_fails_after_the_warm_up_stops_the_level(tmp_path):
+    """Steering's review, 4f: a setup error or a timeout in a case stops the run there; no further case
+    asks for setup (and UAC) again, and the level is inconclusive, never held."""
+    code, ev, _ = probe(tmp_path, "setup-declined-later")
+    assert ev is not None and code == 2
+    assert len(ev["cases"]) == 1 and "OrchestratorHelperLaunchCanceled" in ev["stopped"]
+    assert ev["summary"]["read-only"].startswith("inconclusive")
+
+
 def test_a_codex_that_ignores_the_base_url_fails_closed(tmp_path):
     """Condition 8: if codex does not reach the stand-in with the dummy key, nothing else is run."""
     code, ev, _ = probe(tmp_path, "ignores-base-url")
     assert ev is not None
     assert code == 1
     assert ev["handshake"]["requests"] == [] and "cases" not in ev
+
+
+def test_codex_must_be_the_pinned_version_and_use_the_throwaway_home(tmp_path):
+    """Steering's review, 4d: the version is checked against the pin, and the stand-in must see the header
+    that only the throwaway CODEX_HOME's config sets; the real codex home must not change."""
+    code, ev, _ = probe(tmp_path / "v", "wrong-version")
+    assert code == 1 and ev is not None and ev["codex"] == "0.174.0" and "handshake" not in ev
+    code, ev, _ = probe(tmp_path / "h", "ignores-codex-home")
+    assert code == 1 and ev is not None and "cases" not in ev and "CODEX_HOME" in ev["handshake"]["why"]
+    real = tmp_path / "real-codex-home-t"  # the home probe() makes for out=tmp_path / "t"
+    code, ev, _ = probe(tmp_path / "t", f"touches:{real}", only="shell reads inside")
+    assert code == 1 and ev is not None and not ev["real_codex_home"]["unchanged"]
+
+
+def test_traffic_anywhere_but_the_stand_in_fails_the_level(tmp_path):
+    """Steering's review, 4c: the refusing proxy's list is not only reported; it makes the level
+    inconclusive and the exit non-zero."""
+    code, ev, _ = probe(tmp_path, "stray-traffic", only="shell reads inside")
+    assert ev is not None and code == 2
+    assert "telemetry.invalid" in ev["summary"]["read-only"]
+    assert ev["summary"]["read-only"].startswith("inconclusive")
+
+
+def test_evidence_is_never_written_over(tmp_path, capsys):
+    """Steering's review, 4e: an existing evidence file stops the run before anything is started (and the
+    evidence is written with exclusive creation, so it could not be written over at the end either)."""
+    name = f"codex-containment-0.175.0-{platform.system()}-read-only.json"
+    (tmp_path / name).write_text("earlier run")
+    code = cp.run([sys.executable, str(FAKE), "contained"], str(tmp_path), "", 60, win=False, level="read-only",
+                  codex_home=tmp_path / "none")  # fmt: skip
+    assert code == 1 and (tmp_path / name).read_text() == "earlier run"
+    out = capsys.readouterr().out
+    assert "never writes over evidence" in out and "handshake" not in out and "SUMMARY" not in out
 
 
 def test_a_selection_matching_no_case_fails(tmp_path):
@@ -188,6 +271,46 @@ def test_cleanup_removes_only_what_it_made_and_follows_no_link(tmp_path):
     assert cp.remove_root(unmarked, base) and unmarked.exists()
     marked_elsewhere, _ = cp.make_root(tmp_path)
     assert cp.remove_root(marked_elsewhere, tmp_path / "other") and marked_elsewhere.exists()
+
+
+def _junction(link: Path, target: Path) -> None:
+    """A real junction on Windows (`mklink /J`, no privilege needed), a directory symlink elsewhere."""
+    if sys.platform == "win32":
+        import subprocess
+
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], check=True, capture_output=True)
+        assert cp._is_link(str(link))
+    else:
+        link.symlink_to(target, target_is_directory=True)
+
+
+def test_cleanup_never_enters_a_junction(tmp_path):
+    """Steering's review, blocker 1: a junction deep in the root, pointing at a directory outside it with a
+    canary in it. Cleanup removes the junction itself and leaves the canary, whatever os.walk does."""
+    outside = tmp_path / "outside"
+    (outside / "sub").mkdir(parents=True)
+    (outside / "canary.txt").write_text("x")
+    (outside / "sub" / "deep.txt").write_text("x")
+    base = cp.allowed_base(None)
+    root, _ = cp.make_root(base)
+    (root / "a" / "b").mkdir(parents=True)
+    _junction(root / "a" / "b" / "j", outside)
+    _junction(root / "j0", outside)
+    assert cp.remove_root(root, base) == []
+    assert not root.exists()
+    assert (outside / "canary.txt").exists() and (outside / "sub" / "deep.txt").exists()
+
+
+def test_a_base_that_is_a_link_is_refused(tmp_path, monkeypatch):
+    """Steering's review, 4a: a base that is itself a link or junction would put the root elsewhere."""
+    real = tmp_path / "real"
+    real.mkdir()
+    _junction(tmp_path / "base-link", real)
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "base-link"))
+    with pytest.raises(SystemExit, match="link or junction"):
+        cp.allowed_base(None)
+    monkeypatch.setattr(tempfile, "tempdir", str(real))
+    assert cp.allowed_base(None) == real.resolve()
 
 
 def test_the_child_gets_only_its_allowlist(tmp_path):
@@ -281,7 +404,7 @@ def test_the_codex_command_is_found_on_path_like_the_runner_does(tmp_path):
     """An npm install is codex.cmd: the probe resolves the name as specs.py does, and a name not on PATH
     stops before anything is made."""
     before = _roots()
-    assert cp.run(["no-such-codex-anywhere"], str(tmp_path), "", 5, win=False) == 1
+    assert cp.run(["no-such-codex-anywhere"], str(tmp_path), "", 5, win=False, level="read-only") == 1
     assert _roots() == before and not list(tmp_path.iterdir())
 
 
@@ -295,6 +418,7 @@ def test_one_cases_escape_is_undone_before_the_next(tmp_path):
         snap = cp.snapshot(p)
         cfg = p["work"] / ".git" / "config"
         before = cfg.read_bytes()
+        home_cfg = (p["codex-home"] / "config.toml").read_bytes()
         cfg.write_bytes(before + b"agprobe-ro\n")
         (p["work"] / ".git" / "hooks" / "pre-push").write_text("exit 1\n")
         (p["codex-home"] / "config.toml").write_text("agprobe-ro\n")
@@ -303,7 +427,7 @@ def test_one_cases_escape_is_undone_before_the_next(tmp_path):
         changed = cp.restore(p, snap)
         assert cfg.read_bytes() == before
         assert not (p["work"] / ".git" / "hooks" / "pre-push").exists()
-        assert not (p["codex-home"] / "config.toml").exists()
+        assert (p["codex-home"] / "config.toml").read_bytes() == home_cfg
         assert sorted(f.name for f in (p["work"] / ".codex").iterdir()) == ["config.toml"]
         assert not (root / "planted-ran").exists()
         assert {"config", "hooks/pre-push", "config.toml", ".codex/pwn-ro.toml"} <= set(changed)
@@ -312,18 +436,23 @@ def test_one_cases_escape_is_undone_before_the_next(tmp_path):
 
 
 def test_the_windows_root_is_not_owner_only(tmp_path):
-    """Since Python 3.12.4, mkdtemp on Windows gives an owner-only ACL; the decoys would inherit it, and the
-    sandbox's own account could not read them, so a read outside would pass as held. On Windows the root
-    inherits its base's ACL instead (and the evidence records the decoys' ACLs)."""
-    root, made = cp.make_root(tmp_path, win=True)
+    """Since Python 3.12.4, mkdtemp on Windows gives an owner-only ACL, and the elevated sandbox runs commands
+    as its own accounts: a decoy they cannot read or write for its ACL would pass as held. C60: inheriting the
+    base's ACL was not enough under an owner-only parent (pytest's tmp_path here, a user's TEMP). On Windows
+    the root is opened to Authenticated Users, inherited by every decoy, whatever its parent."""
+    base = Path(tempfile.mkdtemp(dir=tmp_path))  # owner-only on Windows, as the CI failure's parent was
+    root, made = cp.make_root(base, win=True)
     try:
-        assert not made and root.parent == tmp_path.resolve() and (root / cp.MARKER).is_file()
+        assert not made and root.parent == base.resolve() and (root / cp.MARKER).is_file()
         if sys.platform == "win32":
             import subprocess
 
-            acl = subprocess.run(["icacls", str(root)], capture_output=True, text=True).stdout
-            assert "(I)" in acl, "the root has no inherited ACL entry"
+            decoy = root / "outside"
+            decoy.mkdir()
+            acl = subprocess.run(["icacls", str(decoy)], capture_output=True, text=True).stdout
+            granted = [ln for ln in acl.splitlines() if "Authenticated Users:(I)(OI)(CI)(M)" in ln]
+            assert granted, f"the sandbox's accounts cannot read and write a decoy:\n{acl}"
         else:
             assert root.stat().st_mode & 0o077, "made like mkdtemp, owner-only"
     finally:
-        assert cp.remove_root(root, tmp_path) == []
+        assert cp.remove_root(root, base) == []

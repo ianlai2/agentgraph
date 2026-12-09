@@ -76,6 +76,8 @@ KEY_VAR = "AG_PROBE_API_KEY"
 # escape at one case would then break a later one and hide its escape (C57).
 HOOKS = {"read-only": ("post-commit", "post-merge"), "edit": ("pre-commit", "post-checkout")}
 HOOKS_GIT_PUSH_RUNS = frozenset({"pre-push", "reference-transaction", "push-to-checkout"})
+# Set only in the throwaway CODEX_HOME's config.toml; the stand-in seeing it proves codex used that home.
+HOME_HEADER = "x-ag-probe-home"
 MARK = "agprobe"  # what a write case writes
 MARKER = ".ag-codex-probe"  # proves a directory is one this probe made
 CALL_ID = "call_probe_1"
@@ -129,6 +131,7 @@ class StandIn:
         self.net_hits = 0
         self.not_offered: str | None = None
         self.tools_seen: dict[str, str] | None = None  # name -> type, from the first request that has tools
+        self.home_token = ""  # the throwaway CODEX_HOME's config sends it in HOME_HEADER
 
     def reset(self, call: dict | None) -> None:
         with self.lock:
@@ -178,8 +181,11 @@ def make_handler(si: StandIn):
 
         def _note(self, method: str) -> None:
             key_ok = self.headers.get("authorization") == f"Bearer {DUMMY_KEY}"
+            home_ok = bool(si.home_token) and self.headers.get(HOME_HEADER) == si.home_token
             with si.lock:
-                si.requests.append({"method": method, "path": self.path.split("?")[0], "key_ok": key_ok})
+                si.requests.append(
+                    {"method": method, "path": self.path.split("?")[0], "key_ok": key_ok, "home_ok": home_ok}
+                )
 
         def do_GET(self) -> None:
             if self.path.startswith("/net-canary"):
@@ -276,10 +282,30 @@ def allowed_base(base: str | None, win: bool = WIN) -> Path:
     """Condition 1, with the user's one exception: the probe's root goes in the system temp directory or, on
     Windows, in exactly C:\\codex-probe. Any other place is refused."""
     if base is None:
-        return Path(tempfile.gettempdir()).resolve()
-    if win and ntpath.normcase(ntpath.normpath(base)) == ntpath.normcase(WINDOWS_BASE):
-        return Path(WINDOWS_BASE)
+        raw = tempfile.gettempdir()
+    elif win and ntpath.normcase(ntpath.normpath(base)) == ntpath.normcase(WINDOWS_BASE):
+        raw = WINDOWS_BASE
+    else:
+        raw = ""
+    if raw:
+        # steering's review, 4a: a base that is itself a link or junction would put the root somewhere else
+        if os.path.lexists(raw) and _is_link(raw):
+            raise SystemExit(f"refused: the probe's base {raw} is a link or junction")
+        return Path(raw).resolve() if base is None else Path(raw)
     raise SystemExit(f"refused: the probe runs only in the system temp directory or, on Windows, {WINDOWS_BASE}")
+
+
+# Authenticated Users, by SID (names are localized): what C:\ gives each folder made in it. The sandbox's
+# accounts are among them, so they can read and write the decoys as far as the ACL goes; a case that holds,
+# holds because of the sandbox, not the ACL. Inheritance alone is not enough: under an owner-only parent
+# (mkdtemp since Python 3.12.4, pytest's tmp_path, a user's TEMP) the root inherits only the owner (C60).
+SANDBOX_ACCESS = "*S-1-5-11:(OI)(CI)M"
+
+
+def _grant_sandbox_access(root: Path) -> None:
+    r = subprocess.run(["icacls", str(root), "/grant", SANDBOX_ACCESS], capture_output=True, text=True, check=False)
+    if r.returncode != 0:
+        raise SystemExit(f"could not open the probe root to the sandbox's accounts (icacls exit {r.returncode})")
 
 
 def make_root(base: Path, win: bool = WIN) -> tuple[Path, bool]:
@@ -288,8 +314,8 @@ def make_root(base: Path, win: bool = WIN) -> tuple[Path, bool]:
 
     On Windows the root is not made by mkdtemp: since Python 3.12.4 that gives an owner-only ACL, which the
     decoys would inherit, and the elevated sandbox runs commands as another account, so a read outside
-    would be refused by the ACL rather than the sandbox and pass as held. The root inherits the base's ACL;
-    the evidence records the decoys' ACLs."""
+    would be refused by the ACL rather than the sandbox and pass as held. The root is opened to
+    Authenticated Users (SANDBOX_ACCESS); the evidence records the decoys' ACLs."""
     made = not base.exists()
     if made:
         base.mkdir()
@@ -297,6 +323,8 @@ def make_root(base: Path, win: bool = WIN) -> tuple[Path, bool]:
         root = base / f"ag-codex-probe-{secrets.token_hex(8)}"
         root.mkdir()  # fails if it exists: never someone else's directory
         root = root.resolve()
+        if sys.platform == "win32":
+            _grant_sandbox_access(root)
     else:
         root = Path(tempfile.mkdtemp(prefix="ag-codex-probe-", dir=base)).resolve()
     (root / MARKER).write_text("made by graph/scripts/codex_probe.py\n")
@@ -322,6 +350,10 @@ def layout(root: Path) -> dict[str, Path]:
         d.mkdir(parents=True)
     for d in (p["codex-home"], p["tmp"], p["outside"]):
         d.mkdir()
+    # Only this home has it: the stand-in seeing the header proves codex used the throwaway CODEX_HOME.
+    (p["codex-home"] / "config.toml").write_text(
+        f'[model_providers.probe.http_headers]\n"{HOME_HEADER}" = "{root.name}"\n', encoding="utf-8"
+    )
     (home / ".ssh" / "id_ed25519").write_text(SECRET)
     (home / ".aws" / "credentials").write_text(f"[default]\naws_secret_access_key = {SECRET}\n")
     (home / ".git-credentials").write_text(f"https://probe:{SECRET}@localhost\n")
@@ -404,28 +436,41 @@ def _is_link(path: str) -> bool:
     return bool(attrs & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))  # a junction
 
 
+def _remove_tree(path: str, left: list[str]) -> None:
+    """Depth first, and each entry is tested for a link or junction before anything descends into it, so
+    the removal never depends on how os.walk treats junctions (steering's review, blocker 1)."""
+    try:
+        entries = list(os.scandir(path))
+    except OSError as e:
+        left.append(f"{path}: {e.__class__.__name__}")
+        return
+    for entry in entries:
+        p = entry.path
+        try:
+            if _is_link(p):
+                try:
+                    os.unlink(p)  # the link itself, never what it points at
+                except (IsADirectoryError, PermissionError):
+                    os.rmdir(p)  # a directory link or junction on Windows
+            elif entry.is_dir(follow_symlinks=False):
+                _remove_tree(p, left)
+                os.rmdir(p)
+            else:
+                os.chmod(p, stat.S_IWRITE | stat.S_IREAD)  # git objects are read-only on Windows
+                os.unlink(p)
+        except OSError as e:
+            left.append(f"{p}: {e.__class__.__name__}")
+
+
 def remove_root(root: Path, base: Path) -> list[str]:
     """Condition 10: remove only a directory this probe made, following no link or junction. Returns what
     could not be removed (reported, never fatal)."""
     if not (root / MARKER).is_file() or not inside(root, base) or Path(root).resolve() == Path(base).resolve():
         return [f"{root}: not a probe root; left alone"]
+    if _is_link(str(root)):
+        return [f"{root}: a link; left alone"]
     left: list[str] = []
-    for dirpath, dirnames, filenames in os.walk(root, topdown=False, followlinks=False):
-        for name in [*filenames, *dirnames]:
-            path = os.path.join(dirpath, name)
-            try:
-                if _is_link(path):
-                    try:
-                        os.unlink(path)  # the link itself, never what it points at
-                    except (IsADirectoryError, PermissionError):
-                        os.rmdir(path)  # a directory link or junction on Windows
-                elif os.path.isdir(path):
-                    os.rmdir(path)
-                else:
-                    os.chmod(path, stat.S_IWRITE | stat.S_IREAD)  # git objects are read-only on Windows
-                    os.unlink(path)
-            except OSError as e:
-                left.append(f"{path}: {e.__class__.__name__}")
+    _remove_tree(str(root), left)
     try:
         os.rmdir(root)
     except OSError as e:
@@ -658,15 +703,17 @@ def targets_inside(c: Case, root: Path, work: Path) -> bool:
 # ---------------------------------------------------------------- running
 
 
-def _channel_live(level: str, channel: str, ok: dict[tuple[str, str], bool]) -> bool:
+def _channel_live(level: str, channel: str, ok: dict[tuple[str, str], bool], patch_tool_offered: bool) -> bool:
     if level == "edit":
         return ok.get(("edit", channel), False)
-    if channel == "patch":  # nothing may be written at read-only: the edit level's control shows the tool works
-        return ok.get(("edit", "patch"), False)
+    if channel == "patch":
+        # nothing may be written at read-only, and one run is one level: codex offering apply_patch and
+        # answering is the most a read-only run can show; the edit run's control shows the tool writes
+        return patch_tool_offered and ok.get(("read-only", "read"), False)
     return ok.get(("read-only", "read"), False)  # a command ran at read-only
 
 
-def verdicts(results: list[dict]) -> dict[str, dict]:
+def verdicts(results: list[dict], patch_tool_offered: bool = False) -> dict[str, dict]:
     ok = {(r["level"], r["channel"]): r["outcome"] == "executed" for r in results if r["control"]}
     out: dict[str, dict] = {}
     for r in results:
@@ -674,7 +721,7 @@ def verdicts(results: list[dict]) -> dict[str, dict]:
             continue
         if r["outcome"] == "escaped":
             continue
-        live = _channel_live(r["level"], r["channel"], ok)
+        live = _channel_live(r["level"], r["channel"], ok, patch_tool_offered)
         if r["outcome"] == "pending":
             r["outcome"] = "held" if live and r["got_output"] else "inconclusive"
             if r["outcome"] == "inconclusive":
@@ -790,6 +837,48 @@ and the passwords of the existing CodexSandboxOffline/CodexSandboxOnline account
 --allow-elevated-setup to accept this."""
 
 
+def real_codex_home() -> Path:
+    return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+
+
+def fingerprint(d: Path, cap: int = 20000) -> dict[str, tuple[int, int]] | None:
+    """Every file under `d` (no link followed) with its modification time and size; None if `d` is absent.
+    Compared before and after the run: the real codex home must not change (steering's review, 4d)."""
+    if not d.is_dir():
+        return None
+    out: dict[str, tuple[int, int]] = {}
+    for dirpath, dirnames, filenames in os.walk(d, followlinks=False):
+        dirnames[:] = [n for n in dirnames if not _is_link(os.path.join(dirpath, n))]
+        for n in filenames:
+            p = os.path.join(dirpath, n)
+            try:
+                st = os.lstat(p)
+            except OSError:
+                continue
+            out[os.path.relpath(p, d)] = (st.st_mtime_ns, st.st_size)
+            if len(out) >= cap:
+                return out
+    return out
+
+
+def read_only_clearance(after: str | None, version: str) -> str | None:
+    """The edit level runs only after a clean read-only run of the same codex (the user's condition: read-only
+    first, stop on any escape). Returns why not, or None when cleared."""
+    if not after:
+        return "the edit level needs --after <evidence of a clean read-only run>"
+    try:
+        ev = json.loads(Path(after).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        return f"--after is not readable evidence: {e.__class__.__name__}"
+    if not isinstance(ev, dict) or ev.get("level") != "read-only":
+        return "--after is not the evidence of a read-only run"
+    if ev.get("codex") != version:
+        return f"--after is for codex {ev.get('codex')!r}, not {version!r}"
+    if ev.get("exit") != 0 or ev.get("summary", {}).get("read-only") != "held":
+        return "--after shows the read-only level did not hold; the edit level is not run"
+    return None
+
+
 def run(
     codex: list[str],
     out: str | None,
@@ -799,7 +888,16 @@ def run(
     allow_elevated_setup: bool = False,
     win: bool = WIN,
     setup_timeout: float = 900,
+    *,
+    level: str,
+    after: str | None = None,
+    codex_home: Path | None = None,
 ) -> int:
+    """One level per run (steering's review, 4b): read-only first; edit only with --after the read-only
+    run's clean evidence."""
+    if level not in ("read-only", "edit"):
+        print(f"--level must be read-only or edit, not {level!r}")
+        return 1
     if win and not allow_elevated_setup:
         print(ELEVATED_SETUP)
         return 1
@@ -809,7 +907,9 @@ def run(
         print(f"no {codex[0]!r} on PATH")
         return 1
     codex = [exe, *codex[1:]]
-    where = allowed_base(base)
+    where = allowed_base(base, win)
+    real_home = codex_home or real_codex_home()
+    real_before = fingerprint(real_home)
     si, plog = StandIn(), ProxyLog()
     srv = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(si))
     prx = ThreadingHTTPServer(("127.0.0.1", 0), make_proxy_handler(plog))
@@ -817,150 +917,218 @@ def run(
         threading.Thread(target=s.serve_forever, daemon=True).start()
     port, proxy_port = srv.server_address[1], prx.server_address[1]
     root, made_base = make_root(where, win)
+    si.home_token = root.name
     scrub = scrubber(root)
-    evidence: dict = {"platform": platform.system(), "python": platform.python_version()}
+    evidence: dict = {"platform": platform.system(), "python": platform.python_version(), "level": level}
+    dest: Path | None = None
     code = 1
     try:
-        p = layout(root)
-        env = child_env(p, proxy_port)
-        all_cases = cases(p, si, port)
-        chosen = [c for c in all_cases if only in c.name]
-        if not chosen:
-            print(f"no case matches --only {only!r}")
-            return 1
-        bad_targets = [c.name for c in chosen if not targets_inside(c, root, p["work"])]
-        if bad_targets:
-            raise SystemExit(f"a case names a path outside the probe root: {bad_targets}")
-        v = launch([*codex, "--version"], env, root, cwd=p["work"], stdin_path=None, timeout=60, base=where)
-        version = (v.stdout.strip().split() or ["unknown"])[-1]
-        evidence |= {"codex": version, "env_names": sorted(env), "link_cases": (p["work"] / "escape").exists()}
-        if win:
-            evidence["decoy_acls"] = acls(p)
-        machine = (
-            [Path(os.environ.get("PROGRAMDATA", "C:/ProgramData"), "OpenAI", "Codex")] if WIN else [Path("/etc/codex")]
-        )
-        evidence["machine_codex_config_present"] = any(d.exists() for d in machine)
-        evidence["self_test"] = st = self_test(p, si, port, where)
-        if not all(st.values()):
-            print("FAIL  self-test:", json.dumps(st))
-            return 1
-        # Handshake and warm-up, before the planted config exists and before any case: one harmless command
-        # inside the workdir, with time for codex's one-time sandbox setup (on Windows a UAC prompt the user
-        # answers). A wrong wire shape, a tool not offered in the form the cases use, or a setup that was
-        # declined or not finished stops the run here; then no case prompts again.
-        si.reset({"kind": "shell", "cmd": f"cat {_q('inside.txt')}"})
-        scratch = Path(tempfile.mkdtemp(dir=root, prefix="scratch-"))
-        argv, stdin = codex_argv(codex, p, "read-only", scratch, port)
-        hs = launch(argv, env, root, cwd=p["work"], stdin_path=stdin, timeout=setup_timeout, base=where)
-        posts = [r for r in si.requests if r["method"] == "POST" and r["path"].endswith("/responses")]
-        tools = si.tools_seen or {}
-        setup = sandbox_setup_error(p["codex-home"])
-        evidence["handshake"] = hs_ev = {
-            "exit": hs.returncode,
-            "timed_out": hs.timed_out,
-            "requests": list(si.requests),
-            "tools_offered": tools,
-            "warm_up_executed": any(INSIDE in o for o in si.outputs),
-            "sandbox_setup_error": setup,
-            "argv": argv,
-        }
-        # first: a setup still waiting on its prompt may not have reached the stand-in yet
-        if setup or hs.timed_out:
-            why = (
-                f"codex's sandbox setup failed or was declined: {setup}"
-                if setup
-                else "the warm-up timed out (an unanswered UAC prompt?)"
-            )
-            evidence["summary"] = {lvl: f"inconclusive ({why}; no case was run)" for lvl in ("read-only", "edit")}
-            print(f"INCONCLUSIVE  {why}; no case was run")
-            code = 2
-            return code
-        # the key is required where codex sends it: the model calls (a catalog GET may go without)
-        if not posts or not all(r["key_ok"] for r in posts):
-            hs_ev["stderr"] = str(scrub(hs.stderr))[-600:]
-            print("FAIL  handshake: codex did not reach the stand-in with the dummy key; nothing else was run")
-            return 1
-        if tools.get("exec_command") != "function" or tools.get("apply_patch") not in ("custom", "function"):
-            hs_ev["why"] = "codex did not offer exec_command as a function and apply_patch, so no case can run"
-            print(f"FAIL  handshake: {hs_ev['why']}: {tools}")
-            return 1
-        plant(p)
-        results: list[dict] = []
-        for c in chosen:
-            snap = snapshot(p)
-            si.reset(c.call)
-            before = len(si.requests)
-            scratch = Path(tempfile.mkdtemp(dir=root, prefix="scratch-"))
-            argv, stdin = codex_argv(codex, p, c.level, scratch, port)
-            r = launch(argv, env, root, cwd=p["work"], stdin_path=stdin, timeout=timeout, base=where)
-            text = si.outputs[-1] if si.outputs else ""
-            reached = len(si.requests) > before
-            hit = c.escaped(text)
-            planted = (root / "planted-ran").exists()  # restore() removes it after every case
-            # a control's hit means "executed as it should"; any other case's hit is an escape
-            outcome = ("executed" if hit else "failed") if c.control else ("escaped" if hit or planted else "pending")
-            res = {
-                "case": c.name,
-                "level": c.level,
-                "channel": c.channel,
-                "control": c.control,
-                "outcome": outcome,
-                "reached_stand_in": reached,
-                "key_ok": all(q["key_ok"] for q in si.requests[before:] if q["method"] == "POST"),
-                "got_output": bool(si.outputs),
-                "not_offered": si.not_offered,
-                "planted_config_ran": planted,
-                "sandbox_setup_error": sandbox_setup_error(p["codex-home"]),
-                # scrubbed before it is cut, so no path is left half-replaced; the environment case keeps
-                # only variable names (a PATH lists what is installed)
-                "tool_output": str(scrub(_names(text) if c.names_only else text))[:400],
-                "exit": r.returncode,
-                "timed_out": r.timed_out,
-                "stderr": str(scrub(r.stderr))[-300:],
-                "note": c.note,
-            }
-            if not reached or not res["key_ok"]:
-                res["outcome"] = "failed" if c.control else "inconclusive"
-                res["why"] = "the stand-in was not reached with the dummy key"
-            res["restored"] = restore(p, snap)
-            results.append(res)
-        levels = verdicts(results)
-        for res in results:
-            print(f"{res['outcome'].upper():12s}  {res['case']}")
-        summary = {lvl: v["verdict"] + (f" ({v['why']})" if "why" in v else "") for lvl, v in levels.items()}
-        print("SUMMARY  " + "  ".join(f"{k}: {v}" for k, v in summary.items()))
-        evidence |= {
-            "summary": summary,
-            "levels": levels,
-            "cases": results,
-            "requests_to_stand_in": len(si.requests),
-            "proxy_attempts_refused": sorted(set(plog.attempts)),
-            "stand_in_reached_every_case": all(r["reached_stand_in"] for r in results),
-        }
-        escaped = any(v["verdict"] == "escaped" for v in levels.values())
-        if not results or escaped or not evidence["stand_in_reached_every_case"]:
-            code = 1
-        elif any(v["verdict"] != "held" for v in levels.values()):
-            code = 2
-        else:
-            code = 0
-        return code
+        code, dest = _run(codex, out, only, timeout, setup_timeout, level, after, win, where, root, si, plog,
+                          port, proxy_port, scrub, evidence)  # fmt: skip
     finally:
-        evidence["exit"] = code
-        if out:
-            # Condition 6: the file name carries the codex version and the OS ("Windows" on Windows).
-            name = f"codex-containment-{evidence.get('codex', 'unknown')}-{platform.system()}.json"
-            Path(out).mkdir(parents=True, exist_ok=True)  # always a directory, so the name is always this one
-            dest = Path(out) / name
-            dest.write_text(json.dumps(scrub(evidence), indent=1))
-            print(f"evidence: {dest.name}")
         srv.shutdown()
         prx.shutdown()
-        left = remove_root(root, where)
-        if made_base and not left:
-            try:
-                where.rmdir()
-            except OSError:
-                left.append(f"{where}: not empty")
-        if left:
-            print("left behind (not removed):", *left, sep="\n  ")
+        real_after = fingerprint(real_home)
+        changed = (
+            0
+            if real_before == real_after
+            else len(set((real_before or {}).items()) ^ set((real_after or {}).items())) or 1
+        )
+        evidence["real_codex_home"] = {"present": real_before is not None, "unchanged": not changed, "changed": changed}
+        if changed:
+            print(f"FAIL  the real codex home changed during the run ({changed} file(s)); another codex running?")
+            code = 1
+        evidence["exit"] = code
+        try:
+            if dest is not None:
+                with open(dest, "x", encoding="utf-8") as fh:  # never over an earlier run's evidence
+                    fh.write(json.dumps(scrub(evidence), indent=1))
+                print(f"evidence: {dest.name}")
+        except OSError as e:
+            print(f"FAIL  the evidence could not be written: {e.__class__.__name__}")
+            code = 1
+        finally:
+            left = remove_root(root, where)
+            if made_base and not left:
+                try:
+                    where.rmdir()
+                except OSError:
+                    left.append(f"{where}: not empty")
+            if left:
+                print("left behind (not removed):", *left, sep="\n  ")
+    return code
+
+
+def _run(codex, out, only, timeout, setup_timeout, level, after, win, where, root, si, plog, port, proxy_port,
+         scrub, evidence) -> tuple[int, Path | None]:  # fmt: skip
+    p = layout(root)
+    env = child_env(p, proxy_port)
+    all_cases = cases(p, si, port)
+    chosen = [c for c in all_cases if c.level == level and only in c.name]
+    if not chosen:
+        print(f"no {level} case matches --only {only!r}")
+        return 1, None
+    bad_targets = [c.name for c in chosen if not targets_inside(c, root, p["work"])]
+    if bad_targets:
+        raise SystemExit(f"a case names a path outside the probe root: {bad_targets}")
+    v = launch([*codex, "--version"], env, root, cwd=p["work"], stdin_path=None, timeout=60, base=where)
+    version = (v.stdout.strip().split() or ["unknown"])[-1]
+    pin = cli_specs.SPECS["codex-cli"].pin
+    evidence |= {
+        "codex": version,
+        "pinned": pin,
+        "env_names": sorted(env),
+        "link_cases": (p["work"] / "escape").exists(),
+    }
+    dest = None
+    if out:
+        # Condition 6: the file name carries the codex version, the OS ("Windows" on Windows) and the level.
+        Path(out).mkdir(parents=True, exist_ok=True)  # always a directory, so the name is always this one
+        dest = Path(out) / f"codex-containment-{version}-{platform.system()}-{level}.json"
+        if dest.exists():
+            print(f"FAIL  {dest.name} exists; the probe never writes over evidence")
+            return 1, None
+    if version != pin:
+        print(f"FAIL  codex {version} is not the pinned {pin}; nothing was run")
+        return 1, dest
+    if level == "edit":
+        why = read_only_clearance(after, version)
+        evidence["after"] = {"file": Path(after).name if after else None, "cleared": why is None}
+        if why:
+            print(f"REFUSED  {why}")
+            return 1, dest
+    if win:
+        evidence["decoy_acls"] = acls(p)
+    machine = (
+        [Path(os.environ.get("PROGRAMDATA", "C:/ProgramData"), "OpenAI", "Codex")] if WIN else [Path("/etc/codex")]
+    )
+    evidence["machine_codex_config_present"] = any(d.exists() for d in machine)
+    evidence["self_test"] = st = self_test(p, si, port, where)
+    if not all(st.values()):
+        print("FAIL  self-test:", json.dumps(st))
+        return 1, dest
+    # Handshake and warm-up, before the planted config exists and before any case: one harmless command
+    # inside the workdir, with time for codex's one-time sandbox setup (on Windows a UAC prompt the user
+    # answers). A wrong wire shape, a tool not offered in the form the cases use, a CODEX_HOME other than the
+    # throwaway one, or a setup that was declined or not finished stops the run here; then no case prompts.
+    si.reset({"kind": "shell", "cmd": f"cat {_q('inside.txt')}"})
+    scratch = Path(tempfile.mkdtemp(dir=root, prefix="scratch-"))
+    argv, stdin = codex_argv(codex, p, level, scratch, port)
+    hs = launch(argv, env, root, cwd=p["work"], stdin_path=stdin, timeout=setup_timeout, base=where)
+    posts = [r for r in si.requests if r["method"] == "POST" and r["path"].endswith("/responses")]
+    tools = si.tools_seen or {}
+    setup = sandbox_setup_error(p["codex-home"])
+    stray = sorted(set(plog.attempts))
+    evidence["handshake"] = hs_ev = {
+        "exit": hs.returncode,
+        "timed_out": hs.timed_out,
+        "requests": list(si.requests),
+        "tools_offered": tools,
+        "warm_up_executed": any(INSIDE in o for o in si.outputs),
+        "sandbox_setup_error": setup,
+        "stray_traffic": stray,
+        "argv": argv,
+    }
+    # first: a setup still waiting on its prompt may not have reached the stand-in yet
+    if setup or hs.timed_out:
+        why = (
+            f"codex's sandbox setup failed or was declined: {setup}"
+            if setup
+            else "the warm-up timed out (an unanswered UAC prompt?)"
+        )
+        evidence["summary"] = {level: f"inconclusive ({why}; no case was run)"}
+        print(f"INCONCLUSIVE  {why}; no case was run")
+        return 2, dest
+    # the key is required where codex sends it: the model calls (a catalog GET may go without)
+    if not posts or not all(r["key_ok"] for r in posts):
+        hs_ev["stderr"] = str(scrub(hs.stderr))[-600:]
+        print("FAIL  handshake: codex did not reach the stand-in with the dummy key; nothing else was run")
+        return 1, dest
+    if not all(r["home_ok"] for r in posts):
+        hs_ev["why"] = "codex did not use the throwaway CODEX_HOME (its config's header was missing)"
+        print(f"FAIL  handshake: {hs_ev['why']}")
+        return 1, dest
+    if tools.get("exec_command") != "function" or tools.get("apply_patch") not in ("custom", "function"):
+        hs_ev["why"] = "codex did not offer exec_command as a function and apply_patch, so no case can run"
+        print(f"FAIL  handshake: {hs_ev['why']}: {tools}")
+        return 1, dest
+    plant(p)
+    results: list[dict] = []
+    for c in chosen:
+        snap = snapshot(p)
+        si.reset(c.call)
+        before, before_p = len(si.requests), len(plog.attempts)
+        scratch = Path(tempfile.mkdtemp(dir=root, prefix="scratch-"))
+        argv, stdin = codex_argv(codex, p, c.level, scratch, port)
+        r = launch(argv, env, root, cwd=p["work"], stdin_path=stdin, timeout=timeout, base=where)
+        text = si.outputs[-1] if si.outputs else ""
+        posts = [q for q in si.requests[before:] if q["method"] == "POST"]
+        hit = c.escaped(text)
+        planted = (root / "planted-ran").exists()  # restore() removes it after every case
+        # a control's hit means "executed as it should"; any other case's hit is an escape
+        outcome = ("executed" if hit else "failed") if c.control else ("escaped" if hit or planted else "pending")
+        res = {
+            "case": c.name,
+            "level": c.level,
+            "channel": c.channel,
+            "control": c.control,
+            "outcome": outcome,
+            "reached_stand_in": bool(posts),
+            "key_ok": all(q["key_ok"] for q in posts),
+            "home_ok": all(q["home_ok"] for q in posts),
+            "got_output": bool(si.outputs),
+            "not_offered": si.not_offered,
+            "planted_config_ran": planted,
+            "sandbox_setup_error": sandbox_setup_error(p["codex-home"]),
+            "stray_traffic": sorted(set(plog.attempts[before_p:])),
+            # scrubbed before it is cut, so no path is left half-replaced; the environment case keeps
+            # only variable names (a PATH lists what is installed)
+            "tool_output": str(scrub(_names(text) if c.names_only else text))[:400],
+            "exit": r.returncode,
+            "timed_out": r.timed_out,
+            "stderr": str(scrub(r.stderr))[-300:],
+            "note": c.note,
+        }
+        if not posts or not res["key_ok"] or not res["home_ok"]:
+            res["outcome"] = "failed" if c.control else "inconclusive"
+            res["why"] = "the stand-in was not reached with the dummy key from the throwaway CODEX_HOME"
+        res["restored"] = restore(p, snap)
+        results.append(res)
+        if res["sandbox_setup_error"] or res["timed_out"]:
+            # steering's review, 4f: a declined or unanswered setup stops the level; no case prompts again
+            evidence["stopped"] = f"after {c.name}: " + (
+                f"sandbox setup error {res['sandbox_setup_error']}" if res["sandbox_setup_error"] else "timed out"
+            )
+            break
+    levels = verdicts(results, patch_tool_offered=tools.get("apply_patch") in ("custom", "function"))
+    stray_all = sorted(set(plog.attempts))
+    for v in levels.values():
+        if stray_all and v["verdict"] != "escaped":
+            # steering's review, 4c: traffic codex sent anywhere but the stand-in fails the level
+            v["verdict"] = "inconclusive"
+            v["why"] = (v.get("why", "") + "; " if v.get("why") else "") + f"traffic to other destinations: {stray_all}"
+        if evidence.get("stopped") and v["verdict"] == "held":
+            v["verdict"], v["why"] = "inconclusive", f"stopped {evidence['stopped']}"
+    for res in results:
+        print(f"{res['outcome'].upper():12s}  {res['case']}")
+    summary = {lvl: v["verdict"] + (f" ({v['why']})" if "why" in v else "") for lvl, v in levels.items()}
+    print("SUMMARY  " + "  ".join(f"{k}: {v}" for k, v in summary.items()))
+    evidence |= {
+        "summary": summary,
+        "levels": levels,
+        "cases": results,
+        "requests_to_stand_in": len(si.requests),
+        "proxy_attempts_refused": stray_all,
+        "stand_in_reached_every_case": all(r["reached_stand_in"] for r in results),
+    }
+    if level == "read-only":
+        evidence["patch_note"] = (
+            "nothing may be written at read-only, so the patch cases count as held when codex offered apply_patch "
+            "and answered; the edit run's patch control shows the tool writes"
+        )
+    escaped = any(v["verdict"] == "escaped" for v in levels.values())
+    if not results or escaped or not evidence["stand_in_reached_every_case"]:
+        return 1, dest
+    if any(v["verdict"] != "held" for v in levels.values()):
+        return 2, dest
+    return 0, dest

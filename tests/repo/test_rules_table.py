@@ -24,14 +24,17 @@ def table_rows(text: str) -> list[tuple[str, str]]:
 
 
 def ci_jobs() -> set[str]:
-    jobs, inside = set(), False
-    for line in (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8").splitlines():
-        if line.startswith("jobs:"):
-            inside = True
-        elif inside and re.match(r"^  ([\w-]+):\s*$", line):
-            jobs.add(line.strip()[:-1])
-        elif inside and line and not line.startswith(" "):
-            inside = False
+    """The jobs of every workflow (the report check has its own, C59)."""
+    jobs: set[str] = set()
+    for wf in sorted((ROOT / ".github/workflows").glob("*.yml")):
+        inside = False
+        for line in wf.read_text(encoding="utf-8").splitlines():
+            if line.startswith("jobs:"):
+                inside = True
+            elif inside and re.match(r"^  ([\w-]+):\s*$", line):
+                jobs.add(line.strip()[:-1])
+            elif inside and line and not line.startswith(" "):
+                inside = False
     return jobs
 
 
