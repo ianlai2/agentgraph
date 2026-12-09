@@ -1,19 +1,83 @@
 name: ci
+# Cost rules (steering, to save Actions minutes):
+# - push runs only for main; pull requests run once per push, and a newer push cancels the older run.
+# - A draft PR runs the fast Linux jobs only. The full set (the Windows leg, vendored, docker) runs on main,
+#   on a PR marked ready for review, and on a PR labelled `full-ci`.
+# - A push that changes only documentation (`openspec/**`, `*.md` outside graph/, features/ and the
+#   instruction and skill files the repo tests read) skips the code jobs; openspec and the repo tests still run.
 on:
   push:
-    branches: [main, terminal-runners]
+    branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
+concurrency:
+  # A label other than full-ci gets its own group, so it neither cancels a running check nor reruns one.
+  group: >-
+    ${{ github.workflow }}-${{ github.ref }}${{
+    github.event.action == 'labeled' && github.event.label.name != 'full-ci' && format('-{0}', github.run_id) || '' }}
+  cancel-in-progress: true
 permissions:
   contents: read
 defaults:
   run:
     shell: bash
 jobs:
+  changes:
+    # Decides what runs. Skipped (and so is everything after it) when the event is a label other than full-ci.
+    if: github.event.action != 'labeled' || github.event.label.name == 'full-ci'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.decide.outputs.code }}
+      full: ${{ steps.decide.outputs.full }}
+      os: ${{ steps.decide.outputs.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: decide
+        env:
+          FULL: >-
+            ${{ github.event_name == 'push' || !github.event.pull_request.draft
+            || contains(github.event.pull_request.labels.*.name, 'full-ci') }}
+          EVENT: ${{ github.event_name }}
+          ACTION: ${{ github.event.action }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_BEFORE: ${{ github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          # What changed in this push: the pushed range, or the whole PR when it is opened, reopened,
+          # marked ready or labelled.
+          if [ "$EVENT" = push ]; then base="$PUSH_BEFORE"
+          elif [ "$ACTION" = synchronize ]; then base="$PR_BEFORE"
+          else base="$PR_BASE"; fi
+          code=true
+          if [ -n "$base" ] && [ "$base" != 0000000000000000000000000000000000000000 ] \
+             && git cat-file -e "$base^{commit}" 2>/dev/null; then
+            files=$(git diff --name-only "$base" "$HEAD")
+            echo "changed:"; echo "$files"
+            code=false
+            while IFS= read -r f; do
+              [ -z "$f" ] && continue
+              case "$f" in
+                graph/*|features/*|AGENTS.md|CLAUDE.md|GEMINI.md|.claude/*|.agents/*|.gemini/*) code=true ;;
+                openspec/*|*.md) ;;
+                *) code=true ;;
+              esac
+            done <<< "$files"
+          fi
+          if [ "$FULL" = true ]; then os='["ubuntu-latest","windows-latest"]'; else os='["ubuntu-latest"]'; fi
+          echo "code=$code full=$FULL os=$os"
+          { echo "code=$code"; echo "full=$FULL"; echo "os=$os"; } >> "$GITHUB_OUTPUT"
+
   graph:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: ${{ fromJSON(needs.changes.outputs.os) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
@@ -21,16 +85,18 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         with:
           python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: graph/uv.lock
       - name: install
         working-directory: graph
         run: uv sync --locked
       - name: checks (ruff, format, pyright, import-linter, pytest, mutants)
         run: graph/scripts/check.sh
-      - name: repo-level tests (AGENTS.md, features/, skills)
-        run: if [ -d tests/repo ]; then uv run --project graph pytest tests/repo; else echo "no repo tests yet"; fi
 
   vendored:
     # Proves the vendoring claim: graph/ copied alone into an empty directory passes its own checks.
+    needs: changes
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.full == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -38,6 +104,8 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         with:
           python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: graph/uv.lock
       - name: copy graph/ alone
         run: |
           dest="$RUNNER_TEMP/vendored"
@@ -53,6 +121,8 @@ jobs:
 
   docker:
     # Task 6.3: the deploy image builds, answers /healthz, has the graph CLI, and stops cleanly.
+    needs: changes
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.full == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -61,6 +131,9 @@ jobs:
         run: graph/scripts/docker_smoke.sh
 
   openspec:
+    # Runs for every push, documentation-only ones included: the specs validate, and the repo tests
+    # (AGENTS.md rules, features/ map, skill copies) read the docs.
+    needs: changes
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -68,5 +141,16 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: npm-openspec-2.3.0
       - name: validate changes and specs
         run: npx -y @fission-ai/openspec@2.3.0 validate --all --strict --no-interactive
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: graph/uv.lock
+      - name: repo-level tests (AGENTS.md, features/, skills)
+        run: if [ -d tests/repo ]; then uv run --project graph pytest tests/repo; else echo "no repo tests yet"; fi
