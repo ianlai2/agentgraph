@@ -1,3 +1,23 @@
+## MODIFIED Requirements
+
+### Requirement: Verifiers use a different vendor from implementers
+An agent with the verifier role SHALL use a different vendor from every agent with the implementer role in the same graph. A runner that declares its role (the handoff wrappers) SHALL decide it, whatever the node is labelled. A graph that breaks this rule SHALL fail to load, unless the documented same-vendor override is set explicitly. When the override is set, every run record SHALL show that the override was in effect.
+
+#### Scenario: Same-vendor verifier refused
+- **GIVEN** an implementer and a verifier that both use vendor `anthropic`
+- **WHEN** the graph is loaded without the override
+- **THEN** loading fails with an error naming both agents and the override
+
+#### Scenario: Override allowed and recorded
+- **GIVEN** the same graph, loaded with the same-vendor override set
+- **WHEN** a run executes
+- **THEN** the run proceeds, and each run record shows the override was in effect
+
+#### Scenario: An unlabelled verifier is still gated
+- **GIVEN** an implementer handoff and a verifier handoff on the same vendor, on nodes with no role labels
+- **WHEN** the graph is loaded without the override
+- **THEN** loading fails as for labelled nodes
+
 ## ADDED Requirements
 
 ### Requirement: Only the producer may write a reserved artifact

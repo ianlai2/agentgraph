@@ -32,3 +32,4 @@
 - A kill needs a matching start time, plus a matching command line where readable. An unreadable start time, or an old record without one, is not killed: the record is dropped and a warning logged.
 - macOS: no reader, so it fails closed and orphans are never auto-killed there. macOS is not in CI.
 - The Windows reader and its test run only in Windows CI.
+| C33 | Restructuring orphaned mutant anchors twice: `verifier-checks-out-head-not-the-sha` (3.2) and `precondition-ignores-missing-fields` (5.2, already committed). Phase 1's never-dead-letter was the first time, so this is the second occurrence. | an edit moves code a mutant is anchored to | Re-anchored both | Twice rule: `test_every_mutant_target_occurs_exactly_once` checks every anchor in memory in the ordinary suite; on its first run it found the 5.2 orphan my grep had missed |

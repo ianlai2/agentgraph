@@ -310,3 +310,12 @@ def test_the_verifier_accepts_the_branch_head(repo):
         inp({HANDOFF: json.dumps({"branch": "c1", "sha": head})}), RunContext("r1", "ver", 1, str(repo))
     )
     assert res.meta["sha"] == head
+
+
+def test_the_vendor_gate_takes_the_role_from_the_runner():
+    """Review risk 8: the gate keyed on the node's `role` label, so an unlabelled verifier skipped it."""
+    impl = Node("impl", ImplementerHandoff(Inner(), "c1"), "")  # no role labels at all
+    ver = Node("ver", VerifierHandoff(Inner()), "")
+    with pytest.raises(ValueError, match="different vendor"):
+        check_graph([impl, ver], Limits())
+    check_graph([impl, ver], Limits(allow_same_vendor=True))

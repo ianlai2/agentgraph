@@ -90,6 +90,7 @@ class _Wrapper:
 
 class ImplementerHandoff(_Wrapper):
     produces: frozenset[str] = frozenset({HANDOFF})  # only this wrapper writes the handoff (defect 6)
+    role = "implementer"  # read by the vendor gate, whatever the node is labelled (risk 8)
 
     def __init__(self, inner: Any, change_id: str):
         super().__init__(inner)
@@ -117,6 +118,7 @@ class VerifierHandoff(_Wrapper):
     # Read by the orchestrator: no send to this agent, and no call of it, without a handoff (C23).
     requires: dict[str, list[str]] = {HANDOFF: ["branch", "sha"]}  # noqa: RUF012 - read-only class data
     produces: frozenset[str] = frozenset({VERDICT})
+    role = "verifier"
 
     def __init__(
         self,

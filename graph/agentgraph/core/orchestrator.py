@@ -56,14 +56,19 @@ def check_graph(nodes: list[Node], limits: Limits) -> None:
     if limits.allow_same_vendor:
         return
     vendor = {n.name: getattr(n.runner, "vendor", None) for n in nodes}
-    for v in (n for n in nodes if n.role == "verifier"):
-        for i in (n for n in nodes if n.role == "implementer"):
+    for v in (n for n in nodes if _role(n) == "verifier"):
+        for i in (n for n in nodes if _role(n) == "implementer"):
             if vendor[v.name] is not None and vendor[v.name] == vendor[i.name]:
                 raise ValueError(
                     f"verifier {v.name!r} and implementer {i.name!r} both use vendor {vendor[v.name]!r}; "
                     "a verifier must use a different vendor. To accept this knowingly, pass "
                     "--allow-same-vendor or set AGENTGRAPH_ALLOW_SAME_VENDOR=1 (recorded in every run record)."
                 )
+
+
+def _role(node: Node) -> str:
+    """A runner that knows its role (the handoff wrappers) decides it; a node label can't hide it."""
+    return str(getattr(node.runner, "role", None) or node.role or "")
 
 
 def _requires(node: Node) -> dict[str, list[str]]:

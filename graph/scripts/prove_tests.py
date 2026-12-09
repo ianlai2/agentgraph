@@ -487,8 +487,8 @@ MUTANTS += [
         [
             (
                 HANDOFF_,
-                "path = self._repo(ctx).verifier(sha)",
-                'path = self._repo(ctx).verifier(_git(Path(ctx.workdir or "."), "rev-parse", "main"))',
+                "path = repo.verifier(sha)",
+                'path = repo.verifier(_git(Path(ctx.workdir or "."), "rev-parse", "main"))',
             )
         ],
     ),
@@ -528,7 +528,7 @@ MUTANTS += [
         "tests/core/test_preconditions.py::test_a_send_to_a_node_whose_input_is_missing_is_rejected_by_name",
         [
             (
-                ORC,
+                CTL,
                 "if absent := [f for f in fields if not (isinstance(doc.get(f), str) and doc[f])]:",
                 "if absent := []:",
             )
@@ -871,6 +871,11 @@ MUTANTS += [
         "a-steer-answers-every-question",
         "tests/core/test_preconditions.py::test_a_steer_answers_only_the_agent_it_is_sent_to",
         [(CTL, "AND sender=? AND status='queued'", "AND (sender=? OR 1) AND status='queued'")],
+    ),
+    Mutant(
+        "vendor-gate-reads-the-label",
+        "tests/runners/test_handoff.py::test_the_vendor_gate_takes_the_role_from_the_runner",
+        [(ORC, 'return str(getattr(node.runner, "role", None) or node.role or "")', 'return str(node.role or "")')],
     ),
 ]
 
