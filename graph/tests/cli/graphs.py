@@ -10,7 +10,9 @@ from tests.runners.conftest import FIX, REPLAY
 
 def headless_graph():
     sc = FIX.parent.parent / "cli" / "graphs-scenario.json"
-    planner = HeadlessRunner("claude-cli", "sonnet", "edit", exe=[sys.executable, str(REPLAY), str(sc), "calls.jsonl"])
+    planner = HeadlessRunner(
+        "claude-cli", "sonnet", "edit", exe=[sys.executable, str(REPLAY), str(sc), "calls.jsonl"], cli_version="2.1.340"
+    )
     coder = ScriptedRunner(lambda i: {"final": "done"}, latency=(0, 0))
     return [
         Node("planner", planner, "Plan.", ["coder"], permission="edit"),

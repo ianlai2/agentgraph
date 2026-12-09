@@ -83,6 +83,9 @@ Only `claude`'s permission flags have been checked against the real CLI
 (`scripts/containment_probe.py`). Codex, Gemini and OpenCode run `read-only` unless
 you pass `--allow-unprobed`; at `edit` their own sandbox and approval modes are
 all that confine them, and nobody has tested those here.
+The probe covered claude 2.1.303 and 2.1.340; any other claude version, or one whose
+`--version` can't be read, is treated the same way. A runner you write yourself must
+declare `unprobed` and `runs_agent_code`, or it is treated as both.
 
 ## Use it from your phone
 

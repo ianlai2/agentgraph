@@ -36,10 +36,21 @@ class CliSpec:
     # The permission flags were checked against the real CLI (scripts/containment_probe.py). An unprobed
     # CLI runs only `read-only` unless the graph is started with --allow-unprobed.
     probed: bool = False
+    # The versions the probe ran against (evidence in openspec/changes/archive/*-containment-followup). Any
+    # other version, or one that could not be read, is unprobed too (verification of 67c5697, item 3).
+    probed_versions: frozenset[str] = frozenset()
 
 
 SPECS: dict[str, CliSpec] = {
-    "claude-cli": CliSpec("claude-cli", "claude", "anthropic", "2.1.340", UUID, probed=True),
+    "claude-cli": CliSpec(
+        "claude-cli",
+        "claude",
+        "anthropic",
+        "2.1.340",
+        UUID,
+        probed=True,
+        probed_versions=frozenset({"2.1.303", "2.1.340"}),
+    ),
     "codex-cli": CliSpec("codex-cli", "codex", "openai", "0.175.0", UUID),
     "gemini-cli": CliSpec("gemini-cli", "gemini", "google", "0.73.0", None),
     "opencode-cli": CliSpec("opencode-cli", "opencode", "opencode", "1.19.6", re.compile(r"^ses_[A-Za-z0-9]{6,64}$")),

@@ -84,6 +84,10 @@ class _Wrapper:
         return bool(getattr(self.inner, "runs_agent_code", True))  # undeclared: unsafe
 
     @property
+    def unprobed_why(self) -> str:
+        return str(getattr(self.inner, "unprobed_why", "it does not declare `unprobed`"))
+
+    @property
     def unprobed(self) -> bool:
         return bool(getattr(self.inner, "unprobed", True))  # undeclared: unsafe
 

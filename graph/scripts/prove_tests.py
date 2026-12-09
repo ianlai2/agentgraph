@@ -997,8 +997,8 @@ MUTANTS += [
         [
             (
                 "agentgraph/runners/headless.py",
-                'return self.permission != "read-only" and not self.spec.probed',
-                "return not self.spec.probed",
+                '        if self.permission == "read-only":\n            return False\n        return not self.spec.probed or',
+                "        return not self.spec.probed or",
             )
         ],
     ),
@@ -1154,6 +1154,17 @@ MUTANTS += [
                 HANDOFF_,
                 'return bool(getattr(self.inner, "runs_agent_code", True))',
                 'return bool(getattr(self.inner, "runs_agent_code", False))',
+            )
+        ],
+    ),
+    Mutant(
+        "any-claude-version-counts-as-probed",
+        "tests/runners/test_permissions.py::test_a_claude_version_nobody_probed_is_refused_above_read_only",
+        [
+            (
+                "agentgraph/runners/headless.py",
+                "return not self.spec.probed or self.cli_version not in self.spec.probed_versions",
+                "return not self.spec.probed",
             )
         ],
     ),

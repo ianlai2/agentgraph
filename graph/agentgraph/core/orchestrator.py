@@ -48,8 +48,8 @@ def check_graph(nodes: list[Node], limits: Limits) -> None:
         # A runner that does not declare these gets the unsafe answer (verification of 67c5697, item 2).
         if getattr(n.runner, "unprobed", True) and not limits.allow_unprobed:
             raise ValueError(
-                f"agent {n.name!r} runs {n.runner.name} above read-only, and that CLI's permission flags have no "
-                "probe evidence (only claude does), or it does not declare `unprobed`; enable it explicitly with --allow-unprobed "
+                f"agent {n.name!r} runs {n.runner.name} above read-only, and "
+                f"{getattr(n.runner, 'unprobed_why', 'it does not declare `unprobed`')}; enable it explicitly with --allow-unprobed "
                 "(Limits.allow_unprobed=True)"
             )
         levels = {n.permission, getattr(n.runner, "permission", None)}
