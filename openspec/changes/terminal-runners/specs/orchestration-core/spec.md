@@ -1,0 +1,115 @@
+# Spec Delta
+
+## Purpose
+
+Moves work between agents in a graph durably and safely. Messages survive
+crashes and are retried within limits. Every run ends in a known state that a
+human can steer.
+
+## ADDED Requirements
+
+### Requirement: Edges restrict who may message whom
+An agent SHALL only send messages to agents listed as its edges, or to `human` when `human` is one of its edges. Only agents marked as able to finish may end a run with a final answer. An action that breaks either rule SHALL be rejected as a whole, and none of its effects SHALL be written.
+
+#### Scenario: Message to a non-neighbour is rejected
+- **GIVEN** agent `coder` has edges `[reviewer]`
+- **WHEN** `coder` returns an action that sends a message to `planner`
+- **THEN** no message, artifact or final answer from that action is stored, and the incoming messages are retried
+
+#### Scenario: Non-finisher cannot finish
+- **GIVEN** agent `reviewer` is not allowed to finish
+- **WHEN** it returns an action with a non-empty final answer
+- **THEN** the action is rejected and the run stays running
+
+### Requirement: Messages are leased, and a lease is renewed while work continues
+A worker SHALL lease every message it takes. While its runner is still working, it SHALL renew the lease before expiry. If the worker stops renewing, the messages SHALL become claimable again once the lease expires.
+
+#### Scenario: Long run keeps its lease
+- **GIVEN** a lease of 1 second and a runner that takes 3 seconds
+- **WHEN** the worker is healthy
+- **THEN** no other worker claims those messages during the 3 seconds, and the runner is invoked exactly once
+
+#### Scenario: Crashed worker's messages are retried
+- **GIVEN** a worker leased messages and then stopped renewing
+- **WHEN** the lease expires
+- **THEN** another worker claims and processes the same messages
+
+### Requirement: Failed work is retried with backoff and then dead-lettered
+When a runner fails, the messages SHALL be retried after a delay that doubles with each attempt, up to the lease length. After the maximum number of attempts, the messages SHALL be marked dead and kept with the last error.
+
+#### Scenario: Retry succeeds
+- **GIVEN** a runner that fails once and then succeeds, and a maximum of 3 attempts
+- **WHEN** a message is processed
+- **THEN** it ends as done after 2 attempts, with no earlier retry than the backoff delay
+
+#### Scenario: Retries exhausted
+- **GIVEN** a runner that always fails, and a maximum of 2 attempts
+- **WHEN** a message is processed
+- **THEN** the message is marked dead with the error recorded, and no further attempt is made
+
+### Requirement: Runs stop at their budgets
+Each run SHALL have limits on messages sent, runner invocations and GPU-hours used. A run that would exceed any of them SHALL end as failed, with the limit named in its result.
+
+#### Scenario: Call budget exhausted
+- **GIVEN** a run with a limit of 2 invocations and agents that keep messaging each other
+- **WHEN** a third invocation would start
+- **THEN** the run ends as failed with a result naming the call budget, and pending messages are cancelled
+
+#### Scenario: GPU-hours budget exhausted
+- **GIVEN** a run with a limit of 1.0 GPU-hour
+- **WHEN** completed jobs report 1.2 GPU-hours in total
+- **THEN** the run ends as failed with a result naming the GPU-hours budget
+
+### Requirement: Quiet runs are reported as stalled
+A running run with no pending or in-flight messages and no final answer SHALL be marked stalled after the stall timeout. Its result SHALL count the dead-lettered messages. A run waiting on a question to `human` SHALL NOT be marked stalled.
+
+#### Scenario: Run stalls after dead-lettering
+- **GIVEN** the only pending message of a run is dead-lettered
+- **WHEN** the stall timeout passes
+- **THEN** the run is stalled and its result counts 1 dead-lettered message
+
+#### Scenario: Waiting on the human is not a stall
+- **GIVEN** a run whose only pending message is a question to `human`
+- **WHEN** the stall timeout passes
+- **THEN** the run remains running
+
+### Requirement: Repeated sends do not duplicate work
+A retried action that produces the same message SHALL NOT enqueue it twice. An agent SHALL NOT ask `human` a question identical to one that is still unanswered in the same run.
+
+#### Scenario: Duplicate question suppressed
+- **GIVEN** an unanswered question "Ship it?" from `planner` in a run
+- **WHEN** any agent in that run sends "Ship it?" to `human` again
+- **THEN** only one unanswered question exists
+
+### Requirement: Humans can steer a run
+An operator SHALL be able to start a run, send an instruction to any agent, answer a question, and pause, resume or cancel a run. Paused runs SHALL NOT be claimed by workers. Sending an instruction to a stalled run SHALL revive it. Steering an ended run SHALL be refused.
+
+#### Scenario: Pause holds work
+- **GIVEN** a paused run with a queued message
+- **WHEN** workers poll
+- **THEN** the message stays queued until the run is resumed
+
+#### Scenario: Answer clears the question
+- **GIVEN** an unanswered question to `human`
+- **WHEN** the operator sends an instruction to that run
+- **THEN** the question is marked answered and the instruction is delivered
+
+### Requirement: Cancelling discards in-flight output
+When a run is cancelled while an agent is working, the agent's eventual action SHALL be discarded, and it SHALL NOT create messages or artifacts.
+
+#### Scenario: Action after cancel is discarded
+- **GIVEN** an agent is mid-invocation
+- **WHEN** the run is cancelled and the agent then returns an action with a message
+- **THEN** no new message or artifact exists for that run
+
+### Requirement: Every runner invocation is recorded
+Each invocation SHALL append a run record with:
+- run, agent, runner, vendor and model
+- tokens in and out (when reported) and GPU-hours
+- wall time
+- outcome class: `ok`, `invalid_action`, `edge_violation`, `runner_error`, `timeout` or `cancelled`
+
+#### Scenario: Invalid output is classified
+- **GIVEN** a runner whose output is not a valid action
+- **WHEN** it is invoked
+- **THEN** a run record with outcome `invalid_action` is stored, and the messages are retried
