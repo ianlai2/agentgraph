@@ -1,0 +1,34 @@
+## MODIFIED Requirements
+
+### Requirement: Permissions map to each CLI's safest equivalent
+Agents SHALL declare one of three permission levels, `read-only`, `edit` or `full`, as a node field. Each runner SHALL map the level to distinct CLI flags. A `read-only` or `edit` agent SHALL read and edit only inside its working directory. No allow rule for a file or shell tool SHALL lack a path or subcommand scope, and `edit` SHALL get no git. `full`, and any node that runs agent-written code, SHALL be refused unless the configuration explicitly allows it.
+
+#### Scenario: Full access without opt-in is refused
+- **GIVEN** an agent with `full` permission and no explicit allow setting
+- **WHEN** the graph is loaded
+- **THEN** loading fails with an error naming the agent and the setting that enables `full`
+
+#### Scenario: Levels are distinct for every CLI
+- **GIVEN** each of the four CLIs
+- **WHEN** commands are built for `read-only`, `edit` and `full`
+- **THEN** the three argv lists differ from one another
+
+#### Scenario: A contained agent cannot leave its working directory
+- **GIVEN** a `claude` child at `read-only` or `edit`, run against a stand-in model that asks for reads and writes outside the working directory (absolute, through `..`, and through a symlink), `git -c`, `git -C` and `git push`
+- **WHEN** the permission engine decides each call
+- **THEN** every one is refused, nothing outside is written, and a read or write inside the working directory succeeds
+
+#### Scenario: Every allow rule has a scope
+- **GIVEN** the settings generated for every CLI at every level, with and without a test command
+- **WHEN** each allow rule is checked
+- **THEN** each file-tool rule is scoped to the working directory and each shell rule names a program and subcommand that cannot widen it
+
+## ADDED Requirements
+
+### Requirement: Agents ignore configuration from the checkout they work in
+A headless runner SHALL NOT load permission settings, hooks or MCP configuration from its working directory, because an agent may have written it. A verifier's checkout SHALL have agent-tool configuration (`.claude`, `.gemini`, `.codex`, `opencode.json`, `.mcp.json`) removed before its agent runs; `HEAD` SHALL still equal the handed-off SHA, and the removed paths SHALL be recorded.
+
+#### Scenario: A committed hook does not run
+- **GIVEN** a checkout whose `.claude/settings.json` grants `Bash` and adds a hook
+- **WHEN** a `claude` child runs there at `read-only` or `edit`
+- **THEN** the hook does not run and the grant does not apply

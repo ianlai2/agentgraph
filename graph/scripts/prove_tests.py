@@ -642,6 +642,58 @@ MUTANTS += [
     ),
 ]
 
+# runner-containment (C28, C29): what a child agent may do once it runs.
+CONTAIN = "tests/runners/test_containment.py"
+MUTANTS += [
+    Mutant(
+        "claude-unscoped-read",  # Phase 1's cli_specs.py:62
+        f"{CONTAIN}::test_no_allow_rule_without_a_scope",
+        [(SPECS_, 'allow = ["Read(./**)"]', 'allow = ["Read", "Grep", "Glob"]')],
+    ),
+    Mutant(
+        "claude-unscoped-edit-and-git",  # Phase 1's cli_specs.py:64
+        f"{CONTAIN}::test_no_allow_rule_without_a_scope",
+        [(SPECS_, 'allow.append("Edit(./**)")', 'allow += ["Edit", "Write", "MultiEdit", "Bash(git:*)"]')],
+    ),
+    Mutant(
+        "claude-loads-project-settings",  # Phase 1's cli_specs.py:100
+        f"{CONTAIN}::test_claude_children_load_no_settings_files_and_ask_nothing",
+        [(SPECS_, 'argv += ["--restricted", "--tools",', 'argv += ["--setting-sources", "project", "--tools",')],
+    ),
+    Mutant(
+        "claude-edit-accepts-edits",
+        f"{CONTAIN}::test_claude_children_load_no_settings_files_and_ask_nothing",
+        [(SPECS_, 'argv += ["--permission-mode", "dontAsk", *m]', 'argv += ["--permission-mode", "acceptEdits", *m]')],
+    ),
+    Mutant(
+        "claude-edit-gets-shell-without-a-test",
+        f"{CONTAIN}::test_a_test_command_is_the_only_shell_an_edit_agent_gets",
+        [
+            (
+                SPECS_,
+                'if permission == "edit" and test_command:\n        tools.append("Bash")',
+                'if permission == "edit":\n        tools.append("Bash")',
+            )
+        ],
+    ),
+    Mutant(
+        "scope-check-accepts-bare-tools",
+        f"{CONTAIN}::test_the_scope_check_catches_the_phase_1_rules",
+        [(CONTAIN, 'if not scope or not scope.startswith("./") or ".." in scope:', "if False:")],
+    ),
+    Mutant(
+        "full-is-restricted-too",
+        f"{CONTAIN}::test_full_is_not_restricted",
+        [
+            (
+                SPECS_,
+                'argv += ["--permission-mode", "bypassPermissions", *m]',
+                'argv += ["--restricted", "--permission-mode", "bypassPermissions", *m]',
+            )
+        ],
+    ),
+]
+
 # Test files with no mutant, and why. tests/test_prove_tests.py::test_every_test_file_has_a_mutant
 # fails when a new test file is in neither list (Corrections C9 and C12: a test that passes on broken
 # code is only caught by breaking the code on purpose).
