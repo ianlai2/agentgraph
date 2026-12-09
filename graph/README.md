@@ -305,3 +305,7 @@ async def main():
 result = asyncio.run(main())
 print(result["status"], result["result"])
 ```
+
+## License
+
+MIT. The license text is in [`LICENSE`](LICENSE), in this directory, so it travels with a vendored copy.
