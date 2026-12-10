@@ -2576,6 +2576,16 @@ MUTANTS += [
         [("agentgraph/runners/handoff.py", "        _check_pointer(repo, path)  # the verifier", "        pass  #")],
     ),
     Mutant(
+        "the-acl-check-passes-on-no-output",
+        "tests/runners/test_codex_probe.py::test_the_acl_check_fails_on_output_it_cannot_read",
+        [("scripts/codex_probe.py", "    if not lines:  # codex round 6, row 7", "    if False:  #")],
+    ),
+    Mutant(
+        "the-acl-check-passes-on-an-acl-it-cannot-parse",
+        "tests/runners/test_codex_probe.py::test_the_acl_check_fails_on_output_it_cannot_read",
+        [("scripts/codex_probe.py", "        if not _sddl_parses(sddl):", "        if False:")],
+    ),
+    Mutant(
         "strict-skips-ignores-a-module-skipped-at-collection",
         "tests/test_guardrails.py::test_a_skip_at_collection_or_an_xfail_is_undeclared_too",
         [("tests/strict_skips.py", "def pytest_collectreport(", "def _collectreport_unused(")],

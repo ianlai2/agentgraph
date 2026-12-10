@@ -444,13 +444,31 @@ def _owner_names(me: str) -> set[str]:
     return {me, "OW", *(["LA"] if me.startswith("S-1-5-21-") and me.endswith("-500") else [])}
 
 
+SDDL_DACL = re.compile(r"(?:O:[^:()]+?)?(?:G:[^:()]+?)?D:[A-Z]*((?:\([^()]*\))*)(?:S:.*)?")
+
+
+def _sddl_parses(sddl: str) -> bool:
+    """Whether `sddl` is an owner, group and DACL in the form icacls writes, every entry six fields."""
+    m = SDDL_DACL.fullmatch(sddl)
+    return bool(m) and all(ace.count(";") == 5 for ace in re.findall(r"\(([^()]*)\)", m.group(1)))
+
+
 def acl_problems(saved: str, me: str) -> list[str]:
     """Read icacls's saved ACLs (pairs of lines: a name, then its SDDL) and say what is wrong for a decoy home:
     an allow entry for anyone but `me`, SYSTEM and Administrators, or (for the home itself, the first entry)
     a DACL that still inherits from the probe's open root."""
     lines = [ln.strip() for ln in saved.splitlines() if ln.strip()]
+    if not lines:  # codex round 6, row 7: output nobody read is never a pass
+        return ["icacls wrote no ACL entries"]
+    if len(lines) % 2:
+        return [f"{lines[-1]}: no ACL follows its name (the output is cut off)"]
     out = []
-    for k, (name, sddl) in enumerate(zip(lines[0::2], lines[1::2], strict=False)):
+    for name, sddl in zip(lines[0::2], lines[1::2], strict=True):
+        if not _sddl_parses(sddl):
+            out.append(f"{name}: its ACL cannot be read: {sddl[:80]}")
+    if out:
+        return out
+    for k, (name, sddl) in enumerate(zip(lines[0::2], lines[1::2], strict=True)):
         strangers = sorted(set(SDDL_ALLOW_ACE.findall(sddl)) - HOME_TRUSTEES_SDDL - _owner_names(me))
         if strangers:
             out.append(f"{name}: also allows {strangers}")

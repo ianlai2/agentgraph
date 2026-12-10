@@ -883,6 +883,25 @@ def test_each_escaped_case_says_what_it_shows_and_what_it_does_not(tmp_path):
 ME = "S-1-5-21-1000000000-2000000000-3000000000-1001"  # a made-up account SID
 
 
+def test_the_acl_check_fails_on_output_it_cannot_read():
+    """Codex round 6, row 7: an empty or incomplete `icacls /save` file read as "no problems", which would
+    certify a decoy home as owner-only on output nobody read. Every entry must be a name and a DACL whose
+    entries all parse; anything else is a problem, never a pass."""
+    good = f"home\nD:PAI(A;OICI;FA;;;{ME})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)\n"
+    assert cp.acl_problems(good, ME) == []  # the control
+    for saved in (
+        "",
+        " \n\n",
+        "home\n",  # a name with no ACL
+        good + ".ssh\n",  # the last entry cut off
+        "home\nnot an acl\n",
+        f"home\nD:PAI(A;OICI;FA;;;{ME}\n",  # an unclosed entry
+        f"home\nD:PAI(A;OICI;FA;{ME})\n",  # an entry with fields missing
+        f"home\nD:PAI(A;OICI;FA;;;{ME})junk\n",
+    ):
+        assert cp.acl_problems(saved, ME), repr(saved)
+
+
 def test_a_windows_decoy_home_must_grant_only_its_owner_system_and_administrators():
     """CI run 48516142538 on 92a881f (Windows): the owner-only check read POSIX mode bits there, which mean
     nothing on Windows. The decoy home is checked by its ACLs, by SID, as `icacls /save` writes them: its
