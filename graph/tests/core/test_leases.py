@@ -89,6 +89,10 @@ def test_lost_lease_cancels_the_runner(make_orc):
         clock.advance(orc.limits.lease_seconds + 1)
         stolen = orc._claim("a")
         assert len(stolen) == 1 and stolen[0]["attempts"] == 2
+        # The thief's clock ran ahead (orchestrators sharing a mailbox need not agree to the second); this
+        # worker's still has lease left, so only the renewal's count can tell it that it lost the lease (the
+        # renewal's deadline, item E, would otherwise answer first: CI run 48519835156 on d29ae32).
+        clock.advance(-(orc.limits.lease_seconds + 1))
 
     async def go():
         orc.start()
@@ -242,6 +246,10 @@ def test_a_renewal_that_blocks_past_the_lease_and_then_fails_cancels(make_orc):
     row = drive(orc, "g", "a")
     assert seen["cancelled"] is True
     assert records(orc, row["id"])[0]["outcome"] == "lease_lost"
+    # cancelled at that failure, not retried once more on the stale time (the renewal's deadline, item E,
+    # would catch the retry, which hid this check: CI run 48519835156 on d29ae32)
+    details = [r["detail"] for r in orc.store.db.execute("SELECT detail FROM events WHERE kind='heartbeat_error'")]
+    assert not any("retrying" in (d or "") for d in details), details
 
 
 def test_the_renewal_runs_off_the_event_loop(make_orc):

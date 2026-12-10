@@ -122,6 +122,34 @@ def test_the_token_file_is_private_from_the_moment_it_exists(tmp_path, monkeypat
     assert (tmp_path / "console_token").stat().st_mode & 0o777 == 0o600
 
 
+def test_a_token_file_is_used_only_whole_and_long_enough(tmp_path, monkeypatch):
+    """Codex round 3: the token file was created before its token was written, so a creator that died in
+    between left an empty file, and an existing file was used without the length check: the next start
+    signed in with an empty token. The file appears only with its token in it, and a file whose token is
+    short is refused, its content never echoed."""
+    import secrets
+
+    from agentgraph.console.server import MIN_TOKEN, load_or_create_token
+
+    monkeypatch.delenv("MONITOR_TOKEN", raising=False)
+
+    def dies(n):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as m:
+        m.setattr(secrets, "token_urlsafe", dies)
+        with pytest.raises(KeyboardInterrupt):
+            load_or_create_token(str(tmp_path))
+    assert list(tmp_path.iterdir()) == []  # nothing half made is left behind
+    assert len(load_or_create_token(str(tmp_path))) >= MIN_TOKEN
+
+    for short in ["", "abc123"]:
+        (tmp_path / "console_token").write_text(short)
+        with pytest.raises(ValueError, match=str(MIN_TOKEN)) as e:
+            load_or_create_token(str(tmp_path))
+        assert not short or short not in str(e.value)
+
+
 @pytest.mark.parametrize("short", ["x", "a" * 23])
 def test_a_short_monitor_token_is_refused_without_echoing_it(tmp_path, monkeypatch, short):
     """Runner hardening 3.3: any MONITOR_TOKEN was accepted, one character included."""

@@ -185,3 +185,15 @@ def test_ci_writes_test_durations_and_the_time_per_mutant_to_the_job_summary(tmp
     assert "edges-not-checked" in text and re.search(r"\d+\.\d s", text), text
     check = (GRAPH / "scripts" / "check.sh").read_text(encoding="utf-8")
     assert "--durations=" in check and "GITHUB_STEP_SUMMARY" in check
+
+
+def test_a_change_is_proven_on_every_mutant_of_the_files_it_touches():
+    """C76, CI run 48519835156 on d29ae32: a renewal deadline added in a batch hid two older lease mutants,
+    and only the batch's new mutants had been run before the push. `--changed BASE` picks every mutant that
+    edits a changed file or whose test is in one."""
+    pt = prove_tests
+    a = pt.Mutant("a", "tests/core/test_x.py::t", [("agentgraph/core/x.py", "x", "y")])
+    b = pt.Mutant("b", "tests/core/test_y.py::t", [("agentgraph/core/y.py", "x", "y")])
+    assert pt.touching([a, b], {"agentgraph/core/x.py"}) == ["a"]
+    assert pt.touching([a, b], {"tests/core/test_y.py"}) == ["b"]
+    assert pt.touching([a, b], {"README.md"}) == []

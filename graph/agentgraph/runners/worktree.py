@@ -109,7 +109,21 @@ def _locked(path: Path, wait: float = 30.0, stale: float = 30.0):
     try:
         yield
     finally:
-        lock.unlink(missing_ok=True)
+        _release(lock)
+
+
+def _release(lock: Path, within: float = 10.0) -> None:
+    """Delete the lock. Windows refuses while a waiter has it open to read the holder's pid (WinError 32),
+    so the delete is retried until that reader lets go; a lock left behind would name a live holder."""
+    until = time.monotonic() + within
+    while True:
+        try:
+            lock.unlink(missing_ok=True)
+            return
+        except PermissionError:
+            if time.monotonic() > until:
+                raise
+            time.sleep(0.01)
 
 
 class Worktrees:

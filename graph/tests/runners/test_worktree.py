@@ -189,3 +189,27 @@ def test_a_lock_is_broken_only_when_its_holder_is_gone(tmp_path):
     with worktree._locked(target, wait=0.0):
         assert lock.read_text() == str(os.getpid()), "the lock names its new holder"
     assert not lock.exists()
+
+
+def test_a_holder_releases_its_lock_while_another_reads_it(tmp_path, monkeypatch):
+    """CI run 48519835156 on d29ae32 (Windows): a waiter reads the lock to learn its holder's pid, and
+    Windows refuses to delete a file another handle has open (WinError 32). The holder's release raised,
+    its lock stayed, named a live process, and every later writer timed out. A release is retried until
+    the reader lets go. Here the refusal is made to happen, so every system proves it."""
+    from pathlib import Path
+
+    from agentgraph.runners import worktree
+
+    lock = tmp_path / "registry.json.lock"
+    real = Path.unlink
+    refusals = iter([True, True, True])
+
+    def shared(self, missing_ok=False):
+        if self == lock and next(refusals, False):
+            raise PermissionError(32, "The process cannot access the file because it is being used")
+        return real(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", shared)
+    with worktree._locked(tmp_path / "registry.json", wait=0.0):
+        pass
+    assert not lock.exists(), "the lock outlived its holder"

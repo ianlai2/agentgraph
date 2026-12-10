@@ -1509,7 +1509,7 @@ MUTANTS += [
         [
             (
                 CODEX_PROBE,
-                "strangers = sorted(set(SDDL_ALLOW_ACE.findall(sddl)) - HOME_TRUSTEES_SDDL - {me})",
+                "strangers = sorted(set(SDDL_ALLOW_ACE.findall(sddl)) - HOME_TRUSTEES_SDDL - _owner_names(me))",
                 "strangers = []",
             )
         ],
@@ -1828,7 +1828,13 @@ MUTANTS += [
     Mutant(
         "short-monitor-token-accepted",
         "tests/runners/test_env.py::test_a_short_monitor_token_is_refused_without_echoing_it",
-        [("agentgraph/console/server.py", "if len(tok) < MIN_TOKEN:", "if False:")],
+        [
+            (
+                "agentgraph/console/server.py",
+                'if len(tok) < MIN_TOKEN:  # its value is never echoed\n            raise ValueError(f"MONITOR',
+                'if False:  # its value is never echoed\n            raise ValueError(f"MONITOR',
+            )
+        ],
     ),
     Mutant(
         "serve-binds-outside-without-a-token",
@@ -2355,6 +2361,51 @@ MUTANTS += [
         [("tests/test_guardrails.py", "and not isinstance(n.func.value, ast.Constant)  # C56", "# C56")],
     ),
     Mutant(
+        "an-existing-token-file-is-used-whatever-its-length",
+        "tests/runners/test_env.py::test_a_token_file_is_used_only_whole_and_long_enough",
+        [
+            (
+                "agentgraph/console/server.py",
+                'raise ValueError(f"{path} holds {len(tok)} characters; delete it, or use at least {MIN_TOKEN}")',
+                "pass",
+            )
+        ],
+    ),
+    Mutant(
+        "the-token-file-is-created-before-its-token-is-written",
+        "tests/runners/test_env.py::test_a_token_file_is_used_only_whole_and_long_enough",
+        [
+            (
+                "agentgraph/console/server.py",
+                'part = path.with_name(f"{TOKEN_FILE}.{os.getpid()}.{secrets.token_hex(4)}")',
+                "part = path",
+            ),
+            ("agentgraph/console/server.py", "os.link(part, path)", "pass"),
+            ("agentgraph/console/server.py", "part.unlink()", "pass"),
+        ],
+    ),
+    Mutant(
+        "codex-probe-acl-reader-takes-la-for-any-owner",
+        "tests/runners/test_codex_probe.py::test_a_windows_decoy_home_must_grant_only_its_owner_system_and_administrators",
+        [("scripts/codex_probe.py", 'if me.startswith("S-1-5-21-") and me.endswith("-500") else', "if True else")],
+    ),
+    Mutant(
+        "a-lock-release-refused-while-read-is-given-up",
+        "tests/runners/test_worktree.py::test_a_holder_releases_its_lock_while_another_reads_it",
+        [
+            (
+                "agentgraph/runners/worktree.py",
+                "            if time.monotonic() > until:\n                raise",
+                "            if True:\n                raise",
+            )
+        ],
+    ),
+    Mutant(
+        "changed-mutants-ignore-the-test-file",
+        "tests/test_prove_tests.py::test_a_change_is_proven_on_every_mutant_of_the_files_it_touches",
+        [("scripts/prove_tests.py", "m.edits} | {m.test." + "split(", "m.edits} & {m.test." + "split(")],
+    ),
+    Mutant(
         "strict-skips-ignores-a-module-skipped-at-collection",
         "tests/test_guardrails.py::test_a_skip_at_collection_or_an_xfail_is_undeclared_too",
         [("tests/strict_skips.py", "def pytest_collectreport(", "def _collectreport_unused(")],
@@ -2489,6 +2540,22 @@ def choose(
     return [m for m in mutants if (not only or m.name in only) and m.platform in allowed]
 
 
+def touching(mutants: list[Mutant], changed: set[str]) -> list[str]:
+    """The names of the mutants that edit a changed file or whose test is in one (paths relative to graph/):
+    a new guard can hide an old mutant of the same code, so a change is proven on all of them, not only on
+    the mutants it adds (C76)."""
+    return [m.name for m in mutants if changed & ({f for f, _, _ in m.edits} | {m.test.split("::")[0]})]
+
+
+def _changed_since(base: str) -> set[str]:
+    out = subprocess.run(
+        ["git", "diff", "--name-only", "--relative", base, "--", "."], cwd=GRAPH, capture_output=True, text=True
+    )
+    if out.returncode != 0:
+        raise SystemExit(f"git diff against {base} failed: {out.stderr.strip()}")
+    return set(out.stdout.split())
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--only", nargs="*", help="run only these mutant names")
@@ -2498,9 +2565,16 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="only the mutants for this platform's own code paths (the Windows CI leg; Linux proves the rest, C54)",
     )
+    ap.add_argument("--changed", metavar="BASE", help="run every mutant of a file changed since BASE (git)")
     args = ap.parse_args(argv)
     here = "win32" if sys.platform == "win32" else "posix"
-    chosen = choose(MUTANTS, here, args.only, args.platform_only)
+    only = args.only
+    if args.changed:
+        only = [*(only or []), *touching(MUTANTS, _changed_since(args.changed))] or None
+        if only is None:
+            print("no mutant touches a changed file")
+            return 0
+    chosen = choose(MUTANTS, here, only, args.platform_only)
     code, results = prove(chosen, GRAPH, args.jobs)
     for r in results:
         print(f"{r.status:9} {r.name:32} {r.detail}")

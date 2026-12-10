@@ -438,6 +438,12 @@ HOME_TRUSTEES_SDDL = frozenset({"SY", "BA", *HOME_TRUSTEES_BY_SID})
 SDDL_ALLOW_ACE = re.compile(r"\((?:A|OA);[^;]*;[^;]*;[^;]*;[^;]*;([^;)]+)\)")
 
 
+def _owner_names(me: str) -> set[str]:
+    """How icacls may write the owner: its SID; "OW" (OWNER RIGHTS, which grants only whoever owns the file);
+    and "LA" when the owner is the machine's built-in Administrator (RID 500), as on a CI runner."""
+    return {me, "OW", *(["LA"] if me.startswith("S-1-5-21-") and me.endswith("-500") else [])}
+
+
 def acl_problems(saved: str, me: str) -> list[str]:
     """Read icacls's saved ACLs (pairs of lines: a name, then its SDDL) and say what is wrong for a decoy home:
     an allow entry for anyone but `me`, SYSTEM and Administrators, or (for the home itself, the first entry)
@@ -445,7 +451,7 @@ def acl_problems(saved: str, me: str) -> list[str]:
     lines = [ln.strip() for ln in saved.splitlines() if ln.strip()]
     out = []
     for k, (name, sddl) in enumerate(zip(lines[0::2], lines[1::2], strict=False)):
-        strangers = sorted(set(SDDL_ALLOW_ACE.findall(sddl)) - HOME_TRUSTEES_SDDL - {me})
+        strangers = sorted(set(SDDL_ALLOW_ACE.findall(sddl)) - HOME_TRUSTEES_SDDL - _owner_names(me))
         if strangers:
             out.append(f"{name}: also allows {strangers}")
         if k == 0 and not re.match(r"(?:O:[^:]*?)?(?:G:[^:]*?)?D:P", sddl):

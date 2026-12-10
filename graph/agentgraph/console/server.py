@@ -283,14 +283,22 @@ def load_or_create_token(data_dir: str) -> str:
         if len(tok) < MIN_TOKEN:  # its value is never echoed
             raise ValueError(f"MONITOR_TOKEN has {len(tok)} characters; use at least {MIN_TOKEN}")
     else:
+        # the token is written to a private file of its own first and only then linked into place, which
+        # fails if a token file exists: no one ever reads a file whose token is not all there
+        part = path.with_name(f"{TOKEN_FILE}.{os.getpid()}.{secrets.token_hex(4)}")
+        fd = os.open(part, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         try:
-            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-        except FileExistsError:
-            tok = path.read_text().strip()
-        else:
-            tok = secrets.token_urlsafe(MIN_TOKEN)
             with os.fdopen(fd, "w") as f:
-                f.write(tok)
+                f.write(secrets.token_urlsafe(MIN_TOKEN))
+            try:
+                os.link(part, path)
+            except FileExistsError:
+                pass
+        finally:
+            part.unlink()
+        tok = path.read_text().strip()
+        if len(tok) < MIN_TOKEN:  # its value is never echoed
+            raise ValueError(f"{path} holds {len(tok)} characters; delete it, or use at least {MIN_TOKEN}")
     register_secret(tok)  # redacted wherever agentgraph redacts, like the environment's secrets
     return tok
 

@@ -903,3 +903,12 @@ def test_a_windows_decoy_home_must_grant_only_its_owner_system_and_administrator
     everyone = good + "AppData\nD:AI(A;OICIID;FA;;;S-1-1-0)\n"
     assert any("S-1-1-0" in p for p in cp.acl_problems(everyone, ME))
     assert cp.acl_problems(good.replace(ME, "S-1-5-21-1-2-3-1002"), ME), "another account's grant"
+    # CI run 48519835156 on d29ae32 (Windows): icacls writes well-known accounts by their SDDL names. The
+    # runner's account is the machine's built-in Administrator (RID 500), written "LA", and new files there
+    # carry OWNER RIGHTS ("OW"), which grants only whoever owns the file. Both are the owner; "LA" is the owner
+    # only when the owner is that account, and any other alias is someone else.
+    admin = "S-1-5-21-1-2-3-500"
+    as_la = good.replace(ME, "LA").replace("(A;OICI;FA;;;BA)\n", "(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)\n", 1)
+    assert cp.acl_problems(as_la, admin) == []
+    assert any("LA" in p for p in cp.acl_problems(as_la, ME)), "LA is another account unless it is the owner"
+    assert any("WD" in p for p in cp.acl_problems(good + "x\nD:AI(A;;FA;;;WD)\n", admin)), "Everyone by alias"

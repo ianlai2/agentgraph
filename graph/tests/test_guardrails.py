@@ -83,15 +83,18 @@ def test_an_undeclared_skip_fails_the_run(tmp_path):
         assert f"def {name}(" in (GRAPH / path).read_text(encoding="utf-8"), nodeid
 
 
+XFAIL = "@pytest.mark.xfail(reason='later')"
+
+
 @pytest.mark.parametrize(
     ("source", "named"),
     [
         ("import pytest\n\npytest.skip('gone', allow_module_level=True)\n\n\ndef test_a():\n    pass\n", "test_x.py: "),
         (
-            "import pytest\n\n\n@pytest.mark.xfail(reason='later')\ndef test_a():\n    assert False\n",
+            f"import pytest\n\n\n{XFAIL}\ndef test_a():\n    assert False\n",
             "test_x.py::test_a: ",
         ),
-        ("import pytest\n\n\n@pytest.mark.xfail(reason='later')\ndef test_a():\n    pass\n", "test_x.py::test_a: "),
+        (f"import pytest\n\n\n{XFAIL}\ndef test_a():\n    pass\n", "test_x.py::test_a: "),
         ("import pytest\n\n\ndef test_a():\n    pytest.xfail('later')\n", "test_x.py::test_a: "),
     ],
     ids=["module-skip", "xfail", "xpass", "imperative-xfail"],
