@@ -36,8 +36,8 @@ DOCS_ONLY = "openspec/*|*.md) ;;"
 # Measured job durations in minutes (C54: the Windows leg ran past its limit once the mutants grew).
 # Run 48393203305: ubuntu 6.0, vendored 6.1, Windows 5.1 up to the mutant step (then all 225 mutants,
 # cancelled at 20). Each job's timeout must leave at least twice its measured time; update these numbers
-# when a run measures longer. Run 48558613797 (65e7e90, 345 mutants): ubuntu 10.0, vendored 7.9.
-MEASURED = {"graph": 10.0, "vendored": 8.4, "docker": 0.2, "openspec": 0.2, "changes": 0.1, "report": 0.1}
+# when a run measures longer. Run 48564345181 (1e2291e, 345 mutants): ubuntu 10.4, vendored 10.7.
+MEASURED = {"graph": 10.4, "vendored": 10.7, "docker": 0.2, "openspec": 0.2, "changes": 0.1, "report": 0.1}
 MARGIN = 2  # the changes job's case arm: a docs-only file leaves code=false
 
 
