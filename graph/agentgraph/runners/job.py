@@ -424,11 +424,13 @@ class JobRunner:
                 on_start=record,
             )
         finally:
-            remove_file(rec_path)
-            # codex round 7, row 7: the last charge can spend the budget; round 8, row 7: it is made however
-            # the backend ends, an exception included
-            if self.gpus and not charge(final=True):
-                over["budget"] = True
+            try:
+                remove_file(rec_path)
+            finally:
+                # codex round 7, row 7: the last charge can spend the budget; round 8, row 7: it is made however
+                # the backend ends, an exception included; round 9, row 6: and whether or not the record is deleted
+                if self.gpus and not charge(final=True):
+                    over["budget"] = True
         used = charged[0] if self.gpus else 0.0
         meta = {"vendor": self.vendor, "model": None, "gpu_hours": round(used, 6)}
         if over["budget"]:

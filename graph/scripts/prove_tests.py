@@ -2491,13 +2491,24 @@ MUTANTS += [
         [("scripts/prove_tests.py", "m.edits} | {m.test." + "split(", "m.edits} & {m.test." + "split(")],
     ),
     Mutant(
+        "a-job-charges-last-only-if-its-record-is-deleted",
+        "tests/runners/test_job.py::test_a_job_whose_record_cannot_be_deleted_still_charges_what_it_used",
+        [
+            (
+                "agentgraph/runners/job.py",
+                "                remove_file(rec_path)\n            finally:",
+                "                remove_file(rec_path)\n            except BaseException:\n                raise\n            else:",
+            ),
+        ],
+    ),
+    Mutant(
         "a-job-record-delete-refused-while-read-fails-the-job",
         "tests/runners/test_job.py::test_a_finished_job_keeps_its_result_while_a_recovery_reads_its_record",
         [
             (
                 "agentgraph/runners/job.py",
-                "            remove_file(rec_path)\n            # codex round 7, row 7",
-                "            rec_path.unlink(missing_ok=True)\n            # codex round 7, row 7",
+                "                remove_file(rec_path)\n            finally:",
+                "                rec_path.unlink(missing_ok=True)\n            finally:",
             ),
         ],
     ),
@@ -2956,8 +2967,8 @@ MUTANTS += [
         [
             (
                 "agentgraph/runners/job.py",
-                "            remove_file(rec_path)\n            # codex round 7, row 7",
-                "            remove_file(rec_path)\n        if True:\n            # codex round 7, row 7",
+                '                if self.gpus and not charge(final=True):\n                    over["budget"] = True\n        used',
+                '                pass\n        if self.gpus and not charge(final=True):\n            over["budget"] = True\n        used',
             )
         ],
     ),

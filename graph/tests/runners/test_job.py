@@ -130,6 +130,22 @@ def test_a_job_whose_backend_fails_still_charges_what_it_used(tmp_path):
     assert ctx.charges == 1, "the job's GPU-hours were not charged"
 
 
+def test_a_job_whose_record_cannot_be_deleted_still_charges_what_it_used(tmp_path, monkeypatch):
+    """Codex round 9, row 6: the last charge came after the record's deletion in the same `finally`, so a
+    deletion that raised skipped it. The charge is made whether or not the record is deleted."""
+    import agentgraph.runners.job as job_module
+
+    def refuses(path):
+        raise PermissionError("the record is held open elsewhere")
+
+    monkeypatch.setattr(job_module, "remove_file", refuses)
+    job = JobRunner([PY, "-c", "pass"], "analyst", gpus=3600, poll=0.01)
+    ctx = CountingContext("r", "trainer", workdir=str(tmp_path), state_dir=str(tmp_path / "state"))
+    with pytest.raises(PermissionError):
+        job.run(inp(), ctx)
+    assert ctx.charges == 1, "the job's GPU-hours were not charged"
+
+
 def test_gpu_budget_exceeded_outcome_is_recorded(tmp_path, make_orc):
     job = JobRunner([PY, "-c", "import time; time.sleep(30)"], "analyst", gpus=3600, poll=0.05)
     orc = make_orc(
