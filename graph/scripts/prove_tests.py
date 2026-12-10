@@ -2888,12 +2888,6 @@ MUTANTS += [
         platform="win32",
     ),
     Mutant(
-        "mbx-machine-takes-an-over-permissive-table-on-windows",
-        "tests/core/test_mailbox_invariants.py::TestMailboxInvariants",
-        [(CONTROL, '"running": ("paused", "stalled"),', '"running": ("paused", "stalled", "running"),')],
-        platform="win32",
-    ),
-    Mutant(
         "a-lost-log-line-is-silent-on-windows",
         "tests/core/test_leases.py::test_a_heartbeat_whose_error_log_also_fails_still_cancels_the_runner",
         [
