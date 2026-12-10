@@ -1429,6 +1429,17 @@ MUTANTS += [
             )
         ],
     ),
+    Mutant(  # codex round 9, row 3: a final checked against the board from before its own action
+        "a-final-is-checked-against-the-board-before-its-action",
+        "tests/core/test_final_gate.py::test_a_final_is_checked_against_the_board_its_own_action_leaves",
+        [
+            (
+                ORC,
+                "self._unverified(node, run_id, meta or {}, board)",
+                "self._unverified(node, run_id, meta or {}, self._artifacts(run_id))",
+            )
+        ],
+    ),
     Mutant(
         "heartbeat-cancels-on-one-failure",
         "tests/core/test_leases.py::test_one_failed_renewal_while_the_lease_is_still_valid_does_not_cancel",

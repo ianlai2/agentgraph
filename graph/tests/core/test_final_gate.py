@@ -143,3 +143,35 @@ def test_a_run_may_end_without_a_test_gate_and_says_so(make_orc, gate):
     assert (row["status"], row["result"]) == ("ungated", "[inconclusive: no test gate ran] shipped")
     events = [dict(e) for e in orc.store.db.execute("SELECT kind, detail FROM events WHERE run_id=?", (row["id"],))]
     assert any("without a test gate" in e["detail"] for e in events), events
+
+
+@dataclass
+class Producer(FnRunner):
+    produces: frozenset = frozenset({"handoff"})
+
+
+def test_a_final_is_checked_against_the_board_its_own_action_leaves(make_orc):
+    """Codex round 9, row 3: a finishing node that also produces the handoff replaced it in the action that
+    finished, and the `final` was checked against the board from before that action, so the run ended on a
+    verdict for another commit (and the human gate would snapshot the replacement). A `final` is now checked
+    against the board as it will be once its own action is applied."""
+
+    def coord(inp, ctx):
+        if not any(m["from"] == "v" for m in inp.inbox):
+            return act(send=[("v", "verify")], artifacts={"handoff": handoff("a" * 40)})
+        if ctx.attempt == 1:  # finish, and swap the verified commit for another in the same action
+            return act(final="shipped", artifacts={"handoff": handoff("b" * 40)})
+        return act(final="shipped")
+
+    orc = make_orc(
+        [
+            Node("c", Producer(coord), "", ["v"], can_finish=True),
+            Node("v", verifier("pass"), "", ["c"]),
+        ]
+    )
+    row = drive(orc, "g", "c")
+    swapped = [r for r in records(orc, row["id"]) if r["agent"] == "c"][1]
+    assert swapped["outcome"] == "invalid_action" and "now names" in swapped["detail"], swapped["detail"]
+    art = orc.store.db.execute("SELECT content FROM artifacts WHERE run_id=? AND key='handoff'", (row["id"],))
+    assert json.loads(art.fetchone()["content"])["sha"] == "a" * 40
+    assert (row["status"], row["result"]) == ("done", "shipped")
