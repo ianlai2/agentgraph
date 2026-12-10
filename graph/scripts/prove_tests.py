@@ -2795,6 +2795,146 @@ MUTANTS += [
         "tests/runners/test_permissions.py::test_running_agent_written_code_needs_the_opt_in",
         [("agentgraph/runners/job.py", "    runs_agent_code = True", "    runs_agent_code = False")],
     ),
+    # Steering's step 2, accepted: the gate and mailbox mutants, proven on Windows too (same edits)
+    Mutant(
+        "gate-result-from-the-agent-on-windows",
+        "tests/runners/test_handoff.py::test_verifier_runs_the_test_gate_itself_and_shows_the_agent",
+        [(HANDOFF_, '"gate_result": gate,', '"gate_result": "pass",')],
+        platform="win32",
+    ),
+    Mutant(
+        "gate-sees-the-real-home-on-windows",
+        "tests/runners/test_handoff.py::test_the_test_gate_runs_with_a_throwaway_home",
+        [("agentgraph/runners/handoff.py", "env=gate_env(home),", "env=child_env(),")],
+        platform="win32",
+    ),
+    Mutant(
+        "gate-keeps-homedrive-on-windows",
+        "tests/runners/test_handoff.py::test_the_test_gate_runs_with_a_throwaway_home",
+        [("agentgraph/runners/handoff.py", "if k not in GATE_DROPS and", "if")],
+        platform="win32",
+    ),
+    Mutant(
+        "gate-misses-cli-config-dirs-on-windows",
+        "tests/runners/test_handoff.py::test_the_test_gate_runs_with_a_throwaway_home",
+        [
+            (
+                "agentgraph/runners/handoff.py",
+                '    "CLAUDE_CONFIG_DIR", "CODEX_HOME", "GEMINI_CLI_HOME", "OPENCODE_CONFIG_DIR",\n',
+                "",
+            )
+        ],
+        platform="win32",
+    ),
+    Mutant(
+        "gate-shares-the-agents-checkout-on-windows",
+        "tests/runners/test_handoff.py::test_the_gate_cannot_change_what_the_agent_reviews",
+        [
+            (
+                "agentgraph/runners/handoff.py",
+                "        if self.test_command:  # in its own checkout",
+                "        path = repo.verifier(sha)\n        if self.test_command:  # in its own checkout",
+            ),
+            (
+                "agentgraph/runners/handoff.py",
+                "gate, code, report = self._gate(repo.verifier(sha, strip=False), ctx)",
+                "gate, code, report = self._gate(path, ctx)",
+            ),
+            (
+                "agentgraph/runners/handoff.py",
+                "        inp = dataclasses.replace(inp, artifacts=shown)\n        path = repo.verifier(sha)\n",
+                "        inp = dataclasses.replace(inp, artifacts=shown)\n",
+            ),
+        ],
+        platform="win32",
+    ),
+    Mutant(
+        "gate-keeps-other-xdg-vars-on-windows",
+        "tests/runners/test_handoff.py::test_the_gate_drops_every_other_xdg_variable",
+        [(HANDOFF_, ' and not k.startswith("XDG_")}', "}")],
+        platform="win32",
+    ),
+    Mutant(
+        "gate-output-shown-unlabelled-on-windows",
+        "tests/runners/test_handoff.py::test_the_gate_output_reaches_the_verifier_as_data_with_the_exit_code_from_code",
+        [
+            ("agentgraph/runners/handoff.py", "nexit {code}\\n{GATE_OUTPUT_LABEL}\\n{redact", "nexit {code}\\n{redact"),
+            ("agentgraph/runners/handoff.py", "checked out in your workdir.{said}", "checked out in your workdir."),
+        ],
+        platform="win32",
+    ),
+    Mutant(
+        "gate-runs-in-the-implementers-worktree-on-windows",
+        "tests/test_gate_reads.py::test_no_gate_reads_what_the_implementer_can_write",
+        [(HANDOFF_, "self._gate(repo.verifier(sha, strip=False), ctx)", "self._gate(repo.base / self.change_id, ctx)")],
+        platform="win32",
+    ),
+    Mutant(
+        "heartbeat-reads-the-clock-before-the-renewal-on-windows",
+        "tests/core/test_leases.py::test_a_renewal_that_blocks_past_the_lease_and_then_fails_cancels",
+        [(ORC, "                t = self.clock()  # after the call", "                t = started  # after the call")],
+        platform="win32",
+    ),
+    Mutant(
+        "heartbeat-renews-on-the-event-loop-on-windows",
+        "tests/core/test_leases.py::test_the_renewal_runs_off_the_event_loop",
+        [
+            (
+                ORC,
+                "asyncio.to_thread(self._renew, run_id, fence), max(",
+                "asyncio.sleep(0, self._renew(run_id, fence)), max(",
+            )
+        ],
+        platform="win32",
+    ),
+    Mutant(
+        "mbx-machine-takes-an-over-permissive-table-on-windows",
+        "tests/core/test_mailbox_invariants.py::TestMailboxInvariants",
+        [(CONTROL, '"running": ("paused", "stalled"),', '"running": ("paused", "stalled", "running"),')],
+        platform="win32",
+    ),
+    Mutant(
+        "a-lost-log-line-is-silent-on-windows",
+        "tests/core/test_leases.py::test_a_heartbeat_whose_error_log_also_fails_still_cancels_the_runner",
+        [
+            (
+                ORC,
+                '            print(f"agentgraph: could not log {kind}',
+                '            return\n            print(f"agentgraph: could not log {kind}',
+            )
+        ],
+        platform="win32",
+    ),
+    Mutant(
+        "a-claim-dead-lettered-run-does-not-end-stalled-on-windows",
+        "tests/core/test_retry.py::test_a_run_dead_lettered_on_the_claim_path_ends_stalled",
+        [
+            (
+                ORC,
+                '"stalled",\n                        f"no pending messages',
+                '"failed",\n                        f"no pending messages',
+            )
+        ],
+        platform="win32",
+    ),
+    Mutant(
+        "notify-misses-the-human-gates-end-on-windows",
+        "tests/test_notify.py::test_a_run_ended_at_the_human_gate_sends_its_completion_notice",
+        [
+            (
+                "agentgraph/notify.py",
+                "e.agent IN ('orchestrator', ?)",
+                "e.agent IN ('orchestrator', ?) AND e.agent='orchestrator'",
+            )
+        ],
+        platform="win32",
+    ),
+    Mutant(
+        "notify-publishes-an-accepted-run-like-any-end-on-windows",
+        "tests/test_notify.py::test_a_run_ended_at_the_human_gate_sends_its_completion_notice",
+        [("agentgraph/notify.py", "                if kind == ACCEPTED:", "                if False:")],
+        platform="win32",
+    ),
     Mutant(
         "strict-skips-ignores-a-module-skipped-at-collection",
         "tests/test_guardrails.py::test_a_skip_at_collection_or_an_xfail_is_undeclared_too",
