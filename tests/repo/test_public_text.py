@@ -68,3 +68,15 @@ def test_the_diff_is_read_for_added_lines_only(tmp_path):
     found = cpt.check_diff(base, "HEAD", cwd=tmp_path)
     assert len(found) == 1 and "a.md" in found[0] and "email" in found[0]
     assert cpt.check_diff(base, base, cwd=tmp_path) == []
+
+
+def test_no_change_document_names_whose_machine_ran_something():
+    """Steering, after probe run 3: six archived change documents still said whose machine things ran on,
+    because the diff check reads only the lines a PR adds. Every tracked file under openspec/ is read whole.
+    Cannot observe: text outside openspec/ (the README addresses its reader as "you", which is not a record
+    of whose machine ran something), or a phrase broken across two lines."""
+    files = subprocess.run(
+        ["git", "ls-files", "openspec"], cwd=ROOT, capture_output=True, text=True, check=True
+    ).stdout.split()
+    found = [p for f in files for p in cpt.problems((ROOT / f).read_text(encoding="utf-8", errors="replace"), f)]
+    assert not found, found

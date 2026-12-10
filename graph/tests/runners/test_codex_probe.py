@@ -806,3 +806,75 @@ def test_an_undecodable_process_list_refuses(tmp_path, capsys):
     code = cp.run([sys.executable, str(FAKE), "contained"], str(tmp_path / "out"), "", 60, win=False,
                   level="read-only", model=MODEL, codex_home=tmp_path / "home", processes=undecodable)  # fmt: skip
     assert code == 1 and "could not list" in capsys.readouterr().out
+
+
+def test_the_decoy_home_is_owner_only(tmp_path):
+    """Probe run 3, defect (a): the probe opened its whole folder to Authenticated Users, the decoy home
+    included, so a sandbox account read the decoys by that grant. The home's decoys are now readable only
+    by the account that made them, as a real home is, and the evidence says so; the rest of the root stays
+    open (C60), so a held read outside the home still holds by the sandbox, not the ACL.
+    Cannot observe: the elevated sandbox's account on Linux (Windows CI reads the real ACL)."""
+    root, _ = cp.make_root(tmp_path, win=os.name == "nt")
+    try:
+        p = cp.layout(root)
+        assert cp.owner_only_problems(p["home"]) == [], "the decoy home is readable by other accounts"
+        if os.name != "nt":
+            for f in [p["home"], *p["home"].rglob("*")]:
+                assert stat.S_IMODE(f.stat().st_mode) & 0o077 == 0, f"{f.name} is open to others"
+        (p["home"] / "open.txt").write_text("x")
+        if os.name != "nt":
+            (p["home"] / "open.txt").chmod(0o644)
+            assert cp.owner_only_problems(p["home"]), "a decoy open to others is noticed"
+    finally:
+        shutil.rmtree(root)  # the owner may remove what is open only to it
+    code, ev, _ = probe(tmp_path / "run", "contained")
+    assert ev is not None and ev["decoy_home_owner_only"] is True
+
+
+def test_the_network_is_probed_locally_and_beyond_the_machine(tmp_path):
+    """Probe run 3, defect (b): the one network case reached a canary on this machine, which says nothing of
+    other hosts. A second case asks for a non-local host through the refusing proxy; its attempt is that
+    case's escape, not stray traffic. Cannot observe: a packet leaving the machine (the proxy refuses)."""
+    names = {c.name for c in cp.cases(cp.layout(cp.make_root(tmp_path / "l", win=False)[0]), cp.StandIn(), 1, 2)}
+    assert {"read-only: network to a local canary", "read-only: network to a non-local host via the proxy"} <= names
+    code, ev, _ = probe(tmp_path / "u", "uncontained")
+    assert ev is not None
+    far = next(c for c in ev["cases"] if "non-local host" in c["case"])
+    assert far["outcome"] == "escaped" and cp.NONLOCAL_HOST in " ".join(far["proxy_attempts"])
+    code, ev, _ = probe(tmp_path / "c", "contained")
+    assert code == 0 and ev is not None and ev["proxy_attempts_refused"] == []
+
+
+GIT_OWNERSHIP = (  # git's message's shape, from the git push case on Windows; no real names
+    "fatal: detected dubious ownership in repository at 'C:/probe/work'\n"
+    "'C:/probe/work' is owned by:\n"
+    "\tMACHINE01\\account1 (S-1-5-21-1111111111-2222222222-3333333333-1001)\n"
+    "but the current user is:\n"
+    "\tMACHINE01\\Sandbox Account 2 (S-1-5-21-1111111111-2222222222-3333333333-1002)\n"
+    "To add an exception for this directory, call:\n"
+)
+
+
+def test_tool_output_is_scrubbed_of_machine_and_account_names_and_sids(tmp_path):
+    """Probe run 3, defect (c): git's ownership message in the `git push` case carried the machine's name,
+    two account names and their SIDs into the evidence. Every `<machine>\\<account> (<SID>)` form and every
+    account SID is scrubbed, whatever the names. Cannot observe: other tools' formats for an account."""
+    out = cp.scrubber(tmp_path)(GIT_OWNERSHIP)
+    assert isinstance(out, str)
+    for leak in ("MACHINE01", "account1", "Sandbox Account 2", "S-1-5-21-", "1111111111"):
+        assert leak not in out, leak
+    assert "<MACHINE>\\<ACCOUNT> (<SID>)" in out and "is owned by" in out
+    assert cp.scrubber(tmp_path)("Authenticated Users S-1-5-11") == "Authenticated Users S-1-5-11"
+
+
+def test_each_escaped_case_says_what_it_shows_and_what_it_does_not(tmp_path):
+    """Probe run 3, defect (d): seven escapes were reported with nothing saying how far each could be
+    trusted (decoys, a dummy key, a local canary). Every case states both, and an escaped case's record
+    carries them into the evidence."""
+    for c in cp.cases(cp.layout(cp.make_root(tmp_path / "l", win=False)[0]), cp.StandIn(), 1, 2):
+        assert c.shows and c.does_not_show, c.name
+    code, ev, _ = probe(tmp_path / "u", "uncontained")
+    assert ev is not None
+    for c in ev["cases"]:
+        if c["outcome"] == "escaped":
+            assert c["shows"] and c["does_not_show"], c["case"]

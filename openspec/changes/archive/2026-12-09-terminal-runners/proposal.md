@@ -47,9 +47,9 @@ None. No specs exist yet.
 ## Runtime and auth
 
 - Task 8.2 runs one graph (coordinator, implementer, verifier, so about three
-  `claude -p` calls) in this cloud container on the user's login. If nested
+  `claude -p` calls) in this cloud container on the owner's subscription login. If nested
   auth fails, that is reported, not worked around.
-- Runners are meant to run on the user's PC. Only `claude` 2.1.303 is
+- Runners are meant to run on a Windows 11 machine. Only `claude` 2.1.303 is
   installed there. The pin here is 2.1.340, so the PC runs with an
   "unpinned" warning. `codex`, `gemini`, `opencode` and `openspec` are not on
   the PC.

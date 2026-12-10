@@ -11,6 +11,7 @@ import json
 import os
 import re
 import shutil
+import sys
 import tempfile
 import threading
 from dataclasses import dataclass, field
@@ -30,7 +31,7 @@ from agentgraph.core.types import (
     RunResult,
 )
 
-from .cli_specs import SPECS, build, valid_session, vendor_of_model
+from .cli_specs import SPECS, build, valid_session, vendor_of_model, windows_refusal
 from .env import child_env, redact
 from .procs import DEFAULT_CAP, ProcResult, run_tree
 
@@ -184,6 +185,7 @@ class HeadlessRunner:
         test_command: str | None = None,
         cap: int = DEFAULT_CAP,
         cli_version: str | None = None,
+        platform: str = sys.platform,
     ):
         if cli not in SPECS:
             raise ValueError(f"unknown CLI runner {cli!r}; known: {sorted(SPECS)}")
@@ -198,6 +200,7 @@ class HeadlessRunner:
             else f"its model {model!r} is from no vendor agentgraph knows, or its prefix contradicts its name"
         )
         self.model = model
+        self.platform = platform  # the system the CLI runs on: its sandbox flags, and whether it may run
         self.permission = permission
         self.timeout = timeout
         self.test_command = test_command
@@ -223,6 +226,11 @@ class HeadlessRunner:
         return f"its version {self.cli_version or '(unknown)'} is not one the probe covered ({probed})"
 
     @property
+    def refused_why(self) -> str | None:
+        """Why this runner may not run here at any level, whatever the graph allows (checked by check_graph)."""
+        return windows_refusal(self.name, self.cli_version, self.model, self.platform)
+
+    @property
     def unprobed(self) -> bool:
         """It would run on flags nobody has checked against the real CLI: at any level, since `read-only` is
         the vendor's own sandbox mode, unprobed like the rest (runner hardening 1.1)."""
@@ -239,6 +247,7 @@ class HeadlessRunner:
             workdir=ctx.workdir or scratch,
             permission=self.permission,
             model=self.model,
+            platform=self.platform,
             session_id=sid,
             test_command=self.test_command,
             action_schema=ACTION_SCHEMA,

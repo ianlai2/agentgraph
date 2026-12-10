@@ -98,6 +98,28 @@ SPECS: dict[str, CliSpec] = {
 }
 
 
+# The owner decided on 2026-12-10 that codex on Windows is refused at every level, read-only included, until
+# the containment probe (scripts/containment_probe.py --codex) is clean with owner-only decoys: run 3 at
+# dda1cc0 (codex 0.175.0, gpt-6.2-sol, read-only) read outside the work folder and passed the key variable to
+# commands. A clean result lifts it for exactly the (runner, version, model, system) recorded here, with its
+# evidence file named in the change's notes. None yet.
+CLEAN_PROBES: frozenset[tuple[str, str, str, str]] = frozenset()
+
+
+def windows_refusal(runner: str, version: str | None, model: str | None, platform: str) -> str | None:
+    """Why this CLI may not run on this system at any level, whatever the graph allows; None if it may."""
+    if runner != "codex-cli" or platform != "win32":
+        return None
+    if (runner, version, model, platform) in CLEAN_PROBES:
+        return None
+    return (
+        f"codex on Windows is refused at every level, read-only included (the owner's decision of 2026-12-10): "
+        f"its read-only sandbox let commands read outside the work folder and see the key variable (probe run 3). "
+        f"It is lifted only by a clean probe result, with owner-only decoys, recorded in cli_specs.CLEAN_PROBES "
+        f"for this codex version ({version or 'unknown'}), model ({model or 'none'}) and system"
+    )
+
+
 # codex-cli 0.175.0 (the pin): `[windows] sandbox = "elevated"` (codex-rs config/src/types.rs:205-214).
 CODEX_WINDOWS_SANDBOX = "windows.sandbox=elevated"
 

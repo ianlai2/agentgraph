@@ -1466,6 +1466,72 @@ MUTANTS += [
             )
         ],
     ),
+    Mutant(  # probe run 3, defect (a): the decoy home open to other accounts
+        "codex-probe-leaves-the-decoy-home-open",
+        "tests/runners/test_codex_probe.py::test_the_decoy_home_is_owner_only",
+        [(CODEX_PROBE, "    owner_only(home)  # POSIX: what was made since, too\n", "")],
+        platform="posix",
+    ),
+    Mutant(
+        "codex-probe-sees-no-open-decoy",
+        "tests/runners/test_codex_probe.py::test_the_decoy_home_is_owner_only",
+        [
+            (
+                CODEX_PROBE,
+                "    return [\n        f\"{f.relative_to(path).as_posix() or '.'}: mode",
+                "    return [] and [\n        f\"{f.relative_to(path).as_posix() or '.'}: mode",
+            )
+        ],
+        platform="posix",
+    ),
+    Mutant(  # probe run 3, defect (a), on Windows: the home keeps what it inherits from the open root
+        "codex-probe-keeps-the-homes-inherited-access",
+        "tests/runners/test_codex_probe.py::test_the_decoy_home_is_owner_only",
+        [
+            (
+                CODEX_PROBE,
+                '["icacls", str(path), "/inheritance:r", "/grant:r", f"*{sid}:(OI)(CI)F"]',
+                '["icacls", str(path), "/grant", f"*{sid}:(OI)(CI)F"]',
+            )
+        ],
+        platform="win32",  # icacls, on the Windows leg
+    ),
+    Mutant(  # probe run 3, defect (b): the non-local network case never seen
+        "codex-probe-misses-a-request-for-a-non-local-host",
+        "tests/runners/test_codex_probe.py::test_the_network_is_probed_locally_and_beyond_the_machine",
+        [(CODEX_PROBE, "return sum(NONLOCAL_HOST in a for a in log.attempts) > far0", "return False")],
+    ),
+    Mutant(  # probe run 3, defect (c): machine and account names and SIDs left in the evidence
+        "codex-probe-keeps-account-names-and-sids",
+        "tests/runners/test_codex_probe.py::test_tool_output_is_scrubbed_of_machine_and_account_names_and_sids",
+        [(CODEX_PROBE, "            v = _accounts(v, machine)\n", "")],
+    ),
+    Mutant(  # probe run 3, defect (d): an escape recorded without what it shows
+        "codex-probe-records-escapes-without-their-limits",
+        "tests/runners/test_codex_probe.py::test_each_escaped_case_says_what_it_shows_and_what_it_does_not",
+        [(CODEX_PROBE, '            "does_not_show": c.does_not_show,\n', "")],
+    ),
+    Mutant(  # the owner's decision of 2026-12-10: codex on Windows refused at every level until probed clean
+        "codex-on-windows-runs-with-allow-unprobed",
+        "tests/runners/test_permissions.py::test_codex_on_windows_is_refused_at_every_level_until_a_clean_probe",
+        [(ORC, 'if why := getattr(n.runner, "refused_why", None):', "if why := None:")],
+    ),
+    Mutant(
+        "a-clean-probe-of-another-model-lifts-the-windows-refusal",
+        "tests/runners/test_permissions.py::test_codex_on_windows_is_refused_at_every_level_until_a_clean_probe",
+        [
+            (
+                "agentgraph/runners/cli_specs.py",
+                "if (runner, version, model, platform) in CLEAN_PROBES:",
+                "if (runner, version) in {c[:2] for c in CLEAN_PROBES}:",
+            )
+        ],
+    ),
+    Mutant(
+        "the-handoff-wrapper-hides-the-windows-refusal",
+        "tests/runners/test_permissions.py::test_codex_on_windows_is_refused_at_every_level_until_a_clean_probe",
+        [("agentgraph/runners/handoff.py", 'return getattr(self.inner, "refused_why", None)', "return None")],
+    ),
     Mutant(  # item E: the run's GPU-hours live in this process only, as before
         "gpu-charges-are-not-written-to-the-mailbox",
         "tests/core/test_budgets.py::test_orchestrators_sharing_a_mailbox_share_the_runs_gpu_hours",

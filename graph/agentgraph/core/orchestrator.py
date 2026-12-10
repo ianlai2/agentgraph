@@ -65,6 +65,8 @@ def check_graph(nodes: list[Node], limits: Limits) -> None:
         if bad:
             raise ValueError(f"{n.name} has edges to unknown nodes {bad}")
     for n in nodes:
+        if why := getattr(n.runner, "refused_why", None):  # no flag lifts it (codex on Windows, 2026-12-10)
+            raise ValueError(f"agent {n.name!r} runs {n.runner.name}, and {why}")
         # A runner that does not declare these gets the unsafe answer (verification of 67c5697, item 2).
         if getattr(n.runner, "unprobed", True) and not limits.allow_unprobed:
             raise ValueError(

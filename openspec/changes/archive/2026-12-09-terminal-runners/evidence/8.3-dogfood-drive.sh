@@ -4,8 +4,8 @@
 # polls `graph status --json`, stops the server with SIGTERM. Never answers a human question.
 set -u
 CLONE=$1; SPEC=$2; DB=$3/mailbox.db; LIMIT=$4
-cd /home/user/agentgraph/graph
-git clone -q /home/user/agentgraph "$CLONE" || exit 3
+cd "$(git rev-parse --show-toplevel)/graph"
+git clone -q "$(git rev-parse --show-toplevel)" "$CLONE" || exit 3
 mkdir -p "$3"
 export DOGFOOD_WORKDIR=$CLONE
 G=(uv run graph --db "$DB")

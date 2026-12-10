@@ -2,7 +2,7 @@
 Builds the 8.3 evidence from the served mailbox, with verify_graph's own evidence() and checks()."""
 import json, sqlite3, sys, types
 from pathlib import Path
-sys.path.insert(0, "/home/user/agentgraph/graph/scripts")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[5] / "graph" / "scripts"))
 import verify_graph as vg  # noqa: E402
 
 dbdir, run_id, log, out = sys.argv[1:5]

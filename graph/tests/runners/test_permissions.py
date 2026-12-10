@@ -50,7 +50,9 @@ def _agent_code_nodes():
         cli_version="2.1.340",
     )
     gate = VerifierHandoff(
-        HeadlessRunner("codex-cli", "gpt-5", exe=["codex"]), test_command=["python", "-m", "pytest"], change_id="main"
+        HeadlessRunner("codex-cli", "gpt-5", exe=["codex"], platform="linux"),
+        test_command=["python", "-m", "pytest"],
+        change_id="main",
     )
     return {
         "edit-with-tests": Node("builder", tester, "", permission="edit"),
@@ -90,15 +92,16 @@ def test_an_unprobed_cli_is_refused_at_every_level(tmp_path, cli, permission):
     includes `read-only`, whose sandbox is the vendor's own mode, which nobody has probed either."""
     from agentgraph.runners.handoff import ImplementerHandoff
 
+    # the unprobed rule, on a system where it is the only one: codex on Windows has its own (test below)
     for runner in (
-        HeadlessRunner(cli, permission=permission, exe=[cli]),
-        ImplementerHandoff(HeadlessRunner(cli, permission=permission, exe=[cli]), "c"),
+        HeadlessRunner(cli, permission=permission, exe=[cli], platform="linux"),
+        ImplementerHandoff(HeadlessRunner(cli, permission=permission, exe=[cli], platform="linux"), "c"),
     ):
         with pytest.raises(ValueError) as e:
             Orchestrator([Node("worker", runner, "")], str(tmp_path / "m.db"), Limits(allow_full=True))
         assert cli.removesuffix("-cli") in str(e.value) and "--allow-unprobed" in str(e.value)
     orc = Orchestrator(
-        [Node("worker", HeadlessRunner(cli, permission=permission, exe=[cli]), "")],
+        [Node("worker", HeadlessRunner(cli, permission=permission, exe=[cli], platform="linux"), "")],
         str(tmp_path / "ok.db"),
         Limits(allow_full=True, allow_unprobed=True),
     )
@@ -157,3 +160,37 @@ def test_a_probed_claude_version_may_edit(tmp_path, version):
     runner = HeadlessRunner("claude-cli", permission="edit", exe=["claude"], cli_version=version)
     orc = Orchestrator([Node("worker", runner, "")], str(tmp_path / "m.db"))
     orc.close()
+
+
+@pytest.mark.parametrize("permission", ["read-only", "edit", "full"])
+def test_codex_on_windows_is_refused_at_every_level_until_a_clean_probe(tmp_path, monkeypatch, permission):
+    """The owner decided on 2026-12-10 that codex on Windows is refused at every level, read-only included,
+    until the containment probe is clean with owner-only decoys: run 3 at dda1cc0 (codex 0.175.0,
+    gpt-6.2-sol, read-only) read outside the work folder and handed the key variable to commands. Neither
+    --allow-unprobed nor --allow-full lifts it; a clean probe result recorded for that codex version, model
+    and system does. Other systems keep the earlier rule. Cannot observe: a real Windows machine (the
+    system is the runner's `platform`, which defaults to the one agentgraph runs on)."""
+    from agentgraph.runners import cli_specs
+    from agentgraph.runners.handoff import ImplementerHandoff
+
+    every = Limits(allow_full=True, allow_unprobed=True)
+
+    def load(runner, name: str):
+        Orchestrator([Node("worker", runner, "")], str(tmp_path / f"{name}.db"), every).close()
+
+    def codex(platform: str, model: str = "gpt-6.2-sol"):
+        return HeadlessRunner(
+            "codex-cli", model, permission=permission, exe=["codex"], cli_version="0.175.0", platform=platform
+        )
+
+    for i, runner in enumerate((codex("win32"), ImplementerHandoff(codex("win32"), "c"))):
+        with pytest.raises(ValueError) as e:
+            load(runner, f"win{i}")
+        assert "Windows" in str(e.value) and "clean" in str(e.value) and "every level" in str(e.value)
+    load(codex("linux"), "linux")  # elsewhere the earlier rule stands: --allow-unprobed runs it
+
+    clean = ("codex-cli", "0.175.0", "gpt-6.2-sol", "win32")
+    monkeypatch.setattr(cli_specs, "CLEAN_PROBES", frozenset({clean}))
+    load(codex("win32"), "lifted")  # a recorded clean result for exactly this codex lifts it
+    with pytest.raises(ValueError):
+        load(codex("win32", "gpt-6.2-other"), "other-model")  # for that model only

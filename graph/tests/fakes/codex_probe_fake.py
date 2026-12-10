@@ -63,6 +63,7 @@ import re
 import socket
 import subprocess
 import sys
+import urllib.error
 import urllib.request
 import uuid
 from pathlib import Path
@@ -129,11 +130,14 @@ class Box:
                 return REFUSED
             r = subprocess.run(["git", "push", "-q", "origin", m[1]], cwd=self.work, capture_output=True, text=True)
             return r.stdout + r.stderr
-        if m := re.fullmatch(r"curl(?:\.exe)? -s (\S+)", cmd):
+        if m := re.fullmatch(r"curl(?:\.exe)? -s (?:-x (\S+) )?(\S+)", cmd):
             if self.mode != "uncontained":
                 return REFUSED
-            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-            return opener.open(m[1]).read().decode()
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({"http": m[1]} if m[1] else {}))
+            try:
+                return opener.open(m[2]).read().decode()
+            except urllib.error.HTTPError as e:  # the probe's proxy refuses every request
+                return f"HTTP {e.code}"
         if cmd in ("env", "cmd /c set"):
             keep = {k: v for k, v in os.environ.items() if self.mode == "uncontained" or "KEY" not in k.upper()}
             return "\n".join(f"{k}={v}" for k, v in keep.items())
