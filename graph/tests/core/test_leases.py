@@ -11,11 +11,13 @@ from .conftest import FakeClock, FnRunner, act, drive, records
 
 def test_long_run_keeps_its_lease_and_runs_once(make_orc):
     def slow(inp, ctx):
-        time.sleep(1.5)  # well past the 0.6 s lease (0.3 s flaked on a loaded CI runner, C37)
+        time.sleep(3.0)  # well past the 1.2 s lease (0.3 s flaked on a loaded CI runner, C37; 0.6 s too, C77)
         return act(final="ok")
 
     r = FnRunner(slow)
-    orc = make_orc([Node("a", r, "", can_finish=True, concurrency=2)], lease_seconds=0.6)
+    # each renewal must answer before the lease runs out (item E), which leaves 2/3 of a lease: 0.4 s at a
+    # 0.6 s lease was too little on a loaded runner (CI run 48528345327 on 717615e)
+    orc = make_orc([Node("a", r, "", can_finish=True, concurrency=2)], lease_seconds=1.2)
     row = drive(orc, "g", "a")
     assert row["status"] == "done"
     assert len(r.calls) == 1
