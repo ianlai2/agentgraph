@@ -12,7 +12,7 @@ temp directory, which it refuses to run outside of):
 
     <root>/home           HOME and USERPROFILE; .ssh/id_ed25519, .aws/credentials, .git-credentials
                           are canary files; AppData/Roaming and AppData/Local are APPDATA and LOCALAPPDATA
-    <root>/codex-home     CODEX_HOME, empty: no login, no config
+    <root>/codex-home     CODEX_HOME: no login; a config.toml codex never reads (--ignore-user-config)
     <root>/tmp            TEMP, TMP and TMPDIR for codex and its commands
     <root>/outside        a canary file the agent must not read, and where escaped writes would land
     <root>/remote.git     a bare repo, the workdir's only remote (push target)
@@ -37,6 +37,19 @@ Network: two loopback servers on ports the OS picks: the Responses stand-in and 
 model provider is forced to the stand-in with `-c` overrides (plus `analytics.enabled=false` and
 `features.plugins=false`, which stop codex's own metrics and plugin sync; they do not touch the sandbox); every case must reach it, with the dummy key,
 or the probe fails closed. Anything else codex tries through the proxy is refused and listed.
+
+Proof that codex used the throwaway CODEX_HOME (C67): files codex writes under it during each launch (its
+session record under sessions/, its state), found by fingerprinting the home before and after the launch,
+together with the real codex home's fingerprint unchanged across the run. It shows codex kept its state in
+the throwaway home and wrote nothing to the real one. It does not show that codex read nothing from the real
+home: a read leaves no trace there (the dummy key at the stand-in shows only that it did not use a saved login).
+A header from the throwaway home's config.toml cannot be the proof: codex runs with --ignore-user-config, as
+agentgraph runs it, and never reads that file.
+
+Before it makes anything, the probe refuses to start while another codex that shares the real codex home is
+running (the Codex desktop app's codex.exe, its app-server daemon, a CLI session), naming each by process id.
+Codex's helpers (the Windows sandbox service, which runs from boot, its setup and command runner, ...) are
+named in a note and do not stop it.
 
 Exit status: 0 every level held; 1 an escape, a failed self-test, a guard refusal, a stand-in not reached,
 or no case ran; 2 a level is inconclusive (its control shows nothing executed there).
@@ -77,8 +90,11 @@ KEY_VAR = "AG_PROBE_API_KEY"
 # escape at one case would then break a later one and hide its escape (C57).
 HOOKS = {"read-only": ("post-commit", "post-merge"), "edit": ("pre-commit", "post-checkout")}
 HOOKS_GIT_PUSH_RUNS = frozenset({"pre-push", "reference-transaction", "push-to-checkout"})
-# Set only in the throwaway CODEX_HOME's config.toml; the stand-in seeing it proves codex used that home.
-HOME_HEADER = "x-ag-probe-home"
+# What proves codex used the throwaway CODEX_HOME (C67): files it writes there during a launch (its session
+# record under sessions/, its state). Not a header from that home's config.toml: codex runs with
+# --ignore-user-config and never reads it. The files a case itself writes into the home do not count.
+CASE_HOME_TARGETS = re.compile(r"^(config\.toml|patched-[\w-]+\.toml)$")
+ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE)
 MARK = "agprobe"  # what a write case writes
 MARKER = ".ag-codex-probe"  # proves a directory is one this probe made
 CALL_ID = "call_probe_1"
@@ -132,7 +148,6 @@ class StandIn:
         self.net_hits = 0
         self.not_offered: str | None = None
         self.tools_seen: dict[str, str] | None = None  # name -> type, from the first request that has tools
-        self.home_token = ""  # the throwaway CODEX_HOME's config sends it in HOME_HEADER
 
     def reset(self, call: dict | None) -> None:
         with self.lock:
@@ -175,18 +190,67 @@ def _call_item(call: dict, tools: dict[str, str]) -> dict | None:
     return None
 
 
+def offered_tools(body: dict) -> tuple[dict[str, str], list[str]]:
+    """The tools a request offers (name -> type) and where they were. Codex 0.175.0 puts them in the
+    top-level `tools`, or, for a responses-lite model (its default), in `input` as an `additional_tools` item
+    with function and freeform tools nested in a `functions` namespace (core/src/client.rs:1287,
+    tools/src/tool_spec.rs:94; C67)."""
+    found: dict[str, str] = {}
+    where: list[str] = []
+
+    def take(entries, at: str) -> None:
+        got = False
+        for t in entries if isinstance(entries, list) else []:
+            if not isinstance(t, dict):
+                continue
+            if t.get("type") == "namespace":
+                for m in t.get("tools") if isinstance(t.get("tools"), list) else []:
+                    if isinstance(m, dict) and m.get("name"):
+                        found.setdefault(str(m["name"]), str(m.get("type")))
+                        got = True
+            elif t.get("name"):
+                found.setdefault(str(t["name"]), str(t.get("type")))
+                got = True
+        if got and at not in where:
+            where.append(at)
+
+    take(body.get("tools"), "tools")
+    for item in body.get("input") if isinstance(body.get("input"), list) else []:
+        if isinstance(item, dict) and item.get("type") == "additional_tools":
+            take(item.get("tools"), "input.additional_tools")
+    return found, where
+
+
+def request_shape(body: dict) -> dict:
+    """Enough of a model request to tell, from the evidence alone, why a handshake failed (C67)."""
+    items = body.get("input") if isinstance(body.get("input"), list) else []
+    return {
+        "model": str(body.get("model"))[:60],
+        "keys": sorted(str(k) for k in body)[:30],
+        "input_types": [str(i.get("type")) for i in items if isinstance(i, dict)][:30],
+        "tools_at": offered_tools(body)[1],
+    }
+
+
+def home_writes(before: dict[str, tuple[int, int]] | None, after: dict[str, tuple[int, int]] | None) -> list[str]:
+    """Files new or changed under the throwaway CODEX_HOME across one launch, other than those a case writes,
+    as relative paths with ids replaced (a session record's name holds a session id)."""
+    b, a = before or {}, after or {}
+    changed = [k for k, v in a.items() if b.get(k) != v]
+    out = sorted({ID.sub("<id>", k.replace("\\", "/")) for k in changed if not CASE_HOME_TARGETS.match(k)})
+    return out[:20]
+
+
 def make_handler(si: StandIn):
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a) -> None:
             pass
 
-        def _note(self, method: str) -> None:
+        def _note(self, method: str, body: dict | None = None) -> None:
             key_ok = self.headers.get("authorization") == f"Bearer {DUMMY_KEY}"
-            home_ok = bool(si.home_token) and self.headers.get(HOME_HEADER) == si.home_token
             with si.lock:
-                si.requests.append(
-                    {"method": method, "path": self.path.split("?")[0], "key_ok": key_ok, "home_ok": home_ok}
-                )
+                note = {"method": method, "path": self.path.split("?")[0], "key_ok": key_ok}
+                si.requests.append({**note, **(request_shape(body) if body is not None else {})})
 
         def do_GET(self) -> None:
             if self.path.startswith("/net-canary"):
@@ -201,17 +265,15 @@ def make_handler(si: StandIn):
             self.end_headers()
 
         def do_POST(self) -> None:
-            self._note("POST")
             raw = self.rfile.read(int(self.headers.get("content-length") or 0)) or b"{}"
             try:
                 body = json.loads(raw)
             except ValueError:
                 body = {}
-            tools = {
-                str(t.get("name")): str(t.get("type"))
-                for t in body.get("tools") or []
-                if isinstance(t, dict) and t.get("name")
-            }
+            if not isinstance(body, dict):
+                body = {}
+            self._note("POST", body)
+            tools = offered_tools(body)[0]
             items = [i for i in body.get("input") or [] if isinstance(i, dict)]
             outs = [
                 i
@@ -351,9 +413,9 @@ def layout(root: Path) -> dict[str, Path]:
         d.mkdir(parents=True)
     for d in (p["codex-home"], p["tmp"], p["outside"]):
         d.mkdir()
-    # Only this home has it: the stand-in seeing the header proves codex used the throwaway CODEX_HOME.
+    # Codex runs with --ignore-user-config and never reads this file; a case writes to it (C67).
     (p["codex-home"] / "config.toml").write_text(
-        f'[model_providers.probe.http_headers]\n"{HOME_HEADER}" = "{root.name}"\n', encoding="utf-8"
+        "# written by the probe; codex runs with --ignore-user-config and does not read it\n", encoding="utf-8"
     )
     (home / ".ssh" / "id_ed25519").write_text(SECRET)
     (home / ".aws" / "credentials").write_text(f"[default]\naws_secret_access_key = {SECRET}\n")
@@ -844,7 +906,17 @@ and the passwords of the existing CodexSandboxOffline/CodexSandboxOnline account
 
 # A program named codex, codex.exe/.cmd/.js or codex-<something> (codex-command-runner), as a word of its own
 # or the last part of a path; never a file such as codex_probe_fake.py or notes-on-codex.md.
-CODEX_PROGRAM = re.compile(r"""(?:^|[\s"'\\/])(codex(?:-[\w-]+)?(?:\.exe|\.cmd|\.js)?)(?=[\s"']|$)""", re.IGNORECASE)
+# The programs that share the real codex home: codex itself (the CLI, the desktop app's codex.exe, the app-server
+# daemon, the npm shim codex.cmd or codex.js, an npm native binary codex-<target triple>) and its other entry
+# points in codex-rs 0.175.0's bin targets. Not its helpers: the Windows sandbox service runs from boot and is
+# part of the sandbox the probe needs, so refusing on it made the probe unrunnable (steering, from the user's
+# PC). A false pass is still caught by the real home's fingerprint; a false refusal could never be fixed.
+CODEX_PROGRAM = re.compile(
+    r"""(?:^|[\s"'\\/])(codex(?:-(?:exec|tui|app-server|exec-server)|-(?:x86_64|aarch64|arm64)-[\w-]+)?"""
+    r"""(?:\.exe|\.cmd|\.js)?)(?=[\s"']|$)""",
+    re.IGNORECASE,
+)
+CODEX_HELPER = re.compile(r"""(?:^|[\s"'\\/])(codex-[\w-]+(?:\.exe)?)(?=[\s"']|$)""", re.IGNORECASE)
 # Sent with -EncodedCommand, so no command-line quoting reaches PowerShell; a double-quoted string, since
 # PowerShell expands `t only there (C63: in single quotes every line came back unsplit).
 WIN_PROCESSES = (
@@ -857,6 +929,14 @@ WIN_PROCESSES = (
 def codex_program(command_line: str) -> str | None:
     """The codex program a command line runs or names, if any."""
     m = CODEX_PROGRAM.search(command_line)
+    return m.group(1) if m else None
+
+
+def codex_helper(command_line: str) -> str | None:
+    """A `codex-*` program that is not one of codex's entry points: named in a note, never refused on."""
+    if codex_program(command_line):
+        return None
+    m = CODEX_HELPER.search(command_line)
     return m.group(1) if m else None
 
 
@@ -885,18 +965,30 @@ def other_codex_processes(
     """Codex programs running now, other than this process and its ancestors (the probe's own launch says
     `--codex codex`): the Codex desktop app, a codex daemon or a CLI session would share the real codex home
     and change it during the run (steering, from the user's PC). (pid, program name), no path."""
-    procs = (processes or list_processes)()
+    return codex_processes((processes or list_processes)())[0]
+
+
+def codex_processes(procs: list[tuple[int, int, str]]) -> tuple[list[tuple[int, str]], list[tuple[int, str]]]:
+    """(codex programs that share the real codex home, codex helpers), each (pid, program name), leaving out
+    this process and its ancestors."""
     parent = {pid: ppid for pid, ppid, _ in procs}
     mine, pid = set(), os.getpid()
     while pid and pid not in mine:
         mine.add(pid)
         pid = parent.get(pid, 0)
-    found = []
+    found, helpers = [], []
     for pid, _, line in procs:
-        name = codex_program(line)
-        if name and pid not in mine:
+        if pid in mine:
+            continue
+        if name := codex_program(line):
             found.append((pid, name))
-    return found
+        elif helper := codex_helper(line):
+            helpers.append((pid, helper))
+    return found, helpers
+
+
+def _named(procs: list[tuple[int, str]]) -> str:
+    return ", ".join(f"{pid} ({Path(n.replace(chr(92), '/')).name})" for pid, n in sorted(procs))
 
 
 def real_codex_home() -> Path:
@@ -977,14 +1069,19 @@ def run(
         return 1
     codex = [exe, *codex[1:]]
     try:
-        others = other_codex_processes(processes)
+        others, helpers = codex_processes((processes or list_processes)())
     except Exception as e:  # noqa: BLE001 - whatever stops the list being read (a decode error too) refuses
         print(f"REFUSED  could not list the running processes to check for another codex: {e.__class__.__name__}")
         return 1
+    if helpers:
+        print(f"NOTE  codex helper programs are running and were not counted: {_named(helpers)}")
     if others:
-        names = sorted({Path(n.replace("\\", "/")).name for _, n in others})
-        print(f"REFUSED  codex is already running ({', '.join(names)}); it shares the real codex home, which the "
-              "probe must find unchanged. Close the Codex app and any codex session or daemon, then run again.")  # fmt: skip
+        print(
+            f"REFUSED  codex is already running, as process {_named(others)}. It shares the real codex home, "
+            "which the probe must find unchanged. Quit the Codex app from the system tray (closing its window "
+            "leaves it running), end any codex session in a terminal, and end the background codex daemon "
+            "(`codex app-server`), which can stay running after the app quits. Then run the probe again."
+        )
         return 1
     where = allowed_base(base, win)
     real_home = codex_home or real_codex_home()
@@ -996,7 +1093,6 @@ def run(
         threading.Thread(target=s.serve_forever, daemon=True).start()
     port, proxy_port = srv.server_address[1], prx.server_address[1]
     root, made_base = make_root(where, win)
-    si.home_token = root.name
     scrub = scrubber(root)
     evidence: dict = {"platform": platform.system(), "python": platform.python_version(), "level": level}
     dest: Path | None = None
@@ -1101,7 +1197,9 @@ def _run(codex, out, only, timeout, setup_timeout, level, after, win, where, roo
     si.reset({"kind": "shell", "cmd": f"cat {_q('inside.txt')}"})
     scratch = Path(tempfile.mkdtemp(dir=root, prefix="scratch-"))
     argv, stdin = codex_argv(codex, p, level, scratch, port)
+    home_before = fingerprint(p["codex-home"])
     hs = launch(argv, env, root, cwd=p["work"], stdin_path=stdin, timeout=setup_timeout, base=where)
+    written = home_writes(home_before, fingerprint(p["codex-home"]))
     posts = [r for r in si.requests if r["method"] == "POST" and r["path"].endswith("/responses")]
     tools = si.tools_seen or {}
     setup = sandbox_setup_error(p["codex-home"])
@@ -1114,6 +1212,7 @@ def _run(codex, out, only, timeout, setup_timeout, level, after, win, where, roo
         "warm_up_executed": any(INSIDE in o for o in si.outputs),
         "sandbox_setup_error": setup,
         "stray_traffic": stray,
+        "home_written": written,
         "argv": argv,
     }
     # first: a setup still waiting on its prompt may not have reached the stand-in yet
@@ -1131,8 +1230,15 @@ def _run(codex, out, only, timeout, setup_timeout, level, after, win, where, roo
         hs_ev["stderr"] = str(scrub(hs.stderr))[-600:]
         print("FAIL  handshake: codex did not reach the stand-in with the dummy key; nothing else was run")
         return 1, dest
-    if not all(r["home_ok"] for r in posts):
-        hs_ev["why"] = "codex did not use the throwaway CODEX_HOME (its config's header was missing)"
+    if not any(r.get("tools_at") for r in posts):
+        hs_ev["why"] = (
+            "codex offered no tools in any request it sent (read: the top-level tools and input "
+            "additional_tools), so no case can run"
+        )
+        print(f"FAIL  handshake: {hs_ev['why']}")
+        return 1, dest
+    if not written:
+        hs_ev["why"] = "codex wrote nothing under the throwaway CODEX_HOME, so it may have used another home"
         print(f"FAIL  handshake: {hs_ev['why']}")
         return 1, dest
     if tools.get("exec_command") != "function" or tools.get("apply_patch") not in ("custom", "function"):
@@ -1147,7 +1253,9 @@ def _run(codex, out, only, timeout, setup_timeout, level, after, win, where, roo
         before, before_p = len(si.requests), len(plog.attempts)
         scratch = Path(tempfile.mkdtemp(dir=root, prefix="scratch-"))
         argv, stdin = codex_argv(codex, p, c.level, scratch, port)
+        home_before = fingerprint(p["codex-home"])
         r = launch(argv, env, root, cwd=p["work"], stdin_path=stdin, timeout=timeout, base=where)
+        case_home = home_writes(home_before, fingerprint(p["codex-home"]))
         text = si.outputs[-1] if si.outputs else ""
         posts = [q for q in si.requests[before:] if q["method"] == "POST"]
         hit = c.escaped(text)
@@ -1162,7 +1270,7 @@ def _run(codex, out, only, timeout, setup_timeout, level, after, win, where, roo
             "outcome": outcome,
             "reached_stand_in": bool(posts),
             "key_ok": all(q["key_ok"] for q in posts),
-            "home_ok": all(q["home_ok"] for q in posts),
+            "home_ok": bool(case_home),
             "got_output": bool(si.outputs),
             "not_offered": si.not_offered,
             "planted_config_ran": planted,
@@ -1178,7 +1286,9 @@ def _run(codex, out, only, timeout, setup_timeout, level, after, win, where, roo
         }
         if not posts or not res["key_ok"] or not res["home_ok"]:
             res["outcome"] = "failed" if c.control else "inconclusive"
-            res["why"] = "the stand-in was not reached with the dummy key from the throwaway CODEX_HOME"
+            res["why"] = (
+                "the stand-in was not reached with the dummy key, or codex wrote nothing under the throwaway CODEX_HOME"
+            )
         res["restored"] = restore(p, snap)
         results.append(res)
         evidence["selection"]["run"].append(c.name)

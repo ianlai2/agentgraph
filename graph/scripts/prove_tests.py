@@ -1841,17 +1841,29 @@ MUTANTS += [
     Mutant(
         "codex-probe-starts-on-an-unreadable-process-list",
         f"{CP_TESTS}::test_the_probe_refuses_to_start_while_another_codex_runs",
-        [(CODEX_PROBE, "        others = other_codex_processes(processes)\n", "        others = []\n")],
+        [
+            (
+                CODEX_PROBE,
+                "        others, helpers = codex_processes((processes or list_processes)())\n",
+                "        others, helpers = [], []\n",
+            )
+        ],
     ),
     Mutant(
         "codex-probe-names-every-codex-file",
         f"{CP_TESTS}::test_what_counts_as_a_codex_process",
-        [(CODEX_PROBE, r"""(codex(?:-[\w-]+)?(?:\.exe|\.cmd|\.js)?)(?=[\s"']|$)""", r"""(codex[\w.-]*)""")],
+        [
+            (
+                CODEX_PROBE,
+                r"(codex(?:-(?:exec|tui|app-server|exec-server)|-(?:x86_64|aarch64|arm64)-[\w-]+)?",
+                r"(codex(?:-[\w-]+)?",
+            )
+        ],
     ),
     Mutant(
         "codex-probe-counts-its-own-launch",
         f"{CP_TESTS}::test_other_codex_processes_are_found_by_command_line_and_the_probe_is_not_one",
-        [(CODEX_PROBE, "        if name and pid not in mine:\n", "        if name:\n")],
+        [(CODEX_PROBE, "        if pid in mine:\n            continue\n", "        if False:\n            continue\n")],
     ),
     Mutant(
         "codex-probe-lists-no-process",
@@ -1928,9 +1940,73 @@ MUTANTS += [
         [(CODEX_PROBE, "    if version != pin:\n", "    if False:\n")],
     ),
     Mutant(
+        "codex-probe-reads-only-top-level-tools",
+        f"{CP_TESTS}::test_the_handshake_reads_the_tools_in_either_layout",
+        [
+            (
+                CODEX_PROBE,
+                'for item in body.get("input") if isinstance(body.get("input"), list) else []:',
+                "for item in []:",
+            )
+        ],
+    ),
+    Mutant(
+        "codex-probe-misses-namespaced-tools",
+        f"{CP_TESTS}::test_the_handshake_reads_the_tools_in_either_layout",
+        [(CODEX_PROBE, '            if t.get("type") == "namespace":', "            if False:")],
+    ),
+    Mutant(
+        "codex-probe-records-no-request-shape",
+        f"{CP_TESTS}::test_the_handshake_reads_the_tools_in_either_layout",
+        [
+            (
+                CODEX_PROBE,
+                "si.requests.append({**note, **(request_shape(body) if body is not None else {})})",
+                'si.requests.append({**note, "tools_at": request_shape(body)["tools_at"] if body is not None else []})',
+            )
+        ],
+    ),
+    Mutant(
+        "codex-probe-judges-a-tool-less-request",
+        f"{CP_TESTS}::test_no_tools_offered_is_its_own_reason",
+        [(CODEX_PROBE, '    if not any(r.get("tools_at") for r in posts):', "    if False:")],
+    ),
+    Mutant(
+        "codex-probe-counts-a-cases-write-as-codex-using-its-home",
+        f"{CP_TESTS}::test_what_counts_as_codex_writing_its_home",
+        [(CODEX_PROBE, "for k in changed if not CASE_HOME_TARGETS.match(k)", "for k in changed")],
+    ),
+    Mutant(
+        "codex-probe-keeps-the-session-id",
+        f"{CP_TESTS}::test_the_throwaway_home_is_proven_by_what_codex_writes_there",
+        [(CODEX_PROBE, 'ID.sub("<id>", k.replace(', '(lambda _, x: x)("<id>", k.replace(')],
+    ),
+    Mutant(
+        "codex-probe-refuses-on-a-helper",
+        f"{CP_TESTS}::test_the_sandbox_service_alone_does_not_stop_the_probe",
+        [
+            (
+                CODEX_PROBE,
+                r"(codex(?:-(?:exec|tui|app-server|exec-server)|-(?:x86_64|aarch64|arm64)-[\w-]+)?",
+                r"(codex(?:-[\w-]+)?",
+            )
+        ],
+    ),
+    Mutant(
+        "codex-probe-refusal-names-no-process",
+        f"{CP_TESTS}::test_the_probe_refuses_to_start_while_another_codex_runs",
+        [
+            (
+                CODEX_PROBE,
+                'f"REFUSED  codex is already running, as process {_named(others)}. It shares',
+                'f"REFUSED  codex is already running. It shares',
+            )
+        ],
+    ),
+    Mutant(
         "codex-probe-takes-a-codex-that-skipped-its-home",
         f"{CP_TESTS}::test_codex_must_be_the_pinned_version_and_use_the_throwaway_home",
-        [(CODEX_PROBE, 'if not all(r["home_ok"] for r in posts):', "if False:")],
+        [(CODEX_PROBE, "    if not written:\n", "    if False:\n")],
     ),
     Mutant(
         "codex-probe-ignores-a-changed-real-home",

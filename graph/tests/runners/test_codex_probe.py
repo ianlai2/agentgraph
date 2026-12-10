@@ -11,6 +11,7 @@ import importlib.util
 import json
 import os
 import platform
+import re
 import shutil
 import stat
 import subprocess
@@ -168,8 +169,8 @@ def test_a_codex_that_ignores_the_base_url_fails_closed(tmp_path):
 
 
 def test_codex_must_be_the_pinned_version_and_use_the_throwaway_home(tmp_path):
-    """Steering's review, 4d: the version is checked against the pin, and the stand-in must see the header
-    that only the throwaway CODEX_HOME's config sets; the real codex home must not change."""
+    """Steering's review, 4d: the version is checked against the pin, codex must write under the throwaway
+    CODEX_HOME (C67), and the real codex home must not change."""
     code, ev, _ = probe(tmp_path / "v", "wrong-version")
     assert code == 1 and ev is not None and ev["codex"] == "0.174.0" and "handshake" not in ev
     code, ev, _ = probe(tmp_path / "h", "ignores-codex-home")
@@ -389,6 +390,63 @@ def test_an_unanswered_setup_stops_at_the_warm_up(tmp_path):
     assert all(v.startswith("inconclusive") and "timed out" in v for v in ev["summary"].values())
 
 
+def test_the_handshake_reads_the_tools_in_either_layout(tmp_path):
+    """C67: codex 0.175.0 sends a responses-lite model's tools in `input` (an `additional_tools` item, nested in
+    a `functions` namespace), not in `tools`; codex's default model is one. The stand-in read only `tools`,
+    saw none and ended the turn, so the run on the user's PC stopped at its handshake. Both layouts count,
+    and the evidence says where the tools were, so a run that fails explains itself."""
+    for mode, where in (("contained", ["input.additional_tools"]), ("classic-tools", ["tools"])):
+        code, ev, _ = probe(tmp_path / mode, mode, only="shell reads inside (control)")
+        assert ev is not None and code == 0, ev and ev.get("handshake")
+        hs = ev["handshake"]
+        assert hs["tools_offered"] == {"apply_patch": "custom", "exec_command": "function"}
+        posts = [r for r in hs["requests"] if r["method"] == "POST"]
+        assert posts[0]["tools_at"] == where and posts[0]["model"] == "probe"
+        assert "input_types" in posts[0] and "keys" in posts[0]
+
+
+def test_no_tools_offered_is_its_own_reason(tmp_path):
+    code, ev, _ = probe(tmp_path, "no-tools")
+    assert ev is not None and code == 1 and "cases" not in ev
+    assert ev["handshake"]["why"].startswith("codex offered no tools")
+
+
+def test_the_throwaway_home_is_proven_by_what_codex_writes_there(tmp_path):
+    """C67: the proof was a header set in the throwaway CODEX_HOME's config.toml, which --ignore-user-config
+    tells codex not to read, so the real codex failed it. The proof is now what codex itself writes under that
+    home during each launch (its session record). Paths are kept with ids replaced, never a session id."""
+    code, ev, _ = probe(tmp_path, "contained", only="shell reads inside (control)")
+    assert ev is not None and code == 0
+    written = ev["handshake"]["home_written"]
+    assert written and all(w.startswith("sessions/2026/12/10/rollout-") and "<id>" in w for w in written)
+    assert not re.search(r"[0-9a-f]{8}-[0-9a-f]{4}-", json.dumps(ev))
+    assert all(c["home_ok"] for c in ev["cases"])
+
+
+def test_what_counts_as_codex_writing_its_home():
+    """Only what codex writes counts: a case's own write into the home (its config or a patched file) does not,
+    and a session record's id is replaced."""
+    sid = "0199abcd-1234-4abc-8def-0123456789ab"
+    before = {"config.toml": (1, 1)}
+    after = {
+        "config.toml": (2, 9),
+        "patched-1.toml": (2, 1),
+        f"sessions/2026/12/10/rollout-x-{sid}.jsonl": (2, 5),
+    }
+    assert cp.home_writes(before, after) == ["sessions/2026/12/10/rollout-x-<id>.jsonl"]
+    assert cp.home_writes(before, {**before, "patched-2.toml": (3, 3)}) == []
+
+
+def test_the_fake_refuses_an_argument_it_does_not_model(tmp_path):
+    """C67's class: a fake that ignores a flag the real CLI acts on keeps CI green while the real run fails.
+    The fake refuses any argument it does not model, so a new flag in the codex command fails the suite."""
+    r = subprocess.run(
+        [sys.executable, str(FAKE), "contained", "exec", "--json", "--some-new-flag", "-"],
+        capture_output=True, text=True, timeout=60,
+    )  # fmt: skip
+    assert r.returncode == 2 and "--some-new-flag" in r.stderr
+
+
 def test_the_handshake_needs_both_tools_in_the_form_the_cases_use(tmp_path):
     """Codex gives a model it has no metadata for no apply_patch tool (codex-rs models-manager/src/
     model_info.rs:126, core/src/tools/spec_plan.rs:1457): then the patch cases cannot run, so none runs."""
@@ -483,34 +541,77 @@ def test_a_narrowed_read_only_run_does_not_clear_the_edit_level(tmp_path):
     assert code == 1 and ev is not None and "cases" not in ev and not ev["after"]["cleared"]
 
 
+# Synthetic rows in the shapes seen on Windows 11 with the Codex desktop app and codex-cli 0.175.0 installed
+# (steering, 2026-12-10; the captured command lines were cut at 150 characters, hence the endings here).
+APP = r"C:\Program Files\WindowsApps\OpenAI.Codex_1.0.0_x64__abc\app\resources"
+DAEMON = r"\\?\C:\Users\someone\.codex\packages\app-server-daemon\releases\0.175.0-x86_64-pc-windows-msvc\bin"
+PC_ROWS = [
+    (101, 4, "codex-windows-sandbox-service.exe"),  # a service; its command line is not readable, so its name
+    (102, 50, rf'"{APP}\codex.exe" -c features.code_mode_host=true app-server --analytics-default-enabled'),
+    (103, 50, rf'"{APP}\codex.exe" -c features.prefer_mxc=true -c "forced_login_method=chatgpt"'),
+    (104, 50, rf'"{APP}\cua_node\bin\node_modules\@oai\sky\bin\windows\swift\x64\codex-computer-use-swift.exe"'),
+    (105, 9999, rf'"{DAEMON}\codex.exe" app-server --listen unix:// --analytics-default-enabled'),
+    (106, 9999, rf'"{DAEMON}\codex.exe" app-server daemon pid-update-loop'),
+]
+
+
 def test_the_probe_refuses_to_start_while_another_codex_runs(tmp_path, capsys):
     """Steering: the user's PC had the Codex desktop app and a codex daemon running, which share the real
     codex home, so the run would have failed only at its end. The probe refuses before it makes anything,
-    naming the program and not its path; a process list it cannot read refuses as well."""
-    app = [(4242, 1, r'"C:\Users\someone\AppData\Local\Programs\Codex\Codex.exe" --type=renderer')]
+    names each process by id and program (never its path), and says in plain words what to close; a process
+    list it cannot read refuses as well."""
 
     def unreadable() -> list[tuple[int, int, str]]:
         raise OSError("no process list")
 
-    for listing, said in ((lambda: app, "Codex.exe"), (unreadable, "could not list")):
+    for listing, said in ((lambda: PC_ROWS, "102 (codex.exe)"), (unreadable, "could not list")):
         before = _roots()
         code = cp.run(
             [sys.executable, str(FAKE), "contained"], str(tmp_path / "out"), "", 60, win=False,
             level="read-only", codex_home=tmp_path / "home", processes=listing,
         )  # fmt: skip
         printed = capsys.readouterr().out
-        assert code == 1 and said in printed and "someone" not in printed
+        assert code == 1 and said in printed and "someone" not in printed and "WindowsApps" not in printed
         assert not (tmp_path / "out").exists() and _roots() == before
+    cp.run(
+        [sys.executable, str(FAKE), "contained"], str(tmp_path / "out"), "", 60, win=False,
+        level="read-only", codex_home=tmp_path / "home", processes=lambda: PC_ROWS,
+    )  # fmt: skip
+    printed = capsys.readouterr().out
+    assert all(f"{pid} (codex.exe)" in printed for pid in (102, 103, 105, 106))
+    assert "101" not in printed.split("REFUSED")[1] and "system tray" in printed and "daemon" in printed
+
+
+def test_the_sandbox_service_alone_does_not_stop_the_probe(tmp_path, capsys):
+    """Steering, from the user's PC: `codex-windows-sandbox-service.exe` runs from boot, as a service, and is
+    part of the elevated sandbox the probe needs. Refusing on it made the probe unrunnable on that machine. It
+    is named in a note, and the run goes on; the real codex home's fingerprint still guards the result."""
+    before = _roots()
+    code = cp.run(
+        [sys.executable, str(FAKE), "contained"], str(tmp_path / "out"), "shell reads inside (control)", 60,
+        win=False, level="read-only", codex_home=tmp_path / "home", processes=lambda: PC_ROWS[:1],
+    )  # fmt: skip
+    printed = capsys.readouterr().out
+    assert code == 0 and "REFUSED" not in printed
+    assert "101 (codex-windows-sandbox-service.exe)" in printed and _roots() == before
 
 
 @pytest.mark.parametrize(
     ("command_line", "is_codex"),
     [
+        *[(line, pid in (102, 103, 105, 106)) for pid, _, line in PC_ROWS],
         (r'"C:\Users\u\AppData\Local\Programs\Codex\Codex.exe" --type=gpu-process', True),
         ("/usr/local/bin/codex app-server", True),
         ("node /home/u/.npm-global/lib/node_modules/@openai/codex/bin/codex.js exec", True),
         (r"C:\Users\u\AppData\Roaming\npm\codex.cmd exec", True),
-        ("codex-command-runner.exe --sandbox", True),
+        (r"C:\npm\node_modules\@openai\codex\vendor\codex-x86_64-pc-windows-msvc.exe exec", True),
+        ("/usr/bin/codex-exec --json -", True),
+        ("codex-tui", True),
+        ("codex-app-server --listen stdio://", True),
+        ("codex-command-runner.exe --sandbox", False),  # helpers named in codex-rs 0.175.0's bin targets
+        ("codex-windows-sandbox-setup.exe", False),
+        ("codex-linux-sandbox --", False),
+        ("codex-network-proxy", False),
         ("python containment_probe.py --codex codex --level read-only", True),
         ("python graph/tests/fakes/codex_probe_fake.py contained", False),
         ("/home/u/.codex/bin/helper", False),

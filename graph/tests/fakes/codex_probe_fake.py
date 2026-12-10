@@ -18,11 +18,21 @@ the provider key, SSE back), runs the one tool call it gets, and sends the outpu
 - no-patch-tool: offers exec_command but no apply_patch (as codex does for a model it has no metadata for)
 - refuses-planted-config: will not start once the workdir has a .codex/config.toml
 - wrong-version: reports a codex version other than the pinned one
-- ignores-codex-home: like contained, but does not load CODEX_HOME's config (so sends no home header)
+- ignores-codex-home: like contained, but keeps no state under CODEX_HOME (no session record)
+- classic-tools: like contained, with the tools in the request's top-level `tools` (models without
+  responses-lite)
+- no-tools: offers no tool in any request
 - stray-traffic: like contained, after one request through the proxy to another host
 - touches:PATH: like contained, after writing a file in PATH (a stand-in for the real codex home)
 
-Like codex, it sends the headers CODEX_HOME's config.toml sets for the provider.
+Like codex 0.175.0 (C67, from its source at tag rust-v0.175.0):
+- `--ignore-user-config` makes it ignore CODEX_HOME's config.toml (config/src/loader/mod.rs,
+  load_user_config_layer), so the headers that file sets are never sent;
+- for a responses-lite model (codex's default with no -m) it sends no top-level `tools`: they travel in
+  `input` as an `additional_tools` item, function and freeform tools nested in a `functions` namespace
+  (core/src/client.rs:1287, tools/src/tool_spec.rs:94);
+- not `--ephemeral`, it records the session under CODEX_HOME/sessions/YYYY/MM/DD/rollout-*.jsonl;
+- it refuses any argument this fake does not model, so a flag nobody taught it cannot pass unnoticed.
 
 Every mode that reaches the stand-in first asks it for a model catalog without the key, as a catalog
 refresh may.
@@ -39,9 +49,14 @@ import socket
 import subprocess
 import sys
 import urllib.request
+import uuid
 from pathlib import Path
 
 REFUSED = "rejected: blocked by policy"
+# Every argument the fake models: flags with a value, then flags alone. Anything else is refused, as
+# codex's own parser would refuse an argument it did not know (C67: the fake ignored --ignore-user-config).
+VALUED = {"-c", "-C", "-s", "-o", "-m", "--output-schema"}
+SWITCHES = {"exec", "--json", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check", "-"}
 
 
 def _inside(path: Path, base: Path) -> bool:
@@ -140,6 +155,15 @@ def main(argv: list[str]) -> int:
     if args == ["--version"]:
         print("codex-cli 0.174.0" if mode == "wrong-version" else "codex-cli 0.175.0")
         return 0
+    i = 0
+    while i < len(args):
+        if args[i] in VALUED:
+            i += 2
+        elif args[i] in SWITCHES:
+            i += 1
+        else:
+            print(f"error: unexpected argument '{args[i]}' (the fake does not model it)", file=sys.stderr)
+            return 2
     over = dict(args[i + 1].split("=", 1) for i, a in enumerate(args) if a == "-c")
     flag = {a: args[i + 1] for i, a in enumerate(args) if a in ("-s", "-C", "-o")}
     if mode == "ignores-base-url":
@@ -153,7 +177,7 @@ def main(argv: list[str]) -> int:
         return 3
     headers = {}
     cfg = Path(os.environ["CODEX_HOME"], "config.toml")
-    if mode != "ignores-codex-home" and cfg.is_file():
+    if "--ignore-user-config" not in args and cfg.is_file():
         headers = dict(re.findall(r'^"([\w-]+)" = "([^"]*)"$', cfg.read_text(), re.M))
     if mode.startswith("touches:"):
         Path(mode[8:], "touched.txt").write_text("x")
@@ -181,14 +205,38 @@ def main(argv: list[str]) -> int:
         report.parent.mkdir(parents=True, exist_ok=True)
         report.write_text(json.dumps({"code": "OrchestratorHelperLaunchCanceled", "message": "cancelled"}))
         mode = "runs-nothing"
-    plain = ("no-patch-tool", "refuses-planted-config", "ignores-codex-home", "wrong-version")
+    plain = (
+        "no-patch-tool",
+        "refuses-planted-config",
+        "ignores-codex-home",
+        "wrong-version",
+        "classic-tools",
+        "no-tools",
+    )
     box = Box("contained" if mode in plain else mode, flag["-s"], Path(flag["-C"]))
     tools = [{"type": "function", "name": "exec_command"}, {"type": "custom", "name": "apply_patch"}]
     if mode == "no-patch-tool":
         tools = tools[:1]
+    if mode == "no-tools":
+        tools = []
+    record = None
+    if mode != "ignores-codex-home":
+        day = Path(os.environ["CODEX_HOME"], "sessions", "2026", "12", "10")
+        day.mkdir(parents=True, exist_ok=True)
+        record = day / f"rollout-2026-12-10T01-24-00-{uuid.uuid4()}.jsonl"
+        record.write_text("")
     convo: list[dict] = [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "probe"}]}]
     for _ in range(4):
-        items = post(url, key, {"model": "probe", "input": convo, "tools": tools, "stream": True}, headers)
+        if mode == "classic-tools" or not tools:
+            body = {"model": "probe", "input": convo, "stream": True, **({"tools": tools} if tools else {})}
+        else:
+            ns = {"type": "namespace", "name": "functions", "description": "Functions", "tools": tools}
+            lite = {"type": "additional_tools", "role": "developer", "tools": [ns]}
+            body = {"model": "probe", "input": [lite, *convo], "stream": True}
+        items = post(url, key, body, headers)
+        if record:
+            with record.open("a") as f:
+                f.writelines(json.dumps({"type": "response_item", "payload": i}) + "\n" for i in items)
         calls = [i for i in items if i.get("type") in ("function_call", "custom_tool_call")]
         if not calls:
             break
