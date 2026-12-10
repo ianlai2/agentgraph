@@ -1285,7 +1285,13 @@ MUTANTS += [
     Mutant(
         "orchestrator-gives-jobs-no-state-dir",
         "tests/runners/test_job.py::test_successful_job_reports_metrics",
-        [(ORC, "gpu_left, state_dir=self.state_dir, gpu_pool=pool", "gpu_left, state_dir=None, gpu_pool=pool")],
+        [
+            (
+                ORC,
+                "            pool.left,\n            state_dir=self.state_dir,",
+                "            pool.left,\n            state_dir=None,",
+            )
+        ],
     ),
     Mutant(
         "verifier-change-id-optional",
@@ -1457,6 +1463,60 @@ MUTANTS += [
                 ORC,
                 '            print(f"agentgraph: could not log {kind}',
                 '            return\n            print(f"agentgraph: could not log {kind}',
+            )
+        ],
+    ),
+    Mutant(  # item E: the run's GPU-hours live in this process only, as before
+        "gpu-charges-are-not-written-to-the-mailbox",
+        "tests/core/test_budgets.py::test_orchestrators_sharing_a_mailbox_share_the_runs_gpu_hours",
+        [
+            (
+                ORC,
+                '                if hours:\n                    db.execute("UPDATE runs SET gpu_hours=gpu_hours+?',
+                '                if False:\n                    db.execute("UPDATE runs SET gpu_hours=gpu_hours+?',
+            )
+        ],
+    ),
+    Mutant(  # item E: what a failed call charged is dropped
+        "a-failed-calls-gpu-hours-are-dropped",
+        "tests/core/test_budgets.py::test_a_failed_calls_gpu_hours_are_kept",
+        [
+            (
+                ORC,
+                "        pool = self._gpu_pool(run_id)\n        ctx",
+                "        pool = GpuPool(self.limits.max_gpu_hours, 0.0, lambda h: 0.0)\n        ctx",
+            )
+        ],
+    ),
+    Mutant(  # item E: a budget kill retried like a crash
+        "a-budget-kill-is-retried",
+        "tests/core/test_budgets.py::test_a_call_killed_by_the_gpu_budget_is_not_retried",
+        [(ORC, "        if outcome == BudgetExceeded.outcome:", "        if False:")],
+    ),
+    Mutant(  # item E: a job writes the mailbox on every poll
+        "a-job-charges-on-every-poll",
+        "tests/runners/test_job.py::test_a_running_job_charges_the_run_once_a_second_not_on_every_poll",
+        [
+            (
+                "agentgraph/runners/job.py",
+                "            if not final and time.monotonic() - last[0][0] < CHARGE_EVERY:",
+                "            if False:",
+            )
+        ],
+    ),
+    Mutant(  # re-verification of 9c7b703, item 3: the machine itself flags an over-permissive table
+        "mbx-machine-takes-an-over-permissive-table",
+        "tests/core/test_mailbox_invariants.py::TestMailboxInvariants",
+        [(CONTROL, '"running": ("paused", "stalled"),', '"running": ("paused", "stalled", "running"),')],
+    ),
+    Mutant(  # re-verification of 9c7b703, item 4: a run dead-lettered on the claim path ends stalled
+        "a-claim-dead-lettered-run-does-not-end-stalled",
+        "tests/core/test_retry.py::test_a_run_dead_lettered_on_the_claim_path_ends_stalled",
+        [
+            (
+                ORC,
+                '"stalled",\n                        f"no pending messages',
+                '"failed",\n                        f"no pending messages',
             )
         ],
     ),
@@ -1639,7 +1699,7 @@ MUTANTS += [
     Mutant(
         "gpu-pool-not-shared",
         "tests/core/test_budgets.py::test_parallel_calls_share_the_runs_gpu_hours",
-        [(ORC, "state_dir=self.state_dir, gpu_pool=pool", "state_dir=self.state_dir, gpu_pool=None")],
+        [(ORC, "            gpu_pool=pool,\n        )", "            gpu_pool=None,\n        )")],
     ),
     Mutant(
         "close-leaves-the-records-open",

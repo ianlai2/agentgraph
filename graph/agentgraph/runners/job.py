@@ -58,6 +58,9 @@ def _cmdline(pid: int) -> list[str] | None:
 
 
 METRICS_CAP = 64 * 1024  # bytes of metrics.json a job may report
+# How often a running job charges the run's GPU-hours to the mailbox: a job may pass the budget by at most this
+# much of its own GPU time before it is killed (item E: the charge is a database write, shared by processes).
+CHARGE_EVERY = 1.0
 
 
 class _Held:
@@ -354,11 +357,15 @@ class JobRunner:
             return self.gpus * (time.monotonic() - t0) / 3600.0
 
         charged = [0.0]
+        last = [(time.monotonic(), True)]  # when the job last charged the run, and whether hours were left
 
-        def charge() -> bool:  # charge the run's shared pool as the job goes, not once it ends (5.3)
+        def charge(final: bool = False) -> bool:  # the run's shared pool, as the job goes, not once it ends (5.3)
+            if not final and time.monotonic() - last[0][0] < CHARGE_EVERY:  # one write a second, not a poll's
+                return last[0][1]
             now = gpu_hours()
             ok = ctx.charge_gpu(now - charged[0])
             charged[0] = now
+            last[0] = (time.monotonic(), ok)
             return ok
 
         def stop() -> bool:
@@ -394,7 +401,7 @@ class JobRunner:
         finally:
             rec_path.unlink(missing_ok=True)
         if self.gpus:
-            charge()
+            charge(final=True)
         used = charged[0] if self.gpus else 0.0
         meta = {"vendor": self.vendor, "model": None, "gpu_hours": round(used, 6)}
         if over["budget"]:

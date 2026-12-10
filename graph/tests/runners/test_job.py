@@ -78,6 +78,24 @@ def test_gpu_budget_reached_mid_job_kills_it(tmp_path):
     assert time.monotonic() - t0 < 10
 
 
+class CountingContext(RunContext):
+    charges = 0  # set on the instance by its first charge
+
+    def charge_gpu(self, hours: float) -> bool:
+        self.charges += 1
+        return super().charge_gpu(hours)
+
+
+def test_a_running_job_charges_the_run_once_a_second_not_on_every_poll(tmp_path):
+    """Item E: each charge is a write to the mailbox, shared by every process on it, so a job polling every
+    10 ms must not write 100 times a second. Cannot observe: how long a write takes under contention."""
+    job = JobRunner([PY, "-c", "import time; time.sleep(0.6)"], "analyst", gpus=1, poll=0.01)
+    ctx = CountingContext("r", "trainer", workdir=str(tmp_path), state_dir=str(tmp_path / "state"))
+    job.run(inp(), ctx)
+    assert 1 <= ctx.charges <= 2, f"{ctx.charges} charges in 0.6 s"
+    assert ctx.gpu_charged > 0
+
+
 def test_gpu_budget_exceeded_outcome_is_recorded(tmp_path, make_orc):
     job = JobRunner([PY, "-c", "import time; time.sleep(30)"], "analyst", gpus=3600, poll=0.05)
     orc = make_orc(

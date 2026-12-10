@@ -111,7 +111,7 @@ class RunContext:
     # agentgraph's own state beside the mailbox, outside every workdir (7.2): where a job keeps its
     # orphan record, so no agent can forge one (followup 5.1). None outside an orchestrator.
     state_dir: str | None = None
-    # the run's GPU-hours, shared by every call of the run in this process (runner hardening 5.3)
+    # the run's GPU-hours, shared by every call of the run on the mailbox (runner hardening 5.3, item E)
     gpu_pool: GpuPool | None = None
     gpu_charged: float = 0.0  # what this call has charged so far, through charge_gpu
 
@@ -129,23 +129,34 @@ class RunContext:
 
 
 class GpuPool:
-    """The GPU-hours a run may still spend, shared by all its calls in this process. Each call charges
-    what it uses while it runs, so two parallel jobs cannot each spend the whole remainder."""
+    """The GPU-hours of one run, as the mailbox records them: every call of the run, in every orchestrator
+    on the mailbox, charges the run's total in the database as it goes (item E), so neither two parallel
+    jobs nor two processes can each spend the whole remainder, and what a call charged stays charged
+    however it ends. `add(hours)` writes the charge and returns the run's total after it; `limit` None
+    means unlimited (charges are still recorded)."""
 
-    def __init__(self, left: float):
-        self._left = left
+    def __init__(self, limit: float | None, used: float, add: Callable[[float], float]):
+        self._limit = limit
+        self._used = used  # the run's total at the last write that worked
+        self._unwritten = 0.0  # charges a write could not record yet (database busy): kept, retried
+        self._add = add
         self._lock = threading.Lock()
 
     def charge(self, hours: float) -> bool:
-        """Spend `hours`; True while some remain."""
+        """Spend `hours`; True while some remain. A failed write keeps the charge to retry with the next."""
         with self._lock:
-            self._left -= hours
-            return self._left > 0
+            self._unwritten += hours
+            try:
+                self._used = self._add(self._unwritten)
+                self._unwritten = 0.0
+            except Exception:  # noqa: BLE001 - counted below and written with the next charge
+                pass
+            return self._limit is None or self._used + self._unwritten < self._limit
 
     @property
-    def left(self) -> float:
+    def left(self) -> float | None:
         with self._lock:
-            return self._left
+            return None if self._limit is None else self._limit - self._used - self._unwritten
 
 
 @dataclass

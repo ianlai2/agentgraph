@@ -15,6 +15,7 @@ from .redaction import TOKEN_FILE, redact, register_secret_file
 from .store import Store
 from .types import (
     AgentInput,
+    BudgetExceeded,
     EdgeViolation,
     GpuPool,
     InvalidAction,
@@ -179,7 +180,6 @@ class Orchestrator:
         runs_db = runs_db or os.path.join(os.path.dirname(os.path.abspath(db_path)), "runs.db")
         _check_data_outside_workdirs(nodes, [db_path, runs_db])
         self.state_dir = os.path.join(os.path.dirname(os.path.abspath(db_path)), "state")
-        self._gpu: dict[str, GpuPool] = {}  # per run, shared by its parallel calls (runner hardening 5.3)
         register_secret_file(os.path.join(os.path.dirname(os.path.abspath(db_path)), TOKEN_FILE))
         self.store = Store(db_path, self.clock)
         self.records = RunRecords(runs_db, self.clock)
@@ -373,12 +373,15 @@ class Orchestrator:
             node.can_finish,
             "\n".join(dict.fromkeys(m["error"] for m in batch if m["error"])),
         )
-        gpu_left, pool = None, None
-        if self.limits.max_gpu_hours is not None:
-            pool = self._gpu_pool(run_id)
-            gpu_left = pool.left
+        pool = self._gpu_pool(run_id)
         ctx = RunContext(
-            run_id, node.name, max(t for _, t in fence), node.workdir, gpu_left, state_dir=self.state_dir, gpu_pool=pool
+            run_id,
+            node.name,
+            max(t for _, t in fence),
+            node.workdir,
+            pool.left,
+            state_dir=self.state_dir,
+            gpu_pool=pool,
         )
         self.store.log(run_id, node.name, "invoke", json.dumps([m["sender"] for m in batch]))
 
@@ -452,6 +455,9 @@ class Orchestrator:
             return self._finish(
                 run_id, "failed", f"hop limit ({self.limits.max_hops}) reached: the last action was not applied"
             )
+        if outcome == BudgetExceeded.outcome:  # a budget kill is never retried: a retry spends more (item E)
+            self._fail_batch(node, run_id, fence, err, False)
+            return self._finish(run_id, "failed", self._over_budget(run_id) or err)
         if outcome != "ok":
             return self._fail_batch(node, run_id, fence, err, retry=outcome != PreconditionMissing.outcome)
 
@@ -524,16 +530,26 @@ class Orchestrator:
         return "ok", woken, hops
 
     def _gpu_pool(self, run_id: str) -> GpuPool:
-        if run_id not in self._gpu:  # nothing of this run is in flight here yet, so the database is current
-            used = self.store.db.execute("SELECT gpu_hours FROM runs WHERE id=?", (run_id,)).fetchone()["gpu_hours"]
-            self._gpu[run_id] = GpuPool(float(self.limits.max_gpu_hours or 0) - (used or 0))
-        return self._gpu[run_id]
+        """The run's GPU-hours in the database: shared by its parallel calls and by every orchestrator on
+        this mailbox, and kept when a call fails (item E). A charge is a write on its own connection, as
+        it comes from the runner's thread."""
+
+        def add(hours: float) -> float:
+            with self.store.own_tx() as db:
+                if hours:
+                    db.execute("UPDATE runs SET gpu_hours=gpu_hours+? WHERE id=?", (hours, run_id))
+                return float(db.execute("SELECT gpu_hours FROM runs WHERE id=?", (run_id,)).fetchone()["gpu_hours"])
+
+        used = self.store.db.execute("SELECT gpu_hours FROM runs WHERE id=?", (run_id,)).fetchone()["gpu_hours"]
+        return GpuPool(self.limits.max_gpu_hours, float(used or 0), add)
 
     def _account(self, run_id: str, meta: dict, ctx: RunContext | None = None) -> None:
         tokens = int(meta.get("tokens_in") or 0) + int(meta.get("tokens_out") or 0)
         gpu = float(meta.get("gpu_hours") or 0.0)
-        if ctx is not None and ctx.gpu_pool is not None and gpu > ctx.gpu_charged:
-            ctx.gpu_pool.charge(gpu - ctx.gpu_charged)  # reported but not charged while it ran
+        if ctx is not None and ctx.gpu_pool is not None:  # what it charged as it ran is in the run already
+            if gpu > ctx.gpu_charged:
+                ctx.gpu_pool.charge(gpu - ctx.gpu_charged)  # reported but not charged while it ran
+            gpu = 0.0
         if tokens or gpu:
             self.store.db.execute(
                 "UPDATE runs SET tokens=tokens+?, gpu_hours=gpu_hours+? WHERE id=?", (tokens, gpu, run_id)
@@ -544,9 +560,6 @@ class Orchestrator:
         lim = self.limits
         if lim.max_tokens is not None and run["tokens"] >= lim.max_tokens:
             return f"token budget ({lim.max_tokens}) exhausted: {run['tokens']} used"
-        pool = self._gpu.get(run_id)
-        if lim.max_gpu_hours is not None and pool is not None and pool.left <= 0 < lim.max_gpu_hours - run["gpu_hours"]:
-            return f"GPU-hours budget ({lim.max_gpu_hours}) exhausted by calls still running"
         if lim.max_gpu_hours is not None and run["gpu_hours"] >= lim.max_gpu_hours:
             return f"GPU-hours budget ({lim.max_gpu_hours}) exhausted: {run['gpu_hours']:.2f} used"
         return None

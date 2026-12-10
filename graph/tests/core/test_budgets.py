@@ -3,7 +3,10 @@
 import threading
 import time
 
+import pytest
+
 from agentgraph.core import Node, RunResult
+from agentgraph.core.types import BudgetExceeded, RunnerError
 
 from .conftest import FnRunner, act, drive, messages, records
 
@@ -126,3 +129,72 @@ def test_retries_stop_at_the_token_budget(make_orc):
     row = drive(orc, "g", "a")
     assert row["status"] == "failed" and "token budget" in row["result"]
     assert len(runner.calls) == 2  # the third call would start over budget
+
+
+def _gpu_used(orc, run_id) -> float:
+    return orc.store.db.execute("SELECT gpu_hours FROM runs WHERE id=?", (run_id,)).fetchone()["gpu_hours"]
+
+
+@pytest.mark.parametrize("limit", [None, 10.0])
+def test_a_failed_calls_gpu_hours_are_kept(make_orc, limit):
+    """Item E: a call that charged GPU-hours and then failed left them out of the run's total, so every
+    retry was free. What a call charges is the run's as soon as it is charged, however the call ends.
+    Cannot observe: GPU use a runner never charges (a job charges as it polls; a plain runner only reports)."""
+
+    def burn(inp, ctx):
+        ctx.charge_gpu(0.4)
+        raise RunnerError("the job died after using its GPUs")
+
+    orc = make_orc([Node("a", FnRunner(burn), "")], max_gpu_hours=limit, max_attempts=2)
+    row = drive(orc, "g", "a")
+    assert row["calls"] == 2
+    assert abs(_gpu_used(orc, row["id"]) - 0.8) < 1e-9, "both failed attempts' GPU-hours belong to the run"
+
+
+def test_a_call_killed_by_the_gpu_budget_is_not_retried(make_orc):
+    """Item E: a job the GPU budget killed was retried like a crash, and each retry spent more. A budget
+    kill ends the run failed on the budget, after one call."""
+
+    def over(inp, ctx):  # charges nothing the orchestrator can see: its own count says the budget is gone
+        raise BudgetExceeded("job killed at 0.500 GPU-hours: the run's GPU-hours budget is used up")
+
+    orc = make_orc([Node("a", FnRunner(over), "")], max_gpu_hours=0.5, max_attempts=3)
+    row = drive(orc, "g", "a")
+    assert row["calls"] == 1, "a budget kill is never retried"
+    assert row["status"] == "failed" and "GPU-hours budget" in row["result"]
+
+
+def test_orchestrators_sharing_a_mailbox_share_the_runs_gpu_hours(make_orc):
+    """Item E: each orchestrator kept its own pool of the run's GPU-hours, read once from the database, so
+    two processes on one mailbox could each spend all of it. The pool is the database's.
+    Cannot observe: two real processes; the second orchestrator here has its own pool and connection, as a
+    second process would, but shares the event loop."""
+    both = threading.Barrier(2)  # each orchestrator serves one of the two: both calls start, then spend
+    spent: dict[str, float] = {}
+
+    def job(inp, ctx):
+        both.wait()
+        while ctx.charge_gpu(0.05) and ctx.gpu_charged < 3.0:  # bounded: a pool that never runs out ends too
+            pass
+        spent[inp.agent] = ctx.gpu_charged
+        return RunResult(act(), {"vendor": "test", "gpu_hours": ctx.gpu_charged})
+
+    fan = FnRunner(lambda inp, ctx: RunResult(act(send=[("a", "go"), ("b", "go")]), {"vendor": "test"}))
+
+    def nodes(serve: set[str]) -> list[Node]:
+        return [
+            Node("s", fan, "", ["a", "b"], concurrency=int("s" in serve)),
+            Node("a", FnRunner(job), "", concurrency=int("a" in serve)),
+            Node("b", FnRunner(job), "", concurrency=int("b" in serve)),
+        ]
+
+    first = make_orc(nodes({"s", "a"}), max_gpu_hours=1.0)
+    second = make_orc(nodes({"b"}), max_gpu_hours=1.0)
+
+    async def serve_b_too(orc, run_id):  # asyncio.run cancels its workers when the run has ended
+        second.start()
+
+    row = drive(first, "g", "s", during=serve_b_too)
+    assert set(spent) == {"a", "b"}
+    assert sum(spent.values()) <= 1.0 + 2 * 0.05 + 1e-9, f"spent {sum(spent.values()):.2f} of a 1.0 budget"
+    assert row["status"] == "failed" and "GPU-hours budget" in row["result"]

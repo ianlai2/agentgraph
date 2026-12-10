@@ -306,3 +306,16 @@ The isolation bar is a checklist candidate. (An earlier version of this entry qu
 - Verified where: Linux, locally (tests/repo 161 passed; openspec strict 3 of 3). Windows only in CI.
 - C71 (same commit): the Windows leg of 5637a30 failed two final-gate tests on a 3 s cap (flaky, logged above); every event-wait cap is now at least 10 s, with a guardrail test and a mutant. Failing first: the guardrail listed the 14 short caps.
 - Next: push, read the run's jobs, report to steering; fill the five PR bodies (generator in the session scratchpad; PR 1 to 4 checked locally, since their branches have no body checks until the restack).
+
+## 2026-12-10 — item E (Claude)
+- **Notes against evidence:** CI run 48507447997 on dda1cc0: green, 294/294 mutants (the D item's head).
+- **The four small mailbox items (re-verification of 9c7b703):** answered at 41a3e98, which is in this PR's range, not PR 2's (`c52802e`, the head codex reviewed, predates it, so its triage was right then). Item 1, the clock read after the renewal: `test_leases.py::test_a_renewal_that_blocks_past_the_lease_and_then_fails_cancels`, mutant heartbeat-reads-the-clock-before-the-renewal. Item 2, the renewal off the event loop: `test_the_renewal_runs_off_the_event_loop`, mutant heartbeat-renews-on-the-event-loop. Item 3, the machine flags an over-permissive table: new mutant mbx-machine-takes-an-over-permissive-table (killed by `TestMailboxInvariants`). Item 4, a lost log line on stderr: mutant a-lost-log-line-is-silent; the claim-path run ends `stalled`: new mutant a-claim-dead-lettered-run-does-not-end-stalled. Both new mutants killed.
+- **GPU-hours (item E), failing first:**
+  ```
+  test_a_failed_calls_gpu_hours_are_kept[None]: assert 0.8 < 1e-09 (both failed attempts' GPU-hours belong to the run)
+  test_a_failed_calls_gpu_hours_are_kept[10.0]: the same
+  test_orchestrators_sharing_a_mailbox_share_the_runs_gpu_hours: spent 2.00 of a 1.0 budget
+  test_a_call_killed_by_the_gpu_budget_is_not_retried: a budget kill is never retried, assert 3 == 1
+  test_a_running_job_charges_the_run_once_a_second_not_on_every_poll (throttle removed): 14 charges in 0.6 s
+  ```
+  Fix: the GPU pool is the mailbox's (`core/types.py` GpuPool, `orchestrator._gpu_pool`): each charge is written to the run's total at once, on its own connection, so it is shared by every orchestrator on the mailbox and kept however the call ends; a failed write is kept and retried with the next charge. A budget kill dead-letters its batch and ends the run failed on the budget. A job charges once a second (`job.CHARGE_EVERY`), so it may pass the budget by at most a second of its own GPU time. Mutants gpu-charges-are-not-written-to-the-mailbox, a-failed-calls-gpu-hours-are-dropped, a-budget-kill-is-retried, a-job-charges-on-every-poll: 4/4 killed. A first version of the shared-pool test looped forever under its mutant (a pool that never runs out); the loop is bounded now. Cannot observe: two real processes (the test's second orchestrator has its own pool and connection but shares the event loop).
