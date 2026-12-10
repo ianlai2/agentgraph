@@ -5,6 +5,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 GRAPH = Path(__file__).resolve().parents[1]
 BIN = Path(sys.executable).parent
 FIX_MSG = "agentgraph never calls LLM APIs"
@@ -79,6 +81,31 @@ def test_an_undeclared_skip_fails_the_run(tmp_path):
     for nodeid in EXPECTED:  # every declaration names a real test
         path, _, name = nodeid.partition("::")
         assert f"def {name}(" in (GRAPH / path).read_text(encoding="utf-8"), nodeid
+
+
+@pytest.mark.parametrize(
+    ("source", "named"),
+    [
+        ("import pytest\n\npytest.skip('gone', allow_module_level=True)\n\n\ndef test_a():\n    pass\n", "test_x.py: "),
+        (
+            "import pytest\n\n\n@pytest.mark.xfail(reason='later')\ndef test_a():\n    assert False\n",
+            "test_x.py::test_a: ",
+        ),
+        ("import pytest\n\n\n@pytest.mark.xfail(reason='later')\ndef test_a():\n    pass\n", "test_x.py::test_a: "),
+        ("import pytest\n\n\ndef test_a():\n    pytest.xfail('later')\n", "test_x.py::test_a: "),
+    ],
+    ids=["module-skip", "xfail", "xpass", "imperative-xfail"],
+)
+def test_a_skip_at_collection_or_an_xfail_is_undeclared_too(tmp_path, source, named):
+    """A module skipped while it is collected never ran a test, and an xfail is a test allowed to fail: both
+    are skips by another name, so `--strict-skips` fails on them unless they are declared."""
+    import os
+
+    (tmp_path / "test_x.py").write_text(source)
+    env = {**os.environ, "PYTHONPATH": str(GRAPH)}
+    cmd = [sys.executable, "-m", "pytest", "-q", "-p", "tests.strict_skips", "-p", "no:cacheprovider", "test_x.py"]
+    strict = subprocess.run([*cmd, "--strict-skips"], cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert strict.returncode == 1 and named in strict.stderr, strict.stdout + strict.stderr
 
 
 # Real-time calls in tests/, per file and kind. A test that waits a fixed time for something to happen is

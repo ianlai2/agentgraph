@@ -2355,6 +2355,22 @@ MUTANTS += [
         [("tests/test_guardrails.py", "and not isinstance(n.func.value, ast.Constant)  # C56", "# C56")],
     ),
     Mutant(
+        "strict-skips-ignores-a-module-skipped-at-collection",
+        "tests/test_guardrails.py::test_a_skip_at_collection_or_an_xfail_is_undeclared_too",
+        [("tests/strict_skips.py", "def pytest_collectreport(", "def _collectreport_unused(")],
+    ),
+    Mutant(
+        "strict-skips-ignores-an-xfail",
+        "tests/test_guardrails.py::test_a_skip_at_collection_or_an_xfail_is_undeclared_too",
+        [
+            (
+                "tests/strict_skips.py",
+                'if report.skipped or hasattr(report, "wasxfail"):',
+                'if report.skipped and not hasattr(report, "wasxfail"):',
+            )
+        ],
+    ),
+    Mutant(
         "codex-windows-runs-unsandboxed",
         "tests/runners/test_cli_specs.py::test_codex_on_windows_runs_in_the_elevated_sandbox",
         [(SPECS_, 'sandbox += ["-c", CODEX_WINDOWS_SANDBOX]', "sandbox += []")],

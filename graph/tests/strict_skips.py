@@ -53,11 +53,23 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 _SKIPPED: list[tuple[str, str]] = []  # this process's skips; pytest runs one session per process
 
 
+def _reason(report: pytest.TestReport | pytest.CollectReport) -> str:
+    if xfail := getattr(report, "wasxfail", None):
+        return f"xfail: {xfail}"
+    longrepr = report.longrepr
+    return longrepr[2] if isinstance(longrepr, tuple) else str(longrepr)
+
+
 def pytest_runtest_logreport(report: pytest.TestReport) -> None:
-    if report.skipped and not hasattr(report, "wasxfail"):
-        longrepr = report.longrepr
-        reason = longrepr[2] if isinstance(longrepr, tuple) else str(longrepr)
-        _SKIPPED.append((report.nodeid, reason))
+    # an xfail (failed as expected, or passed anyway) is a test allowed not to count: a skip by another name
+    if report.skipped or hasattr(report, "wasxfail"):
+        _SKIPPED.append((report.nodeid, _reason(report)))
+
+
+def pytest_collectreport(report: pytest.CollectReport) -> None:
+    # a module skipped while it is collected ran none of its tests
+    if report.skipped:
+        _SKIPPED.append((report.nodeid, _reason(report)))
 
 
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
