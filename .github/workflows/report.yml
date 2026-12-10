@@ -1,0 +1,27 @@
+name: report
+# A PR report may say "Ready to merge: yes" only beside a green CI run of the PR's head, every job in it (C46).
+# Its own workflow (C59): an edit of the PR text reruns this check only, and creates no check run named like
+# a ci.yml job, so a body edit can never show a red head as green.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: check the report against its CI run
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 scripts/check_report.py --online

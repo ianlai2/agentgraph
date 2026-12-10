@@ -1,0 +1,85 @@
+"""C46: a report may say "Ready to merge: yes" only beside a green full CI run of the PR's head."""
+
+import importlib.util
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+_spec = importlib.util.spec_from_file_location("check_report", ROOT / "scripts" / "check_report.py")
+assert _spec and _spec.loader
+check_report = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(check_report)
+
+HEAD = "a" * 40
+JOBS = [{"name": n, "conclusion": "success", "steps": [{"conclusion": "success"}]} for n in check_report.FULL_JOBS]
+
+
+def test_ready_without_a_full_run_is_refused():
+    # the original mistake: heads verified only by the fast Linux jobs, reported as ready
+    assert check_report.problems("**Ready to merge: yes**, CI green on Linux.")
+    assert check_report.problems("Ready to merge: no, because Windows hasn't run.") == []
+
+
+def test_ready_needs_the_heads_run_green_on_every_full_job():
+    body = "Full CI: run 123, all five jobs green.\n\nReady to merge: yes."
+    assert check_report.problems(body) == []  # offline: the line is there
+    run = {"head_sha": HEAD, "conclusion": "success", "path": ".github/workflows/ci.yml"}
+    assert check_report.problems(body, run, JOBS, HEAD) == []
+    assert check_report.problems(body, {**run, "head_sha": "b" * 40}, JOBS, HEAD)  # an older head
+    assert check_report.problems(body, {**run, "conclusion": "failure"}, JOBS, HEAD)
+    no_windows = [j for j in JOBS if j["name"] != "graph (windows-latest)"]
+    assert "windows" in " ".join(check_report.problems(body, run, no_windows, HEAD))  # a draft's fast run
+
+
+def test_only_the_verdict_line_counts():
+    # C49: the report explaining this rule quoted the phrase and was refused; a "no" verdict is what counts
+    body = 'The `report` job fails a report that says "Ready to merge: yes" without a run.\n\n**Ready to merge: no**, because Windows has not run.'
+    assert check_report.problems(body) == []
+    # the last verdict line wins, so an old "yes" left above a new "no" does not pass, nor the reverse
+    assert check_report.problems("Ready to merge: no\n\n**Ready to merge: yes**")
+    assert check_report.problems("Ready to merge: yes\n\nReady to merge: no") == []
+
+
+def test_a_run_must_be_the_one_cited_and_checked_against_a_known_head():
+    body = "Full CI: run 123, green.\n\nReady to merge: yes."
+    run = {"head_sha": HEAD, "conclusion": "success", "path": ".github/workflows/ci.yml"}
+    assert check_report.problems(body, run, JOBS, None)  # C49: no head to compare against is a refusal, not a pass
+    assert check_report.problems(body, {**run, "path": ".github/workflows/other.yml"}, JOBS, HEAD)
+    two = "Full CI: run 123.\nFull CI: run 456.\n\nReady to merge: yes."
+    assert check_report.problems(two)  # which run is the evidence must not be ambiguous
+    assert check_report.problems("See full CI: run 123 later.\n\nReady to merge: yes.")  # mid-sentence is no citation
+
+
+def test_ci_refuses_a_ready_report_it_cannot_check(monkeypatch, capsys):
+    # C49's class again: without a token, repo or head, main() fell back to the offline check and passed
+    for name in ("GITHUB_TOKEN", "GITHUB_REPOSITORY", "HEAD_SHA"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("PR_BODY", "Full CI: run 123, green.\n\nReady to merge: yes.")
+    assert check_report.main(["check_report.py", "--online"]) == 1
+    assert "cannot check" in capsys.readouterr().err
+    monkeypatch.setenv("PR_BODY", "Ready to merge: no, because Windows has not run.")
+    assert check_report.main(["check_report.py", "--online"]) == 0
+
+
+def test_ci_checks_reports_online():
+    ci = (ROOT / ".github" / "workflows" / "report.yml").read_text(encoding="utf-8")
+    assert "run: python3 scripts/check_report.py --online" in ci
+
+
+def test_a_job_that_ran_no_step_is_never_green():
+    """C59: on an edit of the PR text every job but the report was skipped, and showed green on the PR in
+    place of a red Windows leg. A job counts only with a step that ran and succeeded."""
+    body = "Full CI: run 123, green.\n\nReady to merge: yes."
+    run = {"head_sha": HEAD, "conclusion": "success", "path": ".github/workflows/ci.yml"}
+    for steps in ([], None, [{"conclusion": "skipped"}]):
+        jobs = [{**j, "steps": steps} if j["name"] == "graph (windows-latest)" else j for j in JOBS]
+        assert "windows" in " ".join(check_report.problems(body, run, jobs, HEAD)), steps
+
+
+def test_a_cancelled_or_timed_out_job_is_never_green():
+    """C54: the Windows job hit its time limit and the run ended "cancelled". Only "success" counts."""
+    body = "Full CI: run 123, green.\n\nReady to merge: yes."
+    run = {"head_sha": HEAD, "conclusion": "success", "path": ".github/workflows/ci.yml"}
+    for bad in ("cancelled", "timed_out", "skipped", "neutral", None):
+        jobs = [{**j, "conclusion": bad} if j["name"] == "graph (windows-latest)" else j for j in JOBS]
+        assert "windows" in " ".join(check_report.problems(body, run, jobs, HEAD)), bad
+    assert check_report.problems(body, {**run, "conclusion": "cancelled"}, JOBS, HEAD)
