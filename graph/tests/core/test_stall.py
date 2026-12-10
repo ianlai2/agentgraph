@@ -1,11 +1,10 @@
 """3.5 Quiet runs are reported as stalled; waiting on the human is not a stall."""
 
 import asyncio
-import threading
 
 from agentgraph.core import HUMAN, Node, RunnerError
 
-from .conftest import FnRunner, act, drive
+from .conftest import FnRunner, StepClock, act, drive
 
 
 def test_run_stalls_after_dead_lettering(make_orc):
@@ -19,20 +18,15 @@ def test_run_stalls_after_dead_lettering(make_orc):
 
 def test_waiting_on_the_human_is_not_a_stall(make_orc):
     # C78: the window began at the run's start, so a slow agent start (a Windows runner) used it up and the
-    # mutant that counts the human's message as no work survived. It now begins once the agent has asked.
-    asked = threading.Event()
-
-    def ask(i, c):
-        asked.set()
-        return act(send=[(HUMAN, "which dataset?")])
-
-    orc = make_orc([Node("a", FnRunner(ask), "", [HUMAN])])
-
-    async def watch(orc, run_id):
-        assert await asyncio.to_thread(asked.wait, 10)
-        await asyncio.sleep(orc.limits.stall_seconds * 10)
-        status = orc.store.db.execute("SELECT status FROM runs WHERE id=?", (run_id,)).fetchone()["status"]
-        assert status == "running"
-        orc.control.set_status(run_id, "cancelled")
-
-    assert drive(orc, "g", "a", during=watch)["status"] == "cancelled"
+    # mutant that counts the human's message as no work survived. C85: the window was real time too. Now the
+    # agent's call is handled directly, then the watchdog looks once, ten stall windows later on a step clock.
+    clock = StepClock()
+    orc = make_orc([Node("a", FnRunner(lambda i, c: act(send=[(HUMAN, "which dataset?")])), "", [HUMAN])], clock=clock)
+    run_id = orc.start_run("g", "a")
+    asyncio.run(orc._handle(orc.nodes["a"], orc._claim("a")))  # the agent asks the human; its action is applied
+    asked = orc.store.db.execute("SELECT status FROM messages WHERE run_id=? AND recipient=?", (run_id, HUMAN))
+    assert [m["status"] for m in asked] == ["queued"]  # waiting on the human, and nothing else is live
+    clock.advance(orc.limits.stall_seconds * 10)
+    orc._watch_once()
+    status = orc.store.db.execute("SELECT status FROM runs WHERE id=?", (run_id,)).fetchone()["status"]
+    assert status == "running"

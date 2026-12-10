@@ -1434,6 +1434,16 @@ MUTANTS += [
         "tests/core/test_leases.py::test_one_failed_renewal_while_the_lease_is_still_valid_does_not_cancel",
         [(ORC, "if t + every < valid_until:", "if False:")],
     ),
+    Mutant(  # C85: a failed renewal retried while the retry would land after the lease ran out
+        "a-failed-renewal-retried-past-the-lease",
+        "tests/core/test_leases.py::test_a_failed_renewal_is_retried_only_if_the_retry_lands_before_the_lease_runs_out",
+        [(ORC, "if t + every < valid_until:", "if t < valid_until:")],
+    ),
+    Mutant(  # C85: a heartbeat that renews late, still inside the lease, so no real-time test could see it
+        "the-heartbeat-renews-late",
+        "tests/core/test_leases.py::test_long_run_keeps_its_lease_and_runs_once",
+        [(ORC, "every = self.limits.lease_seconds / 3", "every = self.limits.lease_seconds / 2")],
+    ),
     Mutant(
         "mbx-restart-gives-back-the-crashed-attempt",
         "tests/core/test_mailbox_invariants.py::test_a_completion_from_before_a_restart_is_applied_at_most_once",
@@ -1728,8 +1738,8 @@ MUTANTS += [
         [
             (
                 ORC,
-                '"stalled",\n                        f"no pending messages',
-                '"failed",\n                        f"no pending messages',
+                '"stalled",\n                    f"no pending messages',
+                '"failed",\n                    f"no pending messages',
             )
         ],
     ),
@@ -2905,8 +2915,8 @@ MUTANTS += [
         [
             (
                 ORC,
-                '"stalled",\n                        f"no pending messages',
-                '"failed",\n                        f"no pending messages',
+                '"stalled",\n                    f"no pending messages',
+                '"failed",\n                    f"no pending messages',
             )
         ],
         platform="win32",
