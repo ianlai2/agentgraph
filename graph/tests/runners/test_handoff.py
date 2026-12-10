@@ -632,7 +632,7 @@ class _Box:
     def covers(self, checkout):
         return self._covers
 
-    def run(self, command, checkout_copy, *, timeout, cap, cancelled):
+    def run(self, command, checkout_copy, *, timeout, cap, cancelled, collect=None):
         from agentgraph.runners.procs import ProcResult
 
         return ProcResult(0, "ok\n", "", 0.1)

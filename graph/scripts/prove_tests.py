@@ -1837,6 +1837,99 @@ MUTANTS += [
         "tests/runners/test_sandbox.py::test_the_bases_files_are_read_from_the_ref_never_from_a_working_tree",
         [(SANDBOX_, '"show", f"{ref}:{path}"', '"show", f":{path}"')],
     ),
+    # gate isolation 3.5: a job node through a named backend, and what its isolation is recorded as
+    Mutant(
+        "a-sandboxed-job-reads-the-host-workdirs-metrics",
+        "tests/runners/test_job.py::test_a_job_through_a_sandbox_reads_its_metrics_from_the_sandbox_and_reports_its_identity",
+        [
+            (
+                JOB,
+                '            metrics = got.get("metrics")',
+                "            metrics = read_metrics(Path(ctx.workdir, self.metrics_file), Path(ctx.workdir))",
+            )
+        ],
+    ),
+    Mutant(
+        "a-job-reports-isolation-its-backend-does-not-cover",
+        "tests/runners/test_job.py::test_a_job_through_a_sandbox_reads_its_metrics_from_the_sandbox_and_reports_its_identity",
+        [
+            (
+                JOB,
+                "isolation = ident.key() if self.sandbox.covers(Path(ctx.workdir)) else None",
+                "isolation = ident.key()",
+            )
+        ],
+    ),
+    Mutant(
+        "a-sandboxed-job-reports-no-identity",
+        "tests/runners/test_job.py::test_a_job_through_a_sandbox_reads_its_metrics_from_the_sandbox_and_reports_its_identity",
+        [(JOB, '"job_isolation": isolation}', '"job_isolation": None}')],
+    ),
+    Mutant(
+        "a-gpu-job-runs-through-a-sandbox",
+        "tests/runners/test_job.py::test_a_gpu_job_cannot_run_through_a_sandbox",
+        [(JOB, "if sandbox is not None and gpus:", "if False:")],
+    ),
+    Mutant(
+        "the-podman-gate-never-collects-a-jobs-output",
+        "tests/runners/test_sandbox.py::test_a_job_reads_what_it_wrote_where_the_backend_ran_it",
+        [
+            (
+                SANDBOX_,
+                "                if collect is not None:  # 3.5: what a job wrote is only in the copy",
+                "                if False:  # 3.5: what a job wrote is only in the copy",
+            )
+        ],
+    ),
+    Mutant(
+        "the-podman-copy-keeps-a-private-checkouts-mode",
+        "tests/runners/test_sandbox.py::test_a_job_reads_what_it_wrote_where_the_backend_ran_it",
+        [(SANDBOX_, "            copy.chmod(0o755)\n", "")],
+        platform="posix",
+    ),
+    Mutant(
+        "the-host-gate-never-collects-a-jobs-output",
+        "tests/runners/test_sandbox.py::test_a_job_reads_what_it_wrote_where_the_backend_ran_it",
+        [
+            (
+                SANDBOX_,
+                "        if collect is not None:  # 3.5: what a job wrote, read where it ran",
+                "        if False:  # 3.5: what a job wrote, read where it ran",
+            )
+        ],
+    ),
+    Mutant(
+        "any-identity-a-job-reports-counts",
+        "tests/runners/test_job.py::test_a_job_is_recorded_not_isolated_unless_its_backends_identity_is_a_recorded_entry",
+        [
+            (
+                ORC,
+                "return ident if ident in {e.key for e in ISOLATED_GATES} else JOB_NOT_ISOLATED",
+                "return ident or JOB_NOT_ISOLATED",
+            )
+        ],
+    ),
+    Mutant(
+        "a-job-is-not-labelled-by-the-orchestrator",
+        "tests/runners/test_job.py::test_a_job_is_recorded_not_isolated_unless_its_backends_identity_is_a_recorded_entry",
+        [(ORC, '            meta["job_isolation"] = self._job_isolation(meta)', "            pass")],
+    ),
+    Mutant(
+        "a-runner-that-is-not-a-job-records-isolation",
+        "tests/core/test_run_records.py::test_record_has_the_d5_columns",
+        [(ORC, '            meta.pop("job_isolation", None)', "            pass")],
+    ),
+    Mutant(
+        "an-old-records-database-gets-no-job-column",
+        "tests/core/test_run_records.py::test_a_records_database_from_before_job_isolation_gains_its_column",
+        [
+            (
+                "agentgraph/core/records.py",
+                '        if "job_isolation" not in {r["name"]',
+                '        if False and "job_isolation" not in {r["name"]',
+            )
+        ],
+    ),
     # gate isolation 2.4: the dependency cache's build, its mount and the lockfile it covers
     Mutant(
         "cache-build-installs-sdists",

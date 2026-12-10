@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import platform
 import subprocess
 import sys
@@ -44,7 +45,7 @@ class _Recording:
     def covers(self, checkout) -> bool:
         return True
 
-    def run(self, command, checkout_copy, *, timeout, cap, cancelled):
+    def run(self, command, checkout_copy, *, timeout, cap, cancelled, collect=None):
         self.calls.append((list(command), Path(checkout_copy), timeout, cap))
         return self.result
 
@@ -337,3 +338,42 @@ def test_the_bases_files_are_read_from_the_ref_never_from_a_working_tree(tmp_pat
     assert base_file(repo, "main", "uv.lock") == b"base\n"
     with pytest.raises(RunnerError):
         base_file(repo, "main", "missing.lock")
+
+
+# --- 3.5: a job node through the same backends
+
+
+class _WritingPodman(_Podman):
+    """A container whose job writes its metrics into the copy it was given, as a real one would."""
+
+    def run(self, argv, **kw):
+        res = super().run(argv, **kw)
+        src = next(a.split("src=")[1].split(",")[0] for a in argv if a.startswith("type=bind,src="))
+        self.copy_mode = Path(src).stat().st_mode & 0o777
+        Path(src, "metrics.json").write_text('{"acc": 0.5}')
+        return res
+
+
+def test_a_job_reads_what_it_wrote_where_the_backend_ran_it(tmp_path):
+    """Gate isolation 3.5: a job through the podman backend gets the metrics it wrote in the copy, read before
+    the copy is removed, and reports the backend's identity; through the host backend, the ones it wrote in
+    its workdir."""
+    from agentgraph.runners.job import JobRunner
+
+    from .conftest import inp
+
+    co = _checkout(tmp_path)
+    co.chmod(0o700)  # a workdir from `mktemp -d`: its copy, once handed to the container's user, must stay readable
+    state = str(tmp_path / "state")
+    pm = _WritingPodman()
+    job = JobRunner(["python", "train.py"], "analyst", sandbox=PodmanSandbox(call=pm.call, run=pm.run))
+    res = job.run(inp(), RunContext("r", "trainer", workdir=str(co), state_dir=state))
+    assert json.loads(res.action["send"][0]["content"])["metrics"] == {"acc": 0.5}
+    assert res.meta["job_isolation"] == PodmanSandbox(call=pm.call, run=pm.run).identity().key()
+    assert not (co / "metrics.json").exists(), "the job wrote the checkout, not its copy"
+    # the host reads the copy after the container's user owns it (G4's class); Windows reports 0o777 here
+    assert pm.copy_mode & 0o055 == 0o055, f"the copy is {oct(pm.copy_mode)}: the host cannot read it back"
+    write = "import json; json.dump({'acc': 0.7}, open('metrics.json', 'w'))"
+    host = JobRunner([sys.executable, "-c", write], "analyst", sandbox=HostSandbox())
+    res = host.run(inp(), RunContext("r", "trainer", workdir=str(co), state_dir=state))
+    assert json.loads(res.action["send"][0]["content"])["metrics"] == {"acc": 0.7}

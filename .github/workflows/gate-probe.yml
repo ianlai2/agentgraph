@@ -106,3 +106,25 @@ jobs:
           copies=$(ls "$TMPDIR" | grep -c '^agentgraph-gate-' || true)
           echo "- after a timed-out gate: containers left: ${left:-none}; copies left: $copies" | tee -a "$GITHUB_STEP_SUMMARY"
           test -z "$left" && test "$copies" -eq 0
+      - name: a job through the podman gate gets back the metrics it wrote and leaves no container and no copy
+        working-directory: graph
+        run: |
+          export TMPDIR="$(mktemp -d)"
+          work="$(mktemp -d -p "$RUNNER_TEMP")"
+          uv run -q python - "$work" <<'PY'
+          import json, sys
+          from agentgraph.core.types import AgentInput, RunContext
+          from agentgraph.runners.job import JobRunner
+          from agentgraph.runners.sandbox import PodmanSandbox
+          write = "import json; json.dump({'acc': 0.5}, open('metrics.json', 'w'))"
+          job = JobRunner(["python", "-c", write], "analyst", timeout=120, sandbox=PodmanSandbox())
+          inp = AgentInput("probe", "job", "trainer", "", [], {}, ["analyst"], False)
+          res = job.run(inp, RunContext("probe", "trainer", workdir=sys.argv[1], state_dir=sys.argv[1] + "-state"))
+          metrics = json.loads(res.action["send"][0]["content"])["metrics"]
+          print("metrics:", metrics, "; identity:", res.meta["job_isolation"])
+          assert metrics == {"acc": 0.5}, metrics
+          PY
+          left=$(podman ps -a --filter name=agentgraph-gate- --format '{{.Names}}')
+          copies=$(ls "$TMPDIR" | grep -c '^agentgraph-gate-' || true)
+          echo "- a job through the podman gate: metrics read back from its copy; containers left: ${left:-none}; copies left: $copies" | tee -a "$GITHUB_STEP_SUMMARY"
+          test -z "$left" && test "$copies" -eq 0 && test ! -e "$work/metrics.json"

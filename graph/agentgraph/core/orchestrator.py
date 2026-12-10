@@ -84,6 +84,11 @@ ISOLATED_GATES: frozenset[GateEntry] = frozenset()
 GATE_ISOLATED_PASS = "pass (isolated)"
 GATE_NOT_ISOLATED = "inconclusive (gate not isolated)"
 GATE_DOGFOOD = "inconclusive (gate not isolated), accepted for dogfood"
+# Gate isolation 3.5: a job node runs agent-written code as a gate does. Its run record names the identity
+# its backend reported only when that identity is a recorded entry; any other job, a failed or local one
+# included, is "job not isolated". A record only: it changes neither what a job needs (--allow-full) nor
+# how a run ends.
+JOB_NOT_ISOLATED = "job not isolated"
 DOGFOOD_END = f"[{GATE_DOGFOOD}]"
 PASSABLE = ("pass", GATE_ISOLATED_PASS, GATE_NOT_ISOLATED, GATE_DOGFOOD, *NO_GATE_RAN)  # gates a final may follow
 
@@ -465,6 +470,10 @@ class Orchestrator:
             self._inflight.discard(ctx)
         wall = time.monotonic() - t0
         meta.setdefault("vendor", getattr(node.runner, "vendor", None))
+        if getattr(node.runner, "reports_job_isolation", False):  # what a job's isolation counts as (3.5)
+            meta["job_isolation"] = self._job_isolation(meta)
+        else:  # only a job's is recorded
+            meta.pop("job_isolation", None)
 
         woken: set[str] = set()
         hops = run["hops"]
@@ -679,6 +688,11 @@ class Orchestrator:
         if meta.get("gate_isolation") in {e.key for e in ISOLATED_GATES}:
             return GATE_ISOLATED_PASS
         return GATE_DOGFOOD if self.limits.dogfood else GATE_NOT_ISOLATED
+
+    def _job_isolation(self, meta: dict) -> str:
+        """Gate isolation 3.5: the identity a job's backend reported, only if it is a recorded entry's."""
+        ident = meta.get("job_isolation")
+        return ident if ident in {e.key for e in ISOLATED_GATES} else JOB_NOT_ISOLATED
 
     def _await_acceptance(self, run_id: str, final: str) -> None:
         """Stop the run and ask the human whether to accept it: nothing is claimed while it waits, and only

@@ -68,7 +68,14 @@ class GateSandbox(Protocol):
     def covers(self, checkout: Path) -> bool: ...
 
     def run(
-        self, command: Sequence[str], checkout_copy: Path, *, timeout: float, cap: int, cancelled: Callable[[], bool]
+        self,
+        command: Sequence[str],
+        checkout_copy: Path,
+        *,
+        timeout: float,
+        cap: int,
+        cancelled: Callable[[], bool],
+        collect: Callable[[Path], None] | None = None,
     ) -> ProcResult: ...
 
 
@@ -83,10 +90,17 @@ class HostSandbox:
         return True  # nothing to cover; its identity is never an entry
 
     def run(
-        self, command: Sequence[str], checkout_copy: Path, *, timeout: float, cap: int, cancelled: Callable[[], bool]
+        self,
+        command: Sequence[str],
+        checkout_copy: Path,
+        *,
+        timeout: float,
+        cap: int,
+        cancelled: Callable[[], bool],
+        collect: Callable[[Path], None] | None = None,
     ) -> ProcResult:
         with tempfile.TemporaryDirectory(prefix="agentgraph-gate-") as home:
-            return run_tree(
+            res = run_tree(
                 list(command),
                 cwd=str(checkout_copy),
                 env=gate_env(home),
@@ -94,6 +108,9 @@ class HostSandbox:
                 cancelled=cancelled,
                 cap=cap,
             )
+        if collect is not None:  # 3.5: what a job wrote, read where it ran
+            collect(checkout_copy)
+        return res
 
 
 # Docker Hub's `python:3.12-slim` index on 2026-12-10, read through Google's mirror of Docker Hub (Docker Hub
@@ -211,12 +228,22 @@ class PodmanSandbox:
         return [*flags, self.image, *command]
 
     def run(
-        self, command: Sequence[str], checkout_copy: Path, *, timeout: float, cap: int, cancelled: Callable[[], bool]
+        self,
+        command: Sequence[str],
+        checkout_copy: Path,
+        *,
+        timeout: float,
+        cap: int,
+        cancelled: Callable[[], bool],
+        collect: Callable[[Path], None] | None = None,
     ) -> ProcResult:
         name = f"agentgraph-gate-{secrets.token_hex(6)}"
         with tempfile.TemporaryDirectory(prefix="agentgraph-gate-") as scratch:
             copy = Path(scratch, "work")
             shutil.copytree(checkout_copy, copy, symlinks=True, ignore=shutil.ignore_patterns(".git"))
+            # 3.5: once the container's user owns the copy, the host reads a job's output back from it; a
+            # checkout made private (0700) would lock it out. The scratch folder above stays private.
+            copy.chmod(0o755)
             try:
                 self._call([self.podman, "unshare", "chown", "-R", GATE_USER, str(copy)])
                 res = self._run(
@@ -228,6 +255,8 @@ class PodmanSandbox:
                 )
                 if self.keep is not None:
                     self.keep(copy)
+                if collect is not None:  # 3.5: what a job wrote is only in the copy, read before it goes
+                    collect(copy)
                 return res
             finally:
                 # Killing the client on a timeout leaves the container to its monitor; remove it by name. The
