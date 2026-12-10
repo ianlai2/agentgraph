@@ -74,3 +74,4 @@
 - Gap: a sandboxed job has no orphan record. The backend owns its process, and a container whose client died is left to podman's monitor until removed by name; recovering one after the orchestrator dies is not built. A job outside a proven backend is recorded "job not isolated" in any case.
 - The template's `ExperimentJob` can take the same interface (`GateSandbox`, with `collect`); its declaration is the template's to change, not this repo's.
 - 3.5 is ticked only once the `gate-probe` run on the hosted runner shows the real job step green.
+- 3.5 proven on the hosted runner: the `gate-probe` workflow's run 48656885973 at 2a54ac9 (attempt 1, success); a real job through the rootless podman gate, from a private workdir, read back the metrics it wrote and left no container and no copy. The ci run at the same head was green on attempt 1. 3.5 ticked.

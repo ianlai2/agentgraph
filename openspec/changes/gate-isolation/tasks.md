@@ -21,7 +21,7 @@ Nothing here starts before the proposal is reviewed. Each task is test-first wit
 - [x] 3.2 `ISOLATED_GATES` entries become records naming the backend identity, the probe version, the CI run and the commit. At gate time the backend's `identity()` must match an entry or the gate is "inconclusive (gate not isolated)".
 - [x] 3.3 `tests/test_gate_reads.py`: the sandboxed gate adds no host read beyond the listed ones.
 - [ ] 3.4 The probe job runs the base's probe, mutants and workflow; a PR that adds an entry and changes any of them names each change under its heading, and its entry waits for a run of the base's probe.
-- [ ] 3.5 A job node runs through a named backend; a job outside a proven backend is recorded as "job not isolated". The template's `ExperimentJob` can use the same interface.
+- [x] 3.5 A job node runs through a named backend; a job outside a proven backend is recorded as "job not isolated". The template's `ExperimentJob` can use the same interface.
 - [ ] 3.6 The first entry lands in its own PR with the probe evidence in its body; the owner reviews it. Nothing here answers a human gate.
 
 ## 4. Docs
