@@ -92,6 +92,7 @@ class _Podman:
         self.ran: list[list[str]] = []
         self.work_at_run: list[set[str]] = []
         self.calls_before_run = -1
+        self.in_modes = (0, 0)
 
     def call(self, argv: list[str]) -> tuple[int, str]:
         self.calls.append(list(argv))
@@ -111,6 +112,10 @@ class _Podman:
     def run(self, argv, *, cwd=None, env=None, timeout=None, cancelled=None, cap=0, **_):
         self.ran.append(list(argv))
         self.calls_before_run = len(self.calls)
+        for a in argv:
+            if a.startswith("type=bind,src=") and ",dst=/in," in a + ",":
+                d = Path(a.split("src=")[1].split(",")[0])
+                self.in_modes = (d.stat().st_mode & 0o777, (d / "requirements.txt").stat().st_mode & 0o777)
         src = next(a.split("src=")[1].split(",")[0] for a in argv if a.startswith("type=bind,src="))
         self.work_at_run.append({p.name for p in Path(src).iterdir()})
         if self.run_raises:
@@ -231,6 +236,9 @@ def test_the_cache_is_built_from_wheels_only_with_hashes_and_no_host_mounts_but_
     assert "--network" not in flags, "the build needs the registries; it is the gate that has no network"
     env = dict(flags[i + 1].split("=", 1) for i, f in enumerate(flags) if f == "--env")
     assert env == FIXED_ENV
+    dir_mode, file_mode = pm.in_modes
+    # the container's user owns nothing on the host, so it reads the requirements as "other" (G4)
+    assert dir_mode & 0o005 == 0o005 and file_mode & 0o004, (oct(dir_mode), oct(file_mode))
     script = argv[-1]
     for part in ("--require-hashes", "--no-deps", "--only-binary=:all:", "-r /in/requirements.txt"):
         assert part in script, part

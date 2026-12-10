@@ -1735,6 +1735,12 @@ MUTANTS += [
         [(SANDBOX_, "                if self.keep is not None:\n                    self.keep(copy)\n", "")],
         platform="posix",
     ),
+    Mutant(  # G4: the cache's input is unreadable to the container's user
+        "the-cache-input-is-private",
+        "tests/runners/test_sandbox.py::test_the_cache_is_built_from_wheels_only_with_hashes_and_no_host_mounts_but_its_output",
+        [(SANDBOX_, "        Path(scratch).chmod(0o755)\n", "")],
+        platform="posix",
+    ),
     # D4: the identity pins the command line and names a substituted engine; a cache counts only if built
     Mutant(
         "identity-ignores-the-command-line",

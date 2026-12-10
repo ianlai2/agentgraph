@@ -91,3 +91,18 @@ jobs:
           rc=0; uv run -q python scripts/gate_probe.py --backend podman --cache "$cache" "$root" > podman-cache.json 2>/dev/null || rc=$?
           python3 -c "import json; d=json.load(open('podman-cache.json')); print('podman gate with the cache:', d['result'], '; reached:', ', '.join(d['reached']) or 'none', '; inconclusive because:', '; '.join(d['why']) or 'n/a')" | tee -a "$GITHUB_STEP_SUMMARY"
           test "$rc" -eq 0 && test "$(python3 -c "import json; print(json.load(open('podman-cache.json'))['result'])")" = clean
+      - name: a podman gate that outlives its timeout leaves no container and no copy
+        working-directory: graph
+        run: |
+          export TMPDIR="$(mktemp -d)"
+          uv run -q python - <<'PY'
+          from pathlib import Path
+          from agentgraph.runners.sandbox import PodmanSandbox
+          r = PodmanSandbox().run(["sleep", "60"], Path("tests"), timeout=2, cap=4096, cancelled=lambda: False)
+          print("timed out:", r.timed_out, "exit:", r.returncode)
+          assert r.timed_out
+          PY
+          left=$(podman ps -a --filter name=agentgraph-gate- --format '{{.Names}}')
+          copies=$(ls "$TMPDIR" | grep -c '^agentgraph-gate-' || true)
+          echo "- after a timed-out gate: containers left: ${left:-none}; copies left: $copies" | tee -a "$GITHUB_STEP_SUMMARY"
+          test -z "$left" && test "$copies" -eq 0

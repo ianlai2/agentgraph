@@ -261,6 +261,9 @@ def build_cache(
     out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="agentgraph-cache-") as scratch:
         (Path(scratch) / "requirements.txt").write_bytes(requirements)
+        # G4: the container's user owns nothing here, so it reads as "other"; the mount is read-only anyway.
+        Path(scratch).chmod(0o755)
+        (Path(scratch) / "requirements.txt").chmod(0o644)
         call([podman, "unshare", "chown", "-R", GATE_USER, str(out)])
         argv = [
             podman, "run", "--rm", "--name", name, "--http-proxy=false",
