@@ -3,8 +3,9 @@ name: ci
 # - push runs only for main; pull requests run once per push, and a newer push cancels the older run.
 # - Every job runs on every PR push, drafts included, the Windows leg among them: the repo is public, so
 #   standard runners cost nothing, and a Windows-only failure must show on the push that made it (C46, C50).
-# - A push that changes only documentation (`openspec/**`, `*.md` outside graph/, features/ and the
-#   instruction and skill files the repo tests read) skips the code jobs; openspec and the repo tests still run.
+# - A PR whose changes against its base are only documentation (`openspec/**`, `*.md` outside graph/,
+#   features/ and the instruction and skill files the repo tests read) skips the code jobs; openspec and the
+#   repo tests still run. The range is always the PR's base, never the last push (C61); main always runs them.
 # - An edit of the PR text never runs this workflow (C59): its skipped jobs carried the real jobs' names and
 #   replaced a red head's results on the PR. The report check is its own workflow, report.yml.
 on:
@@ -34,20 +35,15 @@ jobs:
       - id: decide
         env:
           EVENT: ${{ github.event_name }}
-          ACTION: ${{ github.event.action }}
-          PUSH_BEFORE: ${{ github.event.before }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
-          PR_BEFORE: ${{ github.event.before }}
           HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
-          # What changed in this push: the pushed range, or the whole PR when it is opened or reopened.
-          if [ "$EVENT" = push ]; then base="$PUSH_BEFORE"
-          elif [ "$ACTION" = synchronize ]; then base="$PR_BEFORE"
-          else base="$PR_BASE"; fi
+          # What changed: for a pull request, everything since its base, on every event (C61: the range of
+          # the last push alone let a docs-only push, which cancels the code push's run, leave the head with
+          # no code run). A push to main always runs the code jobs, for the same reason.
           code=true
-          if [ -n "$base" ] && [ "$base" != 0000000000000000000000000000000000000000 ] \
-             && git cat-file -e "$base^{commit}" 2>/dev/null; then
-            files=$(git diff --name-only "$base" "$HEAD")
+          if [ "$EVENT" = pull_request ] && [ -n "$PR_BASE" ] && git cat-file -e "$PR_BASE^{commit}" 2>/dev/null; then
+            files=$(git diff --name-only "$PR_BASE" "$HEAD")
             echo "changed:"; echo "$files"
             code=false
             while IFS= read -r f; do

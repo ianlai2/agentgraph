@@ -5,18 +5,26 @@ C48: Actions stopped when the minutes ran out, so superseded runs are cancelled 
 public, so standard runners cost nothing), so a Windows-only failure shows on the push that made it
 (C46, C50). C59: an edit of the PR text ran ci.yml with every job but `report` skipped, and those skipped
 check runs, named like the real jobs, replaced a red head's results on the PR; so the report check is its
-own workflow and ci.yml never runs on an edit. Each rule has a mutant below: the workflows with that rule
-broken must fail it.
+own workflow and ci.yml never runs on an edit. C61: a PR push took its changed files from the previous
+push, so a docs-only push right after a code push (which cancels the code push's run) left the head with
+no code run; the changes job's real script is now run here on a git history that does exactly that. Each
+rule has a mutant below: the workflows with that rule broken must fail it.
 """
 
 from __future__ import annotations
 
 import copy
+import functools
+import os
+import re
+import shutil
+import subprocess
+import tempfile
 from collections.abc import Callable
+from pathlib import Path
 
 import pytest
 import yaml
-
 from conftest import ROOT
 
 CI = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
@@ -39,6 +47,117 @@ def _on(wf: dict) -> dict:
 
 def _runs(job: dict) -> str:
     return "\n".join(str(s.get("run", "")) for s in (job or {}).get("steps") or [])
+
+
+EXPR = re.compile(r"\$\{\{\s*(.*?)\s*\}\}")
+
+
+class _Unknown(Exception):
+    pass
+
+
+def _resolve(value: str, ctx: dict[str, str]) -> str:
+    """The step's env value with each `${{ a || b }}` replaced; a name the test does not model is refused."""
+
+    def one(m: re.Match) -> str:
+        for name in (n.strip() for n in m.group(1).split("||")):
+            if name not in ctx:
+                raise _Unknown(name)
+            if ctx[name]:
+                return ctx[name]
+        return ""
+
+    return EXPR.sub(one, value)
+
+
+def _git(repo: Path, *args: str) -> str:
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "HOME": str(repo),
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_AUTHOR_NAME": "t",
+        "GIT_AUTHOR_EMAIL": "t@example.invalid",
+        "GIT_COMMITTER_NAME": "t",
+        "GIT_COMMITTER_EMAIL": "t@example.invalid",
+    }
+    return subprocess.run(["git", *args], cwd=repo, env=env, check=True, capture_output=True, text=True).stdout.strip()
+
+
+@functools.cache
+def _history() -> tuple[Path, dict[str, str]]:
+    """base, then a commit that changes code, then one that changes only docs (C61's order of pushes)."""
+    repo = Path(tempfile.mkdtemp(prefix="ci-history-"))
+    _git(repo, "init", "-q")
+    shas = {}
+    for name, path, text in (
+        ("base", "graph/a.py", "x = 1\n"),
+        ("code", "graph/a.py", "x = 2\n"),
+        ("docs", "openspec/n.md", "n\n"),
+    ):
+        (repo / path).parent.mkdir(parents=True, exist_ok=True)
+        (repo / path).write_text(text, encoding="utf-8")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", name)
+        shas[name] = _git(repo, "rev-parse", "HEAD")
+    return repo, shas
+
+
+def decide(wf: dict, event: str, before: str, base: str, head: str) -> str:
+    """Run the changes job's own decide step for one event and return what it says about code."""
+    steps = ((wf.get("jobs") or {}).get("changes") or {}).get("steps") or []
+    step = next((s for s in steps if s.get("id") == "decide"), None)
+    if not step or "run" not in step:
+        return "no decide step"
+    if not shutil.which("bash") or not shutil.which("git"):
+        return "bash and git are needed to run the decide step"
+    repo, _ = _history()
+    ctx = {
+        "github.event_name": event,
+        "github.event.action": "synchronize" if event == "pull_request" else "",
+        "github.event.before": before,
+        "github.event.pull_request.base.sha": base if event == "pull_request" else "",
+        "github.event.pull_request.head.sha": head if event == "pull_request" else "",
+        "github.sha": head,
+    }
+    try:
+        env = {k: _resolve(str(v), ctx) for k, v in (step.get("env") or {}).items()}
+    except _Unknown as e:
+        return f"unmodelled expression {e}"
+    out = repo / "github-output"
+    out.write_text("", encoding="utf-8")
+    env.update(
+        PATH=os.environ.get("PATH", ""), GITHUB_OUTPUT=str(out), GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull
+    )
+    r = subprocess.run(
+        ["bash", "-eo", "pipefail", "-c", step["run"]], cwd=repo, env=env, capture_output=True, text=True
+    )
+    if r.returncode:
+        return f"exit {r.returncode}"
+    found = re.findall(r"^code=(\w+)$", out.read_text(encoding="utf-8"), re.MULTILINE)
+    return found[-1] if found else "no code output"
+
+
+def range_problems(wf: dict) -> list[str]:
+    """C61, on the changes job's real script: what it decides for each order of pushes."""
+    _, sha = _history()
+    out = []
+    got = decide(wf, "pull_request", before=sha["code"], base=sha["base"], head=sha["docs"])
+    if got != "true":
+        out.append(
+            "a PR push must take its changed files from the PR base: a docs-only push right after a code push "
+            f"must still run the code jobs (C61; got code={got})"
+        )
+    got = decide(wf, "pull_request", before=sha["code"], base=sha["code"], head=sha["docs"])
+    if got != "false":
+        out.append(f"a PR that changes only docs against its base must skip the code jobs (got code={got})")
+    got = decide(wf, "push", before=sha["code"], base="", head=sha["docs"])
+    if got != "true":
+        out.append(
+            "a push to main must always run the code jobs: a newer push cancels the older run, so the pushed "
+            f"range alone can leave main's head with no code run (C61; got code={got})"
+        )
+    return out
 
 
 def problems(both: dict) -> list[str]:
@@ -84,6 +203,8 @@ def problems(both: dict) -> list[str]:
             out.append(f"nothing may depend on {word!r}: every PR push runs every job")
     if DOCS_ONLY not in _runs(jobs.get("changes")):
         out.append("a docs-only push must skip the code jobs (the changes job's case on openspec/* and *.md)")
+    if "changes" in jobs:
+        out += range_problems(wf)
     if (jobs.get("openspec") or {}).get("if"):
         out.append("openspec must run on every push, docs-only included")
     for name in EVERY_JOB:
@@ -92,7 +213,9 @@ def problems(both: dict) -> list[str]:
         elif "timeout-minutes" not in jobs[name]:
             out.append(f"job {name} needs timeout-minutes")
         elif jobs[name]["timeout-minutes"] < MARGIN * MEASURED.get(name, 0):
-            out.append(f"job {name}: timeout {jobs[name]['timeout-minutes']} min is under {MARGIN}x its measured {MEASURED[name]} min")
+            out.append(
+                f"job {name}: timeout {jobs[name]['timeout-minutes']} min is under {MARGIN}x its measured {MEASURED[name]} min"
+            )
     return out
 
 
@@ -116,6 +239,23 @@ def _set(path: list, value, where: str = "ci") -> Callable[[dict], None]:
     return mutate
 
 
+def _decide_env(name: str, value: str) -> Callable[[dict], None]:
+    def mutate(both: dict) -> None:
+        for step in both["ci"]["jobs"]["changes"]["steps"]:
+            if step.get("id") == "decide":
+                step["env"][name] = value
+
+    return mutate
+
+
+def _both(*mutations: Callable[[dict], None]) -> Callable[[dict], None]:
+    def mutate(both: dict) -> None:
+        for m in mutations:
+            m(both)
+
+    return mutate
+
+
 def _edit_runs(job: str, old: str, new: str, where: str = "ci") -> Callable[[dict], None]:
     def mutate(both: dict) -> None:
         for step in both[where]["jobs"][job]["steps"]:
@@ -135,15 +275,27 @@ MUTANTS: dict[str, Callable[[dict], None]] = {
     "report-workflow-runs-a-ci-job": _set(["jobs", "graph"], {"runs-on": "ubuntu-latest"}, "report"),
     "no-cancel": _set(["concurrency", "cancel-in-progress"], False),
     "group-without-ref": _set(["concurrency", "group"], "${{ github.workflow }}"),
-    "windows-only-sometimes": _set(["jobs", "graph", "strategy", "matrix", "os"], "${{ fromJSON(needs.changes.outputs.os) }}"),
+    "windows-only-sometimes": _set(
+        ["jobs", "graph", "strategy", "matrix", "os"], "${{ fromJSON(needs.changes.outputs.os) }}"
+    ),
     "linux-only": _set(["jobs", "graph", "strategy", "matrix", "os"], ["ubuntu-latest"]),
     "vendored-gated-on-full": _set(
         ["jobs", "vendored", "if"], "needs.changes.outputs.code == 'true' && needs.changes.outputs.full == 'true'"
     ),
     "docker-on-docs-only-pushes": _set(["jobs", "docker", "if"], _DELETE),
-    "draft-gate-back": _set(["jobs", "graph", "if"], "needs.changes.outputs.code == 'true' && !github.event.pull_request.draft"),
+    "draft-gate-back": _set(
+        ["jobs", "graph", "if"], "needs.changes.outputs.code == 'true' && !github.event.pull_request.draft"
+    ),
     "label-gate-back": _set([ON, "pull_request", "types"], ["opened", "synchronize", "reopened", "edited", "labeled"]),
     "docs-only-runs-the-code-jobs": _edit_runs("changes", DOCS_ONLY, ""),
+    # C61: the original mistake, a PR push's range taken from the previous push
+    "pr-range-from-the-previous-push": _decide_env("PR_BASE", "${{ github.event.before }}"),
+    # C61's sweep: a push to main deciding from its pushed range alone
+    "push-skips-code-on-a-docs-push": _both(
+        _decide_env("PR_BASE", "${{ github.event.pull_request.base.sha || github.event.before }}"),
+        _edit_runs("changes", '[ "$EVENT" = pull_request ] && ', ""),
+    ),
+    "docs-pr-runs-the-code-jobs": _edit_runs("changes", "code=false", "code=true"),
     "openspec-skipped-on-docs": _set(["jobs", "openspec", "if"], "needs.changes.outputs.code == 'true'"),
     "report-offline": _edit_runs("report", " --online", "", "report"),
     "report-job-gone": _set(["jobs", "report"], _DELETE, "report"),
