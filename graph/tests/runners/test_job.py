@@ -13,7 +13,7 @@ import pytest
 
 from agentgraph.core import BudgetExceeded, Node, RunContext, RunnerError
 from agentgraph.runners import job as job_mod
-from agentgraph.runners.job import JobRunner, kill_orphan, record_path
+from agentgraph.runners.job import JobRunner, LocalBackend, kill_orphan, record_path
 from agentgraph.runners.procs import pid_alive
 from agentgraph.runners.scripted import ScriptedRunner
 from tests.core.conftest import drive, records
@@ -112,10 +112,10 @@ def test_a_job_whose_last_charge_spends_the_budget_is_over_it(tmp_path):
         job.run(inp(), SpentContext("r", "trainer", workdir=str(tmp_path), state_dir=str(tmp_path / "state")))
 
 
-class _FailingBackend:
+class _FailingBackend(LocalBackend):
     name = "failing"
 
-    def run(self, *a, **k):
+    def run(self, *a, **k):  # pyright: ignore[reportIncompatibleMethodOverride]
         raise RuntimeError("the backend failed")
 
 
