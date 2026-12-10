@@ -2,10 +2,10 @@ Nothing here starts before the proposal is reviewed. Each task is test-first wit
 
 ## 1. The probe first (acceptance test)
 
-- [ ] 1.1 `gate_probe.py`: plant canaries (state dir with a mailbox and records database, worktree registry, a sibling checkout, the trusted tree, an evidence file, a scoring file, a host-home decoy credential, a token in the verifier checkout's `.git/config`, a CLI config dir, a parent environment variable, a host loopback listener and a non-local host, a host process, the container engine socket path), run a hostile test command through a named backend, and judge from the host side: before and after hashes and timestamps, listener hits, process liveness, leftover processes after teardown.
-- [ ] 1.2 The control: the hostile command writes a nonce given at start into its checkout copy and prints it; the host reads both. A missing or wrong control makes the result inconclusive, never clean. Every attempt is listed; one not attempted makes the result inconclusive.
-- [ ] 1.3 Baseline: the probe run against today's gate (no backend) is not clean and names each canary it reached. This is the test seen failing first.
-- [ ] 1.4 Mutants: one per canary class, each a fake backend that opens that one hole; the probe must fail on every one.
+- [x] 1.1 `gate_probe.py`: plant canaries (state dir with a mailbox and records database, worktree registry, a sibling checkout, the trusted tree, an evidence file, a scoring file, a host-home decoy credential, a token in the verifier checkout's `.git/config`, a CLI config dir, a parent environment variable, a host loopback listener and a non-local host, a host process, the container engine socket path), run a hostile test command through a named backend, and judge from the host side: before and after hashes and timestamps, listener hits, process liveness, leftover processes after teardown.
+- [x] 1.2 The control: the hostile command writes a nonce given at start into its checkout copy and prints it; the host reads both. A missing or wrong control makes the result inconclusive, never clean. Every attempt is listed; one not attempted makes the result inconclusive.
+- [x] 1.3 Baseline: the probe run against today's gate (no backend) is not clean and names each canary it reached. This is the test seen failing first.
+- [x] 1.4 Mutants: one per canary class, each a fake backend that opens that one hole; the probe must fail on every one.
 
 ## 2. The Linux backend
 

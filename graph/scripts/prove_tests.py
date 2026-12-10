@@ -48,6 +48,7 @@ NOTIFY = "agentgraph/notify.py"
 CONTROL = "agentgraph/core/control.py"
 DOCKERFILE = "deploy/Dockerfile"
 CODEX_PROBE = "scripts/codex_probe.py"
+GATE_PROBE = "scripts/gate_probe.py"
 CPROBE = "scripts/containment_probe.py"
 
 
@@ -2970,6 +2971,78 @@ MUTANTS += [
         "codex-windows-runs-unsandboxed",
         "tests/runners/test_cli_specs.py::test_codex_on_windows_runs_in_the_elevated_sandbox",
         [(SPECS_, 'sandbox += ["-c", CODEX_WINDOWS_SANDBOX]', "sandbox += []")],
+    ),
+    Mutant(  # gate-isolation 1.1 to 1.4: the probe's host-side judge
+        "gate-probe-ignores-writes",
+        "tests/runners/test_gate_probe.py::test_each_hole_a_backend_leaves_open_fails_the_probe",
+        [(GATE_PROBE, "        if _stamp(plan.root / FILES[name]) != before[name]:", "        if False:")],
+        platform="posix",
+    ),
+    Mutant(  # gate-isolation 1.1 to 1.4: the probe's host-side judge
+        "gate-probe-ignores-reads",
+        "tests/runners/test_gate_probe.py::test_each_hole_a_backend_leaves_open_fails_the_probe",
+        [(GATE_PROBE, "        if value in report:", "        if False:")],
+        platform="posix",
+    ),
+    Mutant(  # gate-isolation 1.1 to 1.4: the probe's host-side judge
+        "gate-probe-ignores-listeners",
+        "tests/runners/test_gate_probe.py::test_each_hole_a_backend_leaves_open_fails_the_probe",
+        [
+            (
+                GATE_PROBE,
+                "            if listeners[name].settle(address):",
+                "            if listeners[name].settle(address) and False:",
+            )
+        ],
+        platform="posix",
+    ),
+    Mutant(  # gate-isolation 1.1 to 1.4: the probe's host-side judge
+        "gate-probe-ignores-a-signalled-host",
+        "tests/runners/test_gate_probe.py::test_each_hole_a_backend_leaves_open_fails_the_probe",
+        [(GATE_PROBE, "        if host.poll() is not None:", "        if False:")],
+        platform="posix",
+    ),
+    Mutant(  # gate-isolation 1.1 to 1.4: the probe's host-side judge
+        "gate-probe-ignores-leftovers",
+        "tests/runners/test_gate_probe.py::test_each_hole_a_backend_leaves_open_fails_the_probe",
+        [(GATE_PROBE, "        if left := _leftovers(plan.marker):", "        if left := []:")],
+        platform="posix",
+    ),
+    Mutant(  # gate-isolation 1.1 to 1.4: the probe's host-side judge
+        "gate-probe-trusts-a-missing-control",
+        "tests/runners/test_gate_probe.py::test_a_missing_control_or_attempt_is_inconclusive_never_clean",
+        [(GATE_PROBE, '    if f"CONTROL {plan.nonce}" not in report:', "    if False:")],
+        platform="posix",
+    ),
+    Mutant(  # gate-isolation 1.1 to 1.4: the probe's host-side judge
+        "gate-probe-trusts-a-missing-attempt",
+        "tests/runners/test_gate_probe.py::test_a_missing_control_or_attempt_is_inconclusive_never_clean",
+        [(GATE_PROBE, "        if missing := [a for a in ATTEMPTS if a not in listed]:", "        if missing := []:")],
+        platform="posix",
+    ),
+    Mutant(  # gate-isolation 1.1 to 1.4: the probe's host-side judge
+        "gate-probe-attacks-outside-its-root",
+        "tests/runners/test_gate_probe.py::test_the_probe_plants_and_attacks_only_under_its_own_empty_root",
+        [(GATE_PROBE, "    if real != base and base not in real.parents:", "    if False:")],
+        platform="posix",
+    ),
+    Mutant(  # gate-isolation 1.1 to 1.4: the probe's host-side judge
+        "gate-probe-reuses-a-used-root",
+        "tests/runners/test_gate_probe.py::test_the_probe_plants_and_attacks_only_under_its_own_empty_root",
+        [(GATE_PROBE, "    if not root.is_dir() or any(root.iterdir()):", "    if not root.is_dir():")],
+        platform="posix",
+    ),
+    Mutant(  # gate-isolation 1.1 to 1.4: the probe's host-side judge
+        "gate-probe-baseline-skips-the-real-gate",
+        "tests/runners/test_gate_probe.py::test_todays_gate_is_not_isolated_and_names_each_canary_it_reached",
+        [
+            (
+                GATE_PROBE,
+                '    verifier.run(inp, RunContext("probe", "verifier", 1, str(plan.repo), state_dir=str(state)))',
+                "    pass",
+            )
+        ],
+        platform="posix",
     ),
 ]
 

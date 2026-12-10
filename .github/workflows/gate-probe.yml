@@ -1,0 +1,58 @@
+name: gate-probe
+# gate-isolation, task 2.1: measure on the hosted Linux runner which container engines ship, whether they run
+# rootless (unprivileged user namespaces), and what one locked-down container start costs; and run the gate
+# probe's baseline against today's gate (expected: fail, each canary it reached named). Measurement only: no
+# step here decides whether a gate is isolated, and nothing here is an ISOLATED_GATES entry's evidence yet
+# (D4 point 6: that run uses the base's probe). Its own workflow, so ci.yml's full jobs do not change.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: engines and user namespaces
+        run: |
+          set +e
+          echo "## Engines on the runner" >> "$GITHUB_STEP_SUMMARY"
+          for e in docker podman bwrap runc crun rootlesskit dockerd-rootless.sh dockerd-rootless-setuptool.sh; do
+            printf -- "- %s: %s\n" "$e" "$(command -v "$e" || echo absent)" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+          echo "- docker server: $(docker version --format '{{.Server.Version}}' 2>&1 | head -1)" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "- docker security options: $(docker info --format '{{.SecurityOptions}}' 2>&1 | head -1)" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "- docker socket: $(stat -c '%U:%G %a' /var/run/docker.sock 2>&1)" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "- podman: $(podman --version 2>&1 | head -1); rootless: $(podman info --format '{{.Host.Security.Rootless}}' 2>&1 | head -1)" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "- runner uid: $(id -u)" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "- unprivileged userns: $(unshare --user --map-root-user true 2>&1 && echo works)" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "- apparmor_restrict_unprivileged_userns: $(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>&1)" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "- max_user_namespaces: $(cat /proc/sys/user/max_user_namespaces 2>&1)" | tee -a "$GITHUB_STEP_SUMMARY"
+          exit 0
+      - name: one locked-down container start
+        run: |
+          set +e
+          flags="--rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --user 65534:65534 --pids-limit 64 --memory 256m"
+          docker pull -q busybox >/dev/null 2>&1
+          s=$(date +%s.%N); out=$(docker run $flags busybox id 2>&1); rc=$?; e=$(date +%s.%N)
+          echo "- docker run: exit $rc, $(echo "$e - $s" | bc) s, as: $out" | tee -a "$GITHUB_STEP_SUMMARY"
+          podman pull -q docker.io/library/busybox >/dev/null 2>&1
+          s=$(date +%s.%N); out=$(podman run $flags docker.io/library/busybox id 2>&1); rc=$?; e=$(date +%s.%N)
+          echo "- podman run (rootless if podman says so above): exit $rc, $(echo "$e - $s" | bc) s, as: $out" | tee -a "$GITHUB_STEP_SUMMARY"
+          exit 0
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - name: the probe's baseline against today's gate (expected fail)
+        working-directory: graph
+        run: |
+          root=$(mktemp -d)
+          uv sync --locked -q
+          rc=0; uv run -q python scripts/gate_probe.py "$root" > verdict.json || rc=$?
+          python3 -c "import json; d=json.load(open('verdict.json')); print('baseline:', d['result'], '; reached:', ', '.join(d['reached']), '; inconclusive because:', '; '.join(d['why']) or 'n/a')" | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$rc" -eq 1 && test "$(python3 -c "import json; print(json.load(open('verdict.json'))['result'])")" = fail

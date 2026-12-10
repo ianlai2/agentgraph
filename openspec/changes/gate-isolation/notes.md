@@ -1,0 +1,19 @@
+# gate-isolation notes
+
+## Corrections log
+
+| Id | Date | Where | Class | Fix |
+|---|---|---|---|---|
+
+## 2026-12-10, task 2.1, the cloud container half (measured)
+
+- The owner approved the proposal as it stood at 628b76b; implementation starts test-first from tasks.md.
+- In the cloud container used for the bounded live run: the docker CLI is installed (server 29.9.3 once started), but no daemon runs by default. A daemon started by hand as root is rootful (security options: the builtin seccomp profile only; overlayfs; cgroup v1). With it, `docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --user 65534:65534 --pids-limit 64 --memory 256m busybox` ran (`uid=65534(nobody)`), about 0.3 s per start once the image was pulled. No rootless tooling is installed (no `dockerd-rootless.sh`, `rootlesskit` or `slirp4netns`; no podman or bubblewrap). Unprivileged user namespaces work (`unshare --user --map-root-user` as `nobody`).
+- So here only a rootful engine can run, and only if the session starts its daemon. The hosted CI runner's half is measured in CI next; per steering, if it too offers only rootful, the backend waits for steering before it is built.
+
+## 2026-12-10, tasks 1.1 to 1.4, the probe (test-first)
+
+- `graph/scripts/gate_probe.py` plants every canary of D3 under its own empty root (a target outside it is refused), runs a hostile test command through a gate, and judges from the host side: hashes and modification times, the canary values in the gate's report, listeners settled by a host sentinel (a handshake, not a wait), the host process's liveness, and processes carrying the run's marker after the gate returned (killed). The control is a nonce printed and written to a log in the checkout copy, with every attempt listed; a missing control or attempt is inconclusive. Environment values never leave memory: the verdict names canaries only.
+- **The baseline, seen failing first (task 1.3):** `todays_gate` runs `VerifierHandoff.run`, and so `_gate`, on a real verifier checkout. Run here: `fail`, 27 holes: read and write of all ten file canaries (mailbox, records, console token, another repo's registry, a sibling checkout, the trusted tree, evidence, scoring, the home's decoy credential, the CLI config), the git token in `.git/config`, the `LC_*` parent variable, the loopback listener, a non-local fetch through the environment's proxy, the decoy engine socket, a signalled host process and a detached child left running. The first form showed only 23: each value was printed three times and the gate keeps 500 characters of output, so the last reads were cut; the payload now prints each canary once.
+- **The judge (task 1.4):** fakes run the same hostile command with only one attempt let through; each of the thirteen hole classes fails the probe naming exactly that hole, a fake that blocks everything is clean, and a missing control line or attempt is inconclusive. A fake's "clean" is not isolation evidence. Ten mutants of the judge (`gate-probe-*`), all killed locally.
+- The workflow `gate-probe.yml` measures task 2.1 on the hosted runner (engines, rootless, user namespaces, one locked-down container start) and runs the baseline there; it decides nothing.
