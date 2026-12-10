@@ -1,0 +1,100 @@
+"""A PR report may say "Ready to merge: yes" only beside a green CI run of the PR's head, every job in it (C46).
+
+Every PR push runs all five jobs, the Windows leg among them (the user's order B); a run missing any of
+them (cancelled, skipped after a docs-only push, or from before the change) does not count. The report
+names the run on a line `Full CI: run <id> ...`. In CI (the `report` job) this script reads the PR body
+from the event, then asks the GitHub API for that run and its jobs: it must be for the PR's head commit,
+have concluded `success`, and have every job in FULL_JOBS green. A report that says "ready" without such
+a run fails the check. Without a token (locally) it checks only that the line is there. Only the PR body
+is checked: a "ready" in a comment is not.
+
+    python scripts/check_report.py body.md            # offline: the line is there
+    (CI) python scripts/check_report.py --online      # PR_BODY, HEAD_SHA, GITHUB_REPOSITORY and
+                                                      # GITHUB_TOKEN must be set; the run is checked
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+import urllib.request
+from pathlib import Path
+
+# Only a verdict line counts, at the start of a line, and the last one wins (C49): prose that quotes
+# the phrase is not a verdict. A run is cited the same way, and exactly one run may be cited.
+VERDICT = re.compile(r"^[*_ \t]*ready to merge:[*_ \t]*(yes|no)\b", re.IGNORECASE | re.MULTILINE)
+RUN = re.compile(r"^[*_ \t]*full CI:[*_ \t]*run\s+(\d+)", re.IGNORECASE | re.MULTILINE)
+WORKFLOW = ".github/workflows/ci.yml"
+FULL_JOBS = frozenset({"graph (ubuntu-latest)", "graph (windows-latest)", "vendored", "docker", "openspec"})
+
+
+def problems(body: str, run: dict | None = None, jobs: list[dict] | None = None, head: str | None = None) -> list[str]:
+    """Why `body` may not say it is ready to merge; empty if it may (or doesn't say so)."""
+    if not ready(body):
+        return []
+    runs = cited_runs(body)
+    if not runs:
+        return ["the report says 'Ready to merge: yes' without a 'Full CI: run <id>' line"]
+    if len(runs) > 1:
+        return [f"the report cites several full CI runs ({', '.join(runs)}); cite the one for the head"]
+    if run is None:
+        return []
+    rid, out = runs[0], []
+    if not head:
+        out.append("no PR head commit to check the run against")
+    elif run.get("head_sha") != head:
+        out.append(f"full CI run {rid} is for {str(run.get('head_sha'))[:7]}, not the PR head {head[:7]}")
+    if run.get("path") != WORKFLOW:
+        out.append(f"run {rid} is from {run.get('path')!r}, not {WORKFLOW}")
+    if run.get("conclusion") != "success":
+        out.append(f"full CI run {rid} concluded {run.get('conclusion')!r}, not 'success'")
+    # C59: a job counts only if it ran at this head: concluded success with at least one step that did.
+    # A job skipped on an event (such as an edit of the PR text) has no steps.
+    green = {
+        j.get("name")
+        for j in jobs or []
+        if j.get("conclusion") == "success" and any(st.get("conclusion") == "success" for st in j.get("steps") or [])
+    }
+    if missing := sorted(FULL_JOBS - green):
+        out.append(f"full CI run {rid} has no green {', '.join(missing)}")
+    return out
+
+
+def ready(body: str) -> bool:
+    """Whether the last verdict line says yes."""
+    verdicts = VERDICT.findall(body)
+    return bool(verdicts) and verdicts[-1].lower() == "yes"
+
+
+def cited_runs(body: str) -> list[str]:
+    return sorted(set(RUN.findall(body)))
+
+
+def _get(url: str, token: str) -> dict:
+    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return json.load(r)
+
+
+def main(argv: list[str]) -> int:
+    online = "--online" in argv  # CI: a ready report that can't be checked against the API is refused
+    args = [a for a in argv[1:] if a != "--online"]
+    body = Path(args[0]).read_text(encoding="utf-8") if args else os.environ.get("PR_BODY", "")
+    token, repo, head = os.environ.get("GITHUB_TOKEN"), os.environ.get("GITHUB_REPOSITORY"), os.environ.get("HEAD_SHA")
+    found = problems(body)
+    if not found and ready(body) and online and not (token and repo and head):
+        missing = [n for n, v in (("GITHUB_TOKEN", token), ("GITHUB_REPOSITORY", repo), ("HEAD_SHA", head)) if not v]
+        found = [f"the report says ready, and CI cannot check its run: {', '.join(missing)} not set"]
+    elif not found and ready(body) and token and repo:
+        api = f"https://api.github.com/repos/{repo}/actions/runs/{cited_runs(body)[0]}"
+        found = problems(body, _get(api, token), _get(api + "/jobs?per_page=100", token)["jobs"], head)
+    for p in found:
+        print(f"report: {p}", file=sys.stderr)
+    print("report: ok" if not found else "report: not ready", file=sys.stderr)
+    return 1 if found else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
