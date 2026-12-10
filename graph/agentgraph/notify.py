@@ -27,7 +27,8 @@ import urllib.parse
 import urllib.request
 
 from .core import HUMAN
-from .core.orchestrator import INCONCLUSIVE, RUN_ENDS
+from .core.control import ACCEPTED
+from .core.orchestrator import DOGFOOD_END, INCONCLUSIVE, RUN_ENDS
 from .core.redaction import redact
 
 LOOPBACK = frozenset({"localhost", "127.0.0.1", "::1"})
@@ -120,15 +121,21 @@ class Notifier:
                 )
             for e in db.execute(
                 "SELECT e.id, e.run_id, e.kind, e.detail, r.goal FROM events e"
-                " JOIN runs r ON r.id=e.run_id WHERE e.id>? AND e.id<=? AND e.agent='orchestrator'"
+                " JOIN runs r ON r.id=e.run_id WHERE e.id>? AND e.id<=? AND e.agent IN ('orchestrator', ?)"
                 f" AND e.kind IN ({','.join('?' * len(RUN_ENDS))}) ORDER BY e.id",
-                (last_evt, mx, *RUN_ENDS),
+                (last_evt, mx, HUMAN, *RUN_ENDS),  # the human gate's accept or reject ends a run too (row 8)
             ):
                 prio, tag, kind = (3, "white_check_mark", "done") if e["kind"] == "done" else (4, "warning", e["kind"])
                 if kind == "done" and (e["detail"] or "").startswith(INCONCLUSIVE):  # no pass mark (addendum, 1)
                     tag, kind = "grey_question", "done, no test gate ran"
                 if kind == "inconclusive":  # a same-vendor checker's verdict: a run to look at, never a pass
                     tag, kind = "grey_question", "inconclusive, same vendor"
+                if kind == "ungated":
+                    tag, kind = "grey_question", "ungated, no test gate ran"
+                if kind == ACCEPTED:  # its test gate was not isolated: accepted, never a pass mark
+                    dogfood = (e["detail"] or "").startswith(DOGFOOD_END)
+                    tag = "grey_question"
+                    kind = "accepted for dogfood" if dogfood else "accepted by the human gate, test gate inconclusive"
                 out.append(
                     (f"Run {kind}: {e['goal'][:80]}", e["detail"] or "", prio, [tag], e["run_id"], (last_msg, e["id"]))
                 )

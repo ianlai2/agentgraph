@@ -274,11 +274,31 @@ def kill_orphan(rec_path: Path, hold: Callable[[int], _Held | None] | None = Non
     return killed
 
 
-def read_metrics(path: Path) -> object:
-    """The job's metrics.json, if it is a regular file (not a link out of the workdir, nor a pipe) of at
-    most METRICS_CAP bytes; redacted, since it travels in a message (runner hardening 2.5). Checked and
-    read through one descriptor, so the file can't be swapped or grown between the check and the read."""
+def _inside(path: Path, root: Path) -> bool:
+    """Every folder from `root` down to `path` is root's own: none is a link or junction leading elsewhere,
+    and no `..` leaves it (codex round 6, row 3). Resolving follows links and junctions alike, so a folder
+    that resolves anywhere but where its name says has one on its way."""
+    try:
+        rel = path.parent.relative_to(root)
+    except ValueError:
+        return False
+    try:  # a `..` resolves away from its spelled path too; case is compared as the system does
+        want = root.resolve(strict=True).joinpath(*rel.parts)
+        return os.path.normcase(path.parent.resolve(strict=True)) == os.path.normcase(want)
+    except OSError:
+        return False
+
+
+def read_metrics(path: Path, root: Path) -> object:
+    """The job's metrics.json, if it is a regular file (not a link out of the workdir, nor a pipe, nor under
+    a folder that leads outside `root`) of at most METRICS_CAP bytes; redacted, since it travels in a message
+    (runner hardening 2.5). Checked and read through one descriptor, so the file can't be swapped or grown
+    between the check and the read."""
     refused = {"refused": f"{path.name} is not a regular file"}
+    if not path.parent.exists():
+        return None
+    if not _inside(path, root):
+        return refused
     if path.is_symlink():  # Windows has no O_NOFOLLOW; on POSIX the open below refuses a link too
         return refused
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
@@ -293,7 +313,7 @@ def read_metrics(path: Path) -> object:
         if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:  # a hard link names a file elsewhere too (E)
             return refused
         try:  # the file opened is the one checked: on Windows the open follows a link swapped in since (E)
-            if not os.path.samestat(st, os.lstat(path)):
+            if not os.path.samestat(st, os.lstat(path)) or not _inside(path, root):  # and its folders still are
                 return refused
         except OSError:
             return refused
@@ -420,7 +440,7 @@ class JobRunner:
         if res.returncode != 0:
             tail = res.stderr[-2000:]
             raise RunnerError(f"job exited {res.returncode}: {redact(tail)}")
-        metrics = read_metrics(Path(ctx.workdir, self.metrics_file))
+        metrics = read_metrics(Path(ctx.workdir, self.metrics_file), Path(ctx.workdir))
         report = {
             "exit_code": 0,
             "metrics": metrics,

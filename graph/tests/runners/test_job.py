@@ -313,10 +313,10 @@ def test_metrics_are_capped_redacted_and_read_only_from_a_regular_file(tmp_path)
     m = tmp_path / "metrics.json"
     token = "sk-" + "a1b2c3d4" * 4
     m.write_text(json.dumps({"loss": 0.1, "note": f"key {token}"}))
-    got = job_mod.read_metrics(m)
+    got = job_mod.read_metrics(m, tmp_path)
     assert isinstance(got, dict) and got["loss"] == 0.1 and token not in json.dumps(got)
     m.write_text(json.dumps({"pad": "x" * (job_mod.METRICS_CAP + 1)}))
-    assert "over" in json.dumps(job_mod.read_metrics(m))
+    assert "over" in json.dumps(job_mod.read_metrics(m, tmp_path))
     secret = tmp_path / "elsewhere.txt"
     secret.write_text('{"stolen": true}')
     m.unlink()
@@ -324,11 +324,11 @@ def test_metrics_are_capped_redacted_and_read_only_from_a_regular_file(tmp_path)
         m.symlink_to(secret)
     except OSError:
         pytest.skip("this platform won't create a symlink without privileges")
-    assert job_mod.read_metrics(m) == {"refused": "metrics.json is not a regular file"}
+    assert job_mod.read_metrics(m, tmp_path) == {"refused": "metrics.json is not a regular file"}
     if sys.platform != "win32":  # a pipe would block a plain read forever
         m.unlink()
         os.mkfifo(m)
-        assert job_mod.read_metrics(m) == {"refused": "metrics.json is not a regular file"}
+        assert job_mod.read_metrics(m, tmp_path) == {"refused": "metrics.json is not a regular file"}
 
 
 def test_metrics_are_never_read_through_a_hard_link_or_a_link_swapped_in_after_the_check(tmp_path, monkeypatch):
@@ -340,7 +340,9 @@ def test_metrics_are_never_read_through_a_hard_link_or_a_link_swapped_in_after_t
     secret.write_text('{"stolen": true}')
     m = tmp_path / "metrics.json"
     os.link(secret, m)
-    assert job_mod.read_metrics(m) == {"refused": "metrics.json is not a regular file"}, "a hard link was read"
+    assert job_mod.read_metrics(m, tmp_path) == {"refused": "metrics.json is not a regular file"}, (
+        "a hard link was read"
+    )
     m.unlink()
     m.write_text('{"loss": 0.1}')
     monkeypatch.delattr(os, "O_NOFOLLOW", raising=False)  # as on Windows: the open follows a link
@@ -356,7 +358,9 @@ def test_metrics_are_never_read_through_a_hard_link_or_a_link_swapped_in_after_t
         return real_open(path, flags, *a)
 
     monkeypatch.setattr(os, "open", swap_then_open)
-    assert job_mod.read_metrics(m) == {"refused": "metrics.json is not a regular file"}, "a swapped link was read"
+    assert job_mod.read_metrics(m, tmp_path) == {"refused": "metrics.json is not a regular file"}, (
+        "a swapped link was read"
+    )
 
 
 def test_a_finished_job_keeps_its_result_while_a_recovery_reads_its_record(tmp_path, monkeypatch):
@@ -379,3 +383,28 @@ def test_a_finished_job_keeps_its_result_while_a_recovery_reads_its_record(tmp_p
     monkeypatch.setattr(Path, "unlink", shared)
     JobRunner([PY, "-c", "pass"], "analyst").run(inp(), ctx)
     assert next(refusals, None) is None, "the record was never deleted"
+
+
+def _dir_link(link: Path, target: Path) -> None:
+    """A directory link anyone can make: a junction on Windows (no privilege needed), a symlink elsewhere."""
+    if sys.platform == "win32":
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], check=True, capture_output=True)
+    else:
+        link.symlink_to(target, target_is_directory=True)
+
+
+def test_metrics_are_never_read_through_a_folder_that_leads_outside_the_workdir(tmp_path):
+    """Codex round 6, row 3: `read_metrics` checked only the file itself, so a metrics path whose folder is
+    a link or a junction to elsewhere read a file outside the job's workdir. Every folder on the path must
+    be the workdir's own; the junction case runs on Windows, the symlink case everywhere else."""
+    work, outside = tmp_path / "work", tmp_path / "outside"
+    work.mkdir()
+    outside.mkdir()
+    (outside / "metrics.json").write_text('{"stolen": true}')
+    _dir_link(work / "out", outside)
+    refused = {"refused": "metrics.json is not a regular file"}
+    assert job_mod.read_metrics(work / "out" / "metrics.json", work) == refused
+    assert job_mod.read_metrics(work / ".." / "outside" / "metrics.json", work) == refused
+    (work / "real").mkdir()
+    (work / "real" / "metrics.json").write_text('{"loss": 0.1}')
+    assert job_mod.read_metrics(work / "real" / "metrics.json", work) == {"loss": 0.1}

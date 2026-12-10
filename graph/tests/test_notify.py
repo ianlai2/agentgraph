@@ -259,3 +259,31 @@ def test_the_orchestrator_ends_a_run_only_with_a_listed_status():
         if isinstance(c, ast.Call) and getattr(c.func, "attr", "") == "_finish" and isinstance(c.args[1], ast.Constant)
     }
     assert used and used <= set(orchestrator.RUN_ENDS), used
+
+
+@pytest.mark.parametrize("decide", ["accept", "reject"])
+def test_a_run_ended_at_the_human_gate_sends_its_completion_notice(store, decide):
+    """Codex round 6, row 8: a run the human gate accepted or rejected ended without its completion notice,
+    because notify read only the orchestrator's events and the human's decision is logged as the human's.
+    Its notice never carries a pass mark: an accepted run's gate was not isolated."""
+    from agentgraph.core.control import AWAITING
+
+    c = Control(store)
+    rid = c.start_run("ship it", "planner")
+    with store.tx() as db:  # where the orchestrator leaves a run whose gate was not isolated
+        db.execute("UPDATE runs SET status=? WHERE id=?", (AWAITING, rid))
+        db.execute(
+            "INSERT INTO events(run_id,ts,agent,kind,detail) VALUES(?,?,?,?,?)",
+            (rid, 0, "orchestrator", AWAITING, json.dumps({"final": "shipped", "artifacts": {}})),
+        )
+    n = Notifier(store.path, "t", server="http://127.0.0.1:9", interval=0.05)
+    *_, before = n.poll_once(10**9, 0)
+    c.accept(rid) if decide == "accept" else c.reject(rid, "wrote outside its checkout")
+    *_, items = n.poll_once(10**9, 0)
+    new = [i for i in items if i not in before]
+    assert [i[0] for i in new] == [
+        "Run accepted by the human gate, test gate inconclusive: ship it"
+        if decide == "accept"
+        else "Run failed: ship it"
+    ], new
+    assert all("white_check_mark" not in i[3] for i in new)

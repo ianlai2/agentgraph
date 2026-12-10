@@ -271,7 +271,7 @@ MUTANTS = [
     Mutant(
         "notify-misses-an-inconclusive-run",
         "tests/test_notify.py::test_every_way_a_run_ends_is_published",
-        [(NOTIFY, "(last_evt, mx, *RUN_ENDS),", "(last_evt, mx, *RUN_ENDS[:3]),")],
+        [(NOTIFY, "(last_evt, mx, HUMAN, *RUN_ENDS),", "(last_evt, mx, HUMAN, *RUN_ENDS[:3]),")],
     ),
     Mutant(
         "the-console-has-no-inconclusive-style",
@@ -1583,7 +1583,7 @@ MUTANTS += [
         [
             (
                 "agentgraph/runners/job.py",
-                "            if not os.path.samestat(st, os.lstat(path)):",
+                "            if not os.path.samestat(st, os.lstat(path)) or not _inside(path, root):",
                 "            if False:",
             )
         ],
@@ -1942,7 +1942,11 @@ MUTANTS += [
             (JOB, "    if path.is_symlink():", "    if False:"),
             (JOB, '| getattr(os, "O_NOFOLLOW", 0)', ""),
             (JOB, "        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:", "        if False:"),
-            (JOB, "            if not os.path.samestat(st, os.lstat(path)):", "            if False:"),
+            (
+                JOB,
+                "            if not os.path.samestat(st, os.lstat(path)) or not _inside(path, root):",
+                "            if False:",
+            ),
         ],
         platform="posix",
     ),
@@ -2506,6 +2510,33 @@ MUTANTS += [
                 "            if True:\n                raise",
             )
         ],
+    ),
+    Mutant(
+        "metrics-read-under-a-folder-that-leads-outside",
+        "tests/runners/test_job.py::test_metrics_are_never_read_through_a_folder_that_leads_outside_the_workdir",
+        [
+            (
+                "agentgraph/runners/job.py",
+                "return os.path.normcase(path.parent.resolve(strict=True)) == os.path.normcase(want)",
+                "return True",
+            )
+        ],
+    ),
+    Mutant(
+        "notify-misses-the-human-gates-end",
+        "tests/test_notify.py::test_a_run_ended_at_the_human_gate_sends_its_completion_notice",
+        [
+            (
+                "agentgraph/notify.py",
+                "e.agent IN ('orchestrator', ?)",
+                "e.agent IN ('orchestrator', ?) AND e.agent='orchestrator'",
+            )
+        ],
+    ),
+    Mutant(
+        "notify-publishes-an-accepted-run-like-any-end",
+        "tests/test_notify.py::test_a_run_ended_at_the_human_gate_sends_its_completion_notice",
+        [("agentgraph/notify.py", "                if kind == ACCEPTED:", "                if False:")],
     ),
     Mutant(
         "strict-skips-ignores-a-module-skipped-at-collection",
