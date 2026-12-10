@@ -26,6 +26,11 @@ from pathlib import Path
 # the phrase is not a verdict. A run is cited the same way, and exactly one run may be cited.
 VERDICT = re.compile(r"^[*_ \t]*ready to merge:[*_ \t]*(yes|no)\b", re.IGNORECASE | re.MULTILINE)
 RUN = re.compile(r"^[*_ \t]*full CI:[*_ \t]*run\s+(\d+)", re.IGNORECASE | re.MULTILINE)
+RUN_LINE = re.compile(r"^[*_ \t]*full CI:[*_ \t]*run\s+(\d+).*$", re.IGNORECASE | re.MULTILINE)
+# C85 (checklist item 26): a green that needed a re-run is not proof unless the line citing it names the
+# attempt and the flake's Corrections id (`attempt 2 ... C85`). check_claims.py applies the same rule.
+ATTEMPT = re.compile(r"\battempt (\d+)\b", re.IGNORECASE)
+FLAKE = re.compile(r"\bC\d+\b")
 WORKFLOW = ".github/workflows/ci.yml"
 FULL_JOBS = frozenset({"graph (ubuntu-latest)", "graph (windows-latest)", "vendored", "docker", "openspec"})
 # The steps of each job that check something: ci.yml's named `run` steps (tests/repo/test_check_report.py reads
@@ -68,7 +73,30 @@ def problems(body: str, run: dict | None = None, jobs: list[dict] | None = None,
     green = {name for j in jobs or [] if (name := j.get("name")) in FULL_JOBS and ran(j)}
     if missing := sorted(FULL_JOBS - green):
         out.append(f"full CI run {rid} has no green {', '.join(missing)}")
+    line = next(m[0] for m in RUN_LINE.finditer(body) if m[1] == rid)
+    if why := rerun_problem(run, line, f"full CI run {rid}"):
+        out.append(why)
     return out
+
+
+def attempt(run: dict) -> int | None:
+    """The attempt of the run the API returned, or None when it does not say."""
+    n = run.get("run_attempt")
+    return n if isinstance(n, int) and not isinstance(n, bool) and n >= 1 else None
+
+
+def rerun_problem(run: dict, line: str, where: str) -> str | None:
+    """Why a green `run` cannot back `line` because it needed a re-run (C85, checklist item 26); None if it can."""
+    n = attempt(run)
+    if n is None:
+        return f"{where}: the API does not say which attempt it is, so it cannot back a green"
+    named = ATTEMPT.search(line)
+    if n > 1 and not (named and int(named[1]) == n and FLAKE.search(line)):
+        return (
+            f"{where} was green only on attempt {n}: a re-run is not proof (checklist item 26) unless the line "
+            f"names attempt {n} and the flake's Corrections id (C<n>)"
+        )
+    return None
 
 
 def ran(job: dict) -> bool:
@@ -105,7 +133,9 @@ def main(argv: list[str]) -> int:
         found = [f"the report says ready, and CI cannot check its run: {', '.join(missing)} not set"]
     elif not found and ready(body) and token and repo:
         api = f"https://api.github.com/repos/{repo}/actions/runs/{cited_runs(body)[0]}"
-        found = problems(body, _get(api, token), _get(api + "/jobs?per_page=100", token)["jobs"], head)
+        run = _get(api, token)
+        print(f"report: full CI run {cited_runs(body)[0]}: attempt {attempt(run) or 'unknown'}", file=sys.stderr)
+        found = problems(body, run, _get(api + "/jobs?per_page=100", token)["jobs"], head)
     for p in found:
         print(f"report: {p}", file=sys.stderr)
     print("report: ok" if not found else "report: not ready", file=sys.stderr)

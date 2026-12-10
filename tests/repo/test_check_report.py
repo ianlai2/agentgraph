@@ -25,7 +25,7 @@ def test_ready_without_a_full_run_is_refused():
 def test_ready_needs_the_heads_run_green_on_every_full_job():
     body = "Full CI: run 123, all five jobs green.\n\nReady to merge: yes."
     assert check_report.problems(body) == []  # offline: the line is there
-    run = {"head_sha": HEAD, "conclusion": "success", "path": ".github/workflows/ci.yml"}
+    run = {"head_sha": HEAD, "conclusion": "success", "path": ".github/workflows/ci.yml", "run_attempt": 1}
     assert check_report.problems(body, run, JOBS, HEAD) == []
     assert check_report.problems(body, {**run, "head_sha": "b" * 40}, JOBS, HEAD)  # an older head
     assert check_report.problems(body, {**run, "conclusion": "failure"}, JOBS, HEAD)
@@ -44,7 +44,7 @@ def test_only_the_verdict_line_counts():
 
 def test_a_run_must_be_the_one_cited_and_checked_against_a_known_head():
     body = "Full CI: run 123, green.\n\nReady to merge: yes."
-    run = {"head_sha": HEAD, "conclusion": "success", "path": ".github/workflows/ci.yml"}
+    run = {"head_sha": HEAD, "conclusion": "success", "path": ".github/workflows/ci.yml", "run_attempt": 1}
     assert check_report.problems(body, run, JOBS, None)  # C49: no head to compare against is a refusal, not a pass
     assert check_report.problems(body, {**run, "path": ".github/workflows/other.yml"}, JOBS, HEAD)
     two = "Full CI: run 123.\nFull CI: run 456.\n\nReady to merge: yes."
@@ -63,6 +63,27 @@ def test_ci_refuses_a_ready_report_it_cannot_check(monkeypatch, capsys):
     assert check_report.main(["check_report.py", "--online"]) == 0
 
 
+def test_a_green_that_needed_a_re_run_backs_ready_only_if_its_line_names_the_flake(monkeypatch, capsys):
+    """C85 (checklist item 26): a run green only on a re-run is not proof. Its `Full CI` line must name the
+    attempt and the Corrections id of the flake, or ready is refused; a run whose attempt is not recorded is
+    refused too. The check prints the attempt of the run it cites."""
+    run = {"head_sha": HEAD, "conclusion": "success", "path": ".github/workflows/ci.yml", "run_attempt": 2}
+    bare = "Full CI: run 123, all five jobs green.\n\nReady to merge: yes."
+    named = "Full CI: run 123, attempt 2, green after the flake C85 was re-run.\n\nReady to merge: yes."
+    assert "attempt 2" in " ".join(check_report.problems(bare, run, JOBS, HEAD))
+    assert check_report.problems(named, run, JOBS, HEAD) == []
+    assert check_report.problems(named, {**run, "run_attempt": 3}, JOBS, HEAD)  # names another attempt
+    assert check_report.problems(named.replace(" C85", ""), run, JOBS, HEAD)  # names no flake
+    assert check_report.problems(bare, {**run, "run_attempt": 1}, JOBS, HEAD) == []
+    unknown = {k: v for k, v in run.items() if k != "run_attempt"}
+    assert check_report.problems(bare, unknown, JOBS, HEAD)  # fails closed
+    for name, value in (("GITHUB_TOKEN", "t"), ("GITHUB_REPOSITORY", "o/r"), ("HEAD_SHA", HEAD), ("PR_BODY", named)):
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(check_report, "_get", lambda url, token: {"jobs": JOBS} if url.endswith("per_page=100") else run)
+    assert check_report.main(["check_report.py", "--online"]) == 0
+    assert "full CI run 123: attempt 2" in capsys.readouterr().err
+
+
 def test_ci_checks_reports_online():
     ci = (ROOT / ".github" / "workflows" / "report.yml").read_text(encoding="utf-8")
     assert "run: python3 scripts/check_report.py --online" in ci
@@ -72,7 +93,7 @@ def test_a_job_that_ran_no_step_is_never_green():
     """C59: on an edit of the PR text every job but the report was skipped, and showed green on the PR in
     place of a red Windows leg. A job counts only with a step that ran and succeeded."""
     body = "Full CI: run 123, green.\n\nReady to merge: yes."
-    run = {"head_sha": HEAD, "conclusion": "success", "path": ".github/workflows/ci.yml"}
+    run = {"head_sha": HEAD, "conclusion": "success", "path": ".github/workflows/ci.yml", "run_attempt": 1}
     for steps in ([], None, [{"conclusion": "skipped"}]):
         jobs = [{**j, "steps": steps} if j["name"] == "graph (windows-latest)" else j for j in JOBS]
         assert "windows" in " ".join(check_report.problems(body, run, jobs, HEAD)), steps
@@ -81,7 +102,7 @@ def test_a_job_that_ran_no_step_is_never_green():
 def test_a_cancelled_or_timed_out_job_is_never_green():
     """C54: the Windows job hit its time limit and the run ended "cancelled". Only "success" counts."""
     body = "Full CI: run 123, green.\n\nReady to merge: yes."
-    run = {"head_sha": HEAD, "conclusion": "success", "path": ".github/workflows/ci.yml"}
+    run = {"head_sha": HEAD, "conclusion": "success", "path": ".github/workflows/ci.yml", "run_attempt": 1}
     for bad in ("cancelled", "timed_out", "skipped", "neutral", None):
         jobs = [{**j, "conclusion": bad} if j["name"] == "graph (windows-latest)" else j for j in JOBS]
         assert "windows" in " ".join(check_report.problems(body, run, jobs, HEAD)), bad
@@ -92,7 +113,7 @@ def test_a_job_counts_as_run_only_if_its_checking_steps_ran():
     """Checklist item 31: a job is run only when every step that checks something ran and succeeded. A job
     whose set-up steps ran and whose checks were skipped (a step-level condition) is "not run"."""
     body = "Full CI: run 123, green.\n\nReady to merge: yes."
-    run = {"head_sha": HEAD, "conclusion": "success", "path": ".github/workflows/ci.yml"}
+    run = {"head_sha": HEAD, "conclusion": "success", "path": ".github/workflows/ci.yml", "run_attempt": 1}
     assert check_report.problems(body, run, JOBS, HEAD) == []
     assert all(check_report.CHECK_STEPS[n] for n in check_report.FULL_JOBS), "a job with no checking step"
     for name in check_report.FULL_JOBS:

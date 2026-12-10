@@ -23,7 +23,7 @@ sys.modules[_spec.name] = cc  # its dataclass looks the module up there
 _spec.loader.exec_module(cc)
 
 SHA = "d52188d655866da6003e10ccbe72bf0a60838a51"
-GREEN = {"id": 1, "head_sha": SHA, "conclusion": "success", "path": ".github/workflows/ci.yml"}
+GREEN = {"id": 1, "head_sha": SHA, "conclusion": "success", "path": ".github/workflows/ci.yml", "run_attempt": 1}
 LOG = "killed    x  t\nkilled=286 survived=0 missing=0 error=0 of 286 mutants\n"
 
 
@@ -82,6 +82,30 @@ def test_a_failure_claim_needs_a_job_that_ran_and_failed():
     assert cc.check(claim, recorded({**GREEN, "conclusion": "failure"}, jobs=failed)) == []
     stopped = [{"id": 7, "name": "graph (windows-latest)", "conclusion": "cancelled", "steps": [{"name": "pytest", "conclusion": "success"}, {"name": "mutants", "conclusion": "cancelled"}]}]
     assert cc.check(claim, recorded({**GREEN, "conclusion": "cancelled"}, jobs=stopped)) == []  # C54's run
+
+
+def test_a_green_on_a_re_run_needs_its_attempt_and_flake_named():
+    """C85 (checklist item 26): a run that was green only on a re-run is not proof. A green claim on it must name
+    the attempt and the flake's Corrections id on its line; a run whose attempt is not recorded fails closed.
+    A failure claim needs neither: a re-run cannot make a red result look better."""
+    fetch = recorded({**GREEN, "run_attempt": 2})
+    assert "attempt 2" in " ".join(cc.check(cc.claims("CI run 1 on d52188d: green")[0], fetch))
+    assert cc.check(cc.claims("CI run 1 on d52188d: green on attempt 2, after the flake C85")[0], fetch) == []
+    assert cc.check(cc.claims("CI run 1 on d52188d: green on attempt 1, after the flake C85")[0], fetch)
+    assert cc.check(cc.claims("CI run 1 on d52188d: green on attempt 2")[0], fetch)  # no flake named
+    assert cc.check(cc.claims("CI run 1 on d52188d: green")[0], recorded({**GREEN, "run_attempt": None}))
+    failed = [{"id": 7, "name": "graph (ubuntu-latest)", "conclusion": "failure", "steps": [{"conclusion": "failure"}]}]
+    red = recorded({**GREEN, "conclusion": "failure", "run_attempt": 2}, jobs=failed)
+    assert cc.check(cc.claims("CI run 1 on d52188d: red")[0], red) == []
+
+
+def test_each_claim_prints_the_attempt_of_its_run(monkeypatch, capsys):
+    monkeypatch.setenv("PR_BODY", "CI run 1 on d52188d: green on attempt 2, after the flake C85")
+    monkeypatch.setenv("GITHUB_TOKEN", "t")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
+    monkeypatch.setattr(cc, "api_fetch", lambda repo, token: recorded({**GREEN, "run_attempt": 2}))
+    assert cc.main(["check_claims.py"]) == 0
+    assert "CI run 1 on d52188d: attempt 2" in capsys.readouterr().err
 
 
 def test_a_run_that_cannot_be_read_fails_closed():
