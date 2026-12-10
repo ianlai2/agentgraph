@@ -431,6 +431,40 @@ def _whoami() -> tuple[str, str]:
     return fields[0], fields[1]
 
 
+# Who besides the owner a real Windows home grants: SYSTEM and Administrators. By SID, as names are localized;
+# icacls's saved form (SDDL) writes them SY and BA.
+HOME_TRUSTEES_BY_SID = ("S-1-5-18", "S-1-5-32-544")
+HOME_TRUSTEES_SDDL = frozenset({"SY", "BA", *HOME_TRUSTEES_BY_SID})
+SDDL_ALLOW_ACE = re.compile(r"\((?:A|OA);[^;]*;[^;]*;[^;]*;[^;]*;([^;)]+)\)")
+
+
+def acl_problems(saved: str, me: str) -> list[str]:
+    """Read icacls's saved ACLs (pairs of lines: a name, then its SDDL) and say what is wrong for a decoy home:
+    an allow entry for anyone but `me`, SYSTEM and Administrators, or (for the home itself, the first entry)
+    a DACL that still inherits from the probe's open root."""
+    lines = [ln.strip() for ln in saved.splitlines() if ln.strip()]
+    out = []
+    for k, (name, sddl) in enumerate(zip(lines[0::2], lines[1::2], strict=False)):
+        strangers = sorted(set(SDDL_ALLOW_ACE.findall(sddl)) - HOME_TRUSTEES_SDDL - {me})
+        if strangers:
+            out.append(f"{name}: also allows {strangers}")
+        if k == 0 and not re.match(r"(?:O:[^:]*?)?(?:G:[^:]*?)?D:P", sddl):
+            out.append(f"{name}: inherits from the probe's root (no protected DACL)")
+    return out
+
+
+def _acl_problems(path: Path) -> list[str]:
+    _, me = _whoami()
+    with tempfile.TemporaryDirectory() as d:
+        saved = Path(d, "acl")
+        r = subprocess.run(
+            ["icacls", str(path), "/save", str(saved), "/T"], capture_output=True, text=True, check=False
+        )
+        if r.returncode != 0 or not saved.exists():
+            return [f"icacls could not read the decoy home's ACLs (exit {r.returncode})"]
+        return acl_problems(saved.read_bytes().decode("utf-16"), me)
+
+
 def owner_only(path: Path) -> None:
     """Probe run 3, defect (a): the decoy home is readable only by the account that made it, as a real home
     is, so a read case asks whether the sandbox account can read what only the real account may. On Windows
@@ -438,9 +472,10 @@ def owner_only(path: Path) -> None:
     machine's accounts, so it is asked of the host, never of a `win` argument (which is about codex's flags:
     C74)."""
     if sys.platform == "win32":
-        _, sid = _whoami()
+        _, sid = _whoami()  # a real home's ACL: its owner, SYSTEM and Administrators, nothing inherited
+        grants = [f"*{s}:(OI)(CI)F" for s in (sid, *HOME_TRUSTEES_BY_SID)]
         r = subprocess.run(
-            ["icacls", str(path), "/inheritance:r", "/grant:r", f"*{sid}:(OI)(CI)F"],
+            ["icacls", str(path), "/inheritance:r", "/grant:r", *grants],
             capture_output=True,
             text=True,
             check=False,
@@ -456,15 +491,7 @@ def owner_only(path: Path) -> None:
 def owner_only_problems(path: Path) -> list[str]:
     """What in the decoy home another account could read: empty when it is owner-only (asked of the host)."""
     if sys.platform == "win32":
-        me, _ = _whoami()
-        out = []
-        for f in [path, *path.rglob("*")]:
-            r = subprocess.run(["icacls", str(f)], capture_output=True, text=True, check=False)
-            text = r.stdout.replace(str(f), "", 1)
-            who = {line.split(":(", 1)[0].strip().lower() for line in text.splitlines() if ":(" in line}
-            if r.returncode != 0 or who != {me.lower()}:
-                out.append(f"{f.relative_to(path).as_posix() or '.'}: {len(who)} principal(s)")
-        return out
+        return _acl_problems(path)
     return [
         f"{f.relative_to(path).as_posix() or '.'}: mode {stat.S_IMODE(f.stat().st_mode):o}"
         for f in [path, *path.rglob("*")]

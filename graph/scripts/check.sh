@@ -8,7 +8,21 @@ run uv run ruff format --check .
 run uv run pyright --pythonplatform Linux
 run uv run pyright --pythonplatform Windows  # C50: each OS's type errors are caught on the other too
 run uv run lint-imports
-run uv run pytest -rs --strict-skips
+# The slowest tests go to the job's summary as well as the log: the owner wants speed measured.
+log="$(mktemp)"
+echo "::group::uv run pytest -rs --strict-skips --durations=15"
+uv run pytest -rs --strict-skips --durations=15 2>&1 | tee "$log"
+echo "::endgroup::"
+if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+  {
+    echo "### Slowest tests on $(uname -s)"
+    echo '```'
+    sed -n '/slowest 15 durations/,/^$/p' "$log"
+    tail -n 1 "$log"
+    echo '```'
+  } >> "$GITHUB_STEP_SUMMARY"
+fi
+rm -f "$log"
 if [ -f scripts/prove_tests.py ]; then
   # Windows proves the mutants for its own code paths; Linux proves every other one. All 225 on Windows
   # ran past the job's 20-minute limit (C54).

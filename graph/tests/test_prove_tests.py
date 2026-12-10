@@ -124,6 +124,10 @@ def test_every_mutant_runs_on_one_snapshot_taken_at_the_start(tmp_path, monkeypa
 # (its ACLs, junctions, process launch) is proven failing on the Windows leg by a win32 mutant, or says here
 # why not. Reviewed reasons, by test:
 WINDOWS_REVIEWED = {
+    "tests/runners/test_codex_probe.py::test_a_windows_decoy_home_must_grant_only_its_owner_system_and_administrators": (
+        "it reads saved ACL text, portable: its mutants run on Linux; the real icacls is proven on the Windows leg "
+        "by codex-probe-keeps-the-homes-inherited-access"
+    ),
     "tests/runners/test_codex_probe.py::test_cleanup_removes_only_what_it_made_and_follows_no_link": (
         "the same cleanup code as test_cleanup_never_enters_a_junction, proven on Windows by "
         "codex-probe-cleanup-enters-a-real-junction"
@@ -163,3 +167,21 @@ def test_every_windows_only_test_is_proven_on_the_windows_leg():
     # The detector itself, on the test that went red on Windows (C60) and on a test that is not Windows-only.
     assert "tests/runners/test_codex_probe.py::test_the_windows_root_is_not_owner_only" in found
     assert "tests/test_notify.py::test_a_new_question_publishes_once_with_the_console_link" not in found
+
+
+def test_ci_writes_test_durations_and_the_time_per_mutant_to_the_job_summary(tmp_path, monkeypatch):
+    """The owner wants speed measured (the Windows graph job on PR 2 took 18.2 of its 20 minutes): each
+    mutant's seconds and the slowest tests go to the job summary, where they can be read without the log.
+    Cannot observe: GitHub rendering the summary."""
+    spec = importlib.util.spec_from_file_location("prove_tests_summary", GRAPH / "scripts" / "prove_tests.py")
+    assert spec and spec.loader
+    pt = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, "prove_tests_summary", pt)  # its dataclasses look themselves up there
+    spec.loader.exec_module(pt)
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    assert pt.main(["--only", "edges-not-checked"]) == 0
+    text = summary.read_text(encoding="utf-8")
+    assert "edges-not-checked" in text and re.search(r"\d+\.\d s", text), text
+    check = (GRAPH / "scripts" / "check.sh").read_text(encoding="utf-8")
+    assert "--durations=" in check and "GITHUB_STEP_SUMMARY" in check

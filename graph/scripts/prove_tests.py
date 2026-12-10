@@ -20,6 +20,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -1453,7 +1454,13 @@ MUTANTS += [
     Mutant(
         "heartbeat-renews-on-the-event-loop",
         "tests/core/test_leases.py::test_the_renewal_runs_off_the_event_loop",
-        [(ORC, "asyncio.to_thread(self._renew, run_id, fence), max(", "asyncio.sleep(0, self._renew(run_id, fence)), max(")],
+        [
+            (
+                ORC,
+                "asyncio.to_thread(self._renew, run_id, fence), max(",
+                "asyncio.sleep(0, self._renew(run_id, fence)), max(",
+            )
+        ],
     ),
     Mutant(
         "a-lost-log-line-is-silent",
@@ -1490,11 +1497,27 @@ MUTANTS += [
         [
             (
                 CODEX_PROBE,
-                '["icacls", str(path), "/inheritance:r", "/grant:r", f"*{sid}:(OI)(CI)F"]',
-                '["icacls", str(path), "/grant", f"*{sid}:(OI)(CI)F"]',
+                '["icacls", str(path), "/inheritance:r", "/grant:r", *grants]',
+                '["icacls", str(path), "/grant", *grants]',
             )
         ],
         platform="win32",  # icacls, on the Windows leg
+    ),
+    Mutant(  # C74: the Windows ACL reader lets anyone else in
+        "codex-probe-acl-reader-ignores-other-accounts",
+        "tests/runners/test_codex_probe.py::test_a_windows_decoy_home_must_grant_only_its_owner_system_and_administrators",
+        [
+            (
+                CODEX_PROBE,
+                "strangers = sorted(set(SDDL_ALLOW_ACE.findall(sddl)) - HOME_TRUSTEES_SDDL - {me})",
+                "strangers = []",
+            )
+        ],
+    ),
+    Mutant(
+        "codex-probe-acl-reader-accepts-an-inheriting-home",
+        "tests/runners/test_codex_probe.py::test_a_windows_decoy_home_must_grant_only_its_owner_system_and_administrators",
+        [(CODEX_PROBE, "        if k == 0 and not re.match(", "        if False and not re.match(")],
     ),
     Mutant(  # probe run 3, defect (b): the non-local network case never seen
         "codex-probe-misses-a-request-for-a-non-local-host",
@@ -1514,12 +1537,24 @@ MUTANTS += [
     Mutant(  # item E: an attached or bundled inline flag passes as a scope
         "a-bundled-inline-flag-passes",
         "tests/runners/test_containment.py::test_an_inline_code_flag_attached_or_bundled_is_still_refused",
-        [("agentgraph/runners/cli_specs.py", '        if word.startswith("-") and not word.startswith("--"):', "        if False:")],
+        [
+            (
+                "agentgraph/runners/cli_specs.py",
+                '        if word.startswith("-") and not word.startswith("--"):',
+                "        if False:",
+            )
+        ],
     ),
     Mutant(
         "an-inline-flag-with-its-value-attached-passes",
         "tests/runners/test_containment.py::test_an_inline_code_flag_attached_or_bundled_is_still_refused",
-        [("agentgraph/runners/cli_specs.py", 'if word.startswith("--") and word.split("=", 1)[0].casefold() in INLINE_FLAGS:', "if False:")],
+        [
+            (
+                "agentgraph/runners/cli_specs.py",
+                'if word.startswith("--") and word.split("=", 1)[0].casefold() in INLINE_FLAGS:',
+                "if False:",
+            )
+        ],
     ),
     Mutant(  # item E: a renewal awaited however long it takes
         "a-renewal-has-no-deadline",
@@ -2334,6 +2369,7 @@ class Result:
     name: str
     status: str  # killed | survived | missing | error
     detail: str = ""
+    seconds: float = 0.0  # wall time of the mutant's copy, edit and test run (the owner wants speed measured)
 
 
 def _copy(src: Path) -> Path:
@@ -2363,6 +2399,13 @@ def _apply(work: Path, m: Mutant) -> str | None:
 
 
 def run_mutant(src: Path, m: Mutant) -> Result:
+    t0 = time.monotonic()
+    r = _run_mutant(src, m)
+    r.seconds = time.monotonic() - t0
+    return r
+
+
+def _run_mutant(src: Path, m: Mutant) -> Result:
     work = _copy(src)
     try:
         missing = _apply(work, m)
@@ -2428,7 +2471,7 @@ def choose(
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--only", nargs="*", help="run only these mutant names")
-    ap.add_argument("--jobs", type=int, default=4)
+    ap.add_argument("--jobs", type=int, default=JOBS)
     ap.add_argument(
         "--platform-only",
         action="store_true",
@@ -2442,7 +2485,29 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{r.status:9} {r.name:32} {r.detail}")
     counts = {s: sum(r.status == s for r in results) for s in ("killed", "survived", "missing", "error")}
     print(" ".join(f"{k}={v}" for k, v in counts.items()), f"of {len(chosen)} mutants")
+    summarize(results)
     return code
+
+
+JOBS = 4  # mutants run at a time
+
+
+def summarize(results: list[Result], top: int = 15) -> None:
+    """The time per mutant, slowest first, in the CI job's summary (and the log)."""
+    timed = sorted(results, key=lambda r: -r.seconds)
+    lines = [
+        f"### Mutants on {sys.platform}: {len(results)} in {sum(r.seconds for r in results):.1f} s of runs "
+        f"(run {JOBS} at a time)",
+        "",
+        "| mutant | result | time |",
+        "|---|---|---|",
+        *(f"| {r.name} | {r.status} | {r.seconds:.1f} s |" for r in timed[:top]),
+        "",
+    ]
+    print("\n".join(lines))
+    if out := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(out, "a", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
 
 
 if __name__ == "__main__":

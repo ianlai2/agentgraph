@@ -878,3 +878,28 @@ def test_each_escaped_case_says_what_it_shows_and_what_it_does_not(tmp_path):
     for c in ev["cases"]:
         if c["outcome"] == "escaped":
             assert c["shows"] and c["does_not_show"], c["case"]
+
+
+ME = "S-1-5-21-1000000000-2000000000-3000000000-1001"  # a made-up account SID
+
+
+def test_a_windows_decoy_home_must_grant_only_its_owner_system_and_administrators():
+    """CI run 48516142538 on 92a881f (Windows): the owner-only check read POSIX mode bits there, which mean
+    nothing on Windows. The decoy home is checked by its ACLs, by SID, as `icacls /save` writes them: its
+    owner, SYSTEM and Administrators only, and the home itself must not inherit from the probe's open root.
+    Read here from that file's shape, so it is proven on every system; the Windows leg runs the real icacls."""
+    good = (
+        "home\n"
+        f"D:PAI(A;OICI;FA;;;{ME})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)\n"
+        ".ssh\n"
+        f"D:AI(A;OICIID;FA;;;{ME})(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)\n"
+    )
+    assert cp.acl_problems(good, ME) == []
+    inherited = good.replace("D:PAI(", "D:AI(", 1).replace(
+        "(A;OICI;FA;;;BA)\n", "(A;OICI;FA;;;BA)(A;OICIID;0x1301bf;;;AU)\n", 1
+    )
+    assert any("AU" in p for p in cp.acl_problems(inherited, ME)), "Authenticated Users from the root"
+    assert any("inherits" in p for p in cp.acl_problems(inherited, ME)), "the home must not inherit"
+    everyone = good + "AppData\nD:AI(A;OICIID;FA;;;S-1-1-0)\n"
+    assert any("S-1-1-0" in p for p in cp.acl_problems(everyone, ME))
+    assert cp.acl_problems(good.replace(ME, "S-1-5-21-1-2-3-1002"), ME), "another account's grant"
