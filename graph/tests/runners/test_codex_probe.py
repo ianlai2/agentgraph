@@ -826,7 +826,7 @@ def test_the_decoy_home_is_owner_only(tmp_path):
             (p["home"] / "open.txt").chmod(0o644)
             assert cp.owner_only_problems(p["home"]), "a decoy open to others is noticed"
     finally:
-        shutil.rmtree(root)  # the owner may remove what is open only to it
+        assert cp.remove_root(root, tmp_path) == [], "the probe removes its own root, read-only git files and all"
     code, ev, _ = probe(tmp_path / "run", "contained")
     assert ev is not None and ev["decoy_home_owner_only"] is True
 

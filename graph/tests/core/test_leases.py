@@ -268,3 +268,34 @@ def test_the_renewal_runs_off_the_event_loop(make_orc):
     orc = make_orc([Node("a", FnRunner(waits), "", can_finish=True)], lease_seconds=0.3)
     assert drive(orc, "g", "a")["status"] == "done"
     assert threads and not any(threads), "a renewal ran on the event loop's thread"
+
+
+def test_a_renewal_that_never_returns_cancels_the_runner_when_the_lease_runs_out(make_orc):
+    """Item E, lease renewal without a deadline: the heartbeat awaited its renewal however long it took, so a
+    renewal stuck on the database kept the runner working past its lease, beside the worker that reclaimed
+    the message. The renewal now has the lease's remaining time; past it, the runner stops as lease_lost.
+    Cannot observe: the stuck renewal's thread, which ends only when the database answers."""
+    import threading
+
+    release = threading.Event()
+    seen = {}
+
+    def waits(inp, ctx):
+        real = orc.store.own_tx
+
+        def hangs():
+            release.wait()  # the database never answers while the runner works
+            return real()
+
+        orc.store.own_tx = hangs
+        try:
+            seen["cancelled"] = ctx.cancel.wait()  # set by the heartbeat, or by stop() if it never is
+        finally:
+            orc.store.own_tx = real
+            release.set()
+        return act(final="too late")
+
+    orc = make_orc([Node("a", FnRunner(waits), "", can_finish=True)], lease_seconds=0.9, max_attempts=1)
+    row = drive(orc, "g", "a")
+    assert seen["cancelled"] is True
+    assert records(orc, row["id"])[0]["outcome"] == "lease_lost"

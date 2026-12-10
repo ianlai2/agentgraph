@@ -1453,7 +1453,7 @@ MUTANTS += [
     Mutant(
         "heartbeat-renews-on-the-event-loop",
         "tests/core/test_leases.py::test_the_renewal_runs_off_the_event_loop",
-        [(ORC, "await asyncio.to_thread(self._renew, run_id, fence)", "self._renew(run_id, fence)")],
+        [(ORC, "asyncio.to_thread(self._renew, run_id, fence), max(", "asyncio.sleep(0, self._renew(run_id, fence)), max(")],
     ),
     Mutant(
         "a-lost-log-line-is-silent",
@@ -1510,6 +1510,21 @@ MUTANTS += [
         "codex-probe-records-escapes-without-their-limits",
         "tests/runners/test_codex_probe.py::test_each_escaped_case_says_what_it_shows_and_what_it_does_not",
         [(CODEX_PROBE, '            "does_not_show": c.does_not_show,\n', "")],
+    ),
+    Mutant(  # item E: an attached or bundled inline flag passes as a scope
+        "a-bundled-inline-flag-passes",
+        "tests/runners/test_containment.py::test_an_inline_code_flag_attached_or_bundled_is_still_refused",
+        [("agentgraph/runners/cli_specs.py", '        if word.startswith("-") and not word.startswith("--"):', "        if False:")],
+    ),
+    Mutant(
+        "an-inline-flag-with-its-value-attached-passes",
+        "tests/runners/test_containment.py::test_an_inline_code_flag_attached_or_bundled_is_still_refused",
+        [("agentgraph/runners/cli_specs.py", 'if word.startswith("--") and word.split("=", 1)[0].casefold() in INLINE_FLAGS:', "if False:")],
+    ),
+    Mutant(  # item E: a renewal awaited however long it takes
+        "a-renewal-has-no-deadline",
+        "tests/core/test_leases.py::test_a_renewal_that_never_returns_cancels_the_runner_when_the_lease_runs_out",
+        [(ORC, "max(0.0, valid_until - started)", "None")],
     ),
     Mutant(  # item E, the Windows link race: a hard link to a file elsewhere read as metrics
         "metrics-read-through-a-hard-link",

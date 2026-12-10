@@ -155,6 +155,9 @@ INTERPRETERS = frozenset(
     {"python", "python3", "py", "node", "deno", "bun", "ruby", "perl", "php", "lua", "r", "rscript"}
 )
 INLINE_FLAGS = frozenset({"-c", "-e", "-E", "-r", "-p", "--eval", "--print", "-command", "-encodedcommand", "/c", "/k"})
+# Interpreter options whose argument may follow them in the same word (`-Wignore`, `-Xdev`): what follows
+# is no flag.
+ARGUMENT_FLAGS = frozenset("WXQ")
 RULE = re.compile(r"^(?P<tool>[A-Za-z]+)(?:\((?P<scope>.*)\))?$")
 
 
@@ -175,6 +178,16 @@ def _inline_flag(rest: list[str]) -> str | None:
             return word
         if word == "-m" or SCRIPT.fullmatch(word):
             return None
+        if word.startswith("--") and word.split("=", 1)[0].casefold() in INLINE_FLAGS:
+            return word  # `--eval=code` (item E: an attached flag)
+        if word.startswith("-") and not word.startswith("--"):
+            for ch in word[1:]:  # bundled or attached: `-Ic code`, `-cimport os`, `-le code` (item E)
+                if ch in ARGUMENT_FLAGS or not ch.isalpha():
+                    break  # the rest of the word is that option's argument
+                if ch == "m":
+                    return None
+                if f"-{ch}" in INLINE_FLAGS:
+                    return word
     return None
 
 

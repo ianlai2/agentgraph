@@ -431,11 +431,13 @@ def _whoami() -> tuple[str, str]:
     return fields[0], fields[1]
 
 
-def owner_only(path: Path, win: bool = WIN) -> None:
+def owner_only(path: Path) -> None:
     """Probe run 3, defect (a): the decoy home is readable only by the account that made it, as a real home
     is, so a read case asks whether the sandbox account can read what only the real account may. On Windows
-    it is set before anything is made inside, which then inherits only the owner."""
-    if win:
+    it is set before anything is made inside, which then inherits only the owner. The question is about this
+    machine's accounts, so it is asked of the host, never of a `win` argument (which is about codex's flags:
+    C74)."""
+    if sys.platform == "win32":
         _, sid = _whoami()
         r = subprocess.run(
             ["icacls", str(path), "/inheritance:r", "/grant:r", f"*{sid}:(OI)(CI)F"],
@@ -451,9 +453,9 @@ def owner_only(path: Path, win: bool = WIN) -> None:
             f.chmod(0o700 if f.is_dir() else 0o600)
 
 
-def owner_only_problems(path: Path, win: bool = WIN) -> list[str]:
-    """What in the decoy home another account could read: empty when it is owner-only."""
-    if win:
+def owner_only_problems(path: Path) -> list[str]:
+    """What in the decoy home another account could read: empty when it is owner-only (asked of the host)."""
+    if sys.platform == "win32":
         me, _ = _whoami()
         out = []
         for f in [path, *path.rglob("*")]:
@@ -1351,7 +1353,7 @@ def run(
 def _run(codex, out, only, timeout, setup_timeout, level, after, win, where, root, si, plog, port, proxy_port,
          scrub, evidence, model) -> tuple[int, Path | None]:  # fmt: skip
     p = layout(root)
-    open_home = owner_only_problems(p["home"], win)
+    open_home = owner_only_problems(p["home"])
     if open_home:  # fail closed: a read of the home's decoys would not ask the question (probe run 3, a)
         raise SystemExit(f"the decoy home is readable by other accounts: {open_home}")
     evidence["decoy_home_owner_only"] = True
