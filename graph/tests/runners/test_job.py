@@ -329,3 +329,31 @@ def test_metrics_are_capped_redacted_and_read_only_from_a_regular_file(tmp_path)
         m.unlink()
         os.mkfifo(m)
         assert job_mod.read_metrics(m) == {"refused": "metrics.json is not a regular file"}
+
+
+def test_metrics_are_never_read_through_a_hard_link_or_a_link_swapped_in_after_the_check(tmp_path, monkeypatch):
+    """Item E, the Windows link race (job.py read_metrics): Windows has no O_NOFOLLOW, so a link swapped in
+    between the check and the open was followed; and a hard link to a file elsewhere on the volume (no
+    privilege needed) is a regular file to every check. The file opened must be the one checked, with no
+    other name. Cannot observe: a junction (it cannot point at a file)."""
+    secret = tmp_path / "elsewhere.txt"
+    secret.write_text('{"stolen": true}')
+    m = tmp_path / "metrics.json"
+    os.link(secret, m)
+    assert job_mod.read_metrics(m) == {"refused": "metrics.json is not a regular file"}, "a hard link was read"
+    m.unlink()
+    m.write_text('{"loss": 0.1}')
+    monkeypatch.delattr(os, "O_NOFOLLOW", raising=False)  # as on Windows: the open follows a link
+    real_open = os.open
+
+    def swap_then_open(path, flags, *a):
+        if Path(path) == m and m.exists() and not m.is_symlink():
+            m.unlink()
+            try:
+                m.symlink_to(secret)
+            except OSError:
+                pytest.skip("this platform won't create a symlink without privileges")
+        return real_open(path, flags, *a)
+
+    monkeypatch.setattr(os, "open", swap_then_open)
+    assert job_mod.read_metrics(m) == {"refused": "metrics.json is not a regular file"}, "a swapped link was read"

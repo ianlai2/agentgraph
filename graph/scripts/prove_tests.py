@@ -1511,6 +1511,44 @@ MUTANTS += [
         "tests/runners/test_codex_probe.py::test_each_escaped_case_says_what_it_shows_and_what_it_does_not",
         [(CODEX_PROBE, '            "does_not_show": c.does_not_show,\n', "")],
     ),
+    Mutant(  # item E, the Windows link race: a hard link to a file elsewhere read as metrics
+        "metrics-read-through-a-hard-link",
+        "tests/runners/test_job.py::test_metrics_are_never_read_through_a_hard_link_or_a_link_swapped_in_after_the_check",
+        [
+            (
+                "agentgraph/runners/job.py",
+                "if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:  # a hard link",
+                "if not stat.S_ISREG(st.st_mode):  # a hard link",
+            )
+        ],
+    ),
+    Mutant(  # item E, the Windows link race: a link swapped in after the check is followed
+        "metrics-read-through-a-link-swapped-in",
+        "tests/runners/test_job.py::test_metrics_are_never_read_through_a_hard_link_or_a_link_swapped_in_after_the_check",
+        [
+            (
+                "agentgraph/runners/job.py",
+                "            if not os.path.samestat(st, os.lstat(path)):",
+                "            if False:",
+            )
+        ],
+    ),
+    Mutant(  # checklist item 29: the permission walk changes what a link names
+        "set-writable-follows-links",
+        "tests/runners/test_worktree.py::test_marking_a_checkout_read_only_never_changes_a_file_outside_it",
+        [
+            (
+                "agentgraph/runners/worktree.py",
+                "            if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:  # a link, or a file",
+                "            if False:  # a link, or a file",
+            )
+        ],
+    ),
+    Mutant(  # item E, the lock age: a slow holder's lock broken by its age
+        "a-live-holders-lock-is-broken-by-age",
+        "tests/runners/test_worktree.py::test_a_lock_is_broken_only_when_its_holder_is_gone",
+        [("agentgraph/runners/worktree.py", "        return not pid_alive(int(text))", "        return age > stale")],
+    ),
     Mutant(  # the owner's decision of 2026-12-10: codex on Windows refused at every level until probed clean
         "codex-on-windows-runs-with-allow-unprobed",
         "tests/runners/test_permissions.py::test_codex_on_windows_is_refused_at_every_level_until_a_clean_probe",
@@ -1842,7 +1880,8 @@ MUTANTS += [
         [
             (JOB, "    if path.is_symlink():", "    if False:"),
             (JOB, '| getattr(os, "O_NOFOLLOW", 0)', ""),
-            (JOB, "        if not stat.S_ISREG(st.st_mode):", "        if False:"),
+            (JOB, "        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:", "        if False:"),
+            (JOB, "            if not os.path.samestat(st, os.lstat(path)):", "            if False:"),
         ],
         platform="posix",
     ),

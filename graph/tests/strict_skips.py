@@ -26,6 +26,9 @@ EXPECTED: dict[str, set[str]] = {
     # symlinks need privileges on Windows
     "tests/runners/test_handoff.py::test_the_handoff_refuses_a_git_symlink": {"win32"},
     "tests/runners/test_job.py::test_metrics_are_capped_redacted_and_read_only_from_a_regular_file": {"win32"},
+    "tests/runners/test_job.py::test_metrics_are_never_read_through_a_hard_link_or_a_link_swapped_in_after_the_check": {
+        "win32"
+    },
     # process start times: Linux and Windows only; pidfds: Linux only
     "tests/runners/test_job.py::test_orphan_is_killed_before_the_retry_starts": {"darwin"},
     "tests/runners/test_job.py::test_windows_orphan_needs_its_creation_time": {"linux", "darwin"},

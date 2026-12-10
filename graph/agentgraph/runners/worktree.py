@@ -23,6 +23,7 @@ import time
 from pathlib import Path
 
 from .env import redact
+from .procs import pid_alive
 
 CHANGE_ID = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 SHA = re.compile(r"^[0-9a-f]{7,40}$")
@@ -52,7 +53,10 @@ def _set_writable(root: Path, writable: bool) -> None:
         dirnames[:] = [d for d in dirnames if d != ".git"]
         for name in filenames:
             p = Path(dirpath, name)
-            mode = p.stat().st_mode
+            st = os.lstat(p)
+            if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:  # a link, or a file with a name elsewhere:
+                continue  # changing it would change a file outside the checkout (checklist item 29)
+            mode = st.st_mode
             p.chmod(mode | stat.S_IWUSR if writable else mode & ~(stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH))
 
 
@@ -67,24 +71,41 @@ def _strip_agent_config(root: Path) -> None:
                 Path(dirpath, name).unlink()
 
 
+def _holder_gone(lock: Path, stale: float) -> bool:
+    """The lock's holder has exited: a lock names its holder's pid (item E: breaking a lock by its age alone
+    let a second process in beside a slow holder). A lock with no readable pid, from a holder that died
+    between taking it and naming itself, is broken once it is `stale` seconds old."""
+    try:
+        text = lock.read_text().strip()
+        age = time.time() - lock.stat().st_mtime
+    except OSError:
+        return False  # gone already, or unreadable: try to take it again
+    if text.isdigit():
+        return not pid_alive(int(text))
+    return age > stale
+
+
 @contextlib.contextmanager
 def _locked(path: Path, wait: float = 30.0, stale: float = 30.0):
-    """A lock file next to `path`, taken with O_EXCL, so threads and processes take turns. A lock older than
-    `stale` seconds is a crashed holder's, and is broken."""
+    """A lock file next to `path`, taken with O_EXCL, so threads and processes take turns. It holds the
+    holder's pid, and is broken only when that process has exited."""
     lock = path.with_name(path.name + ".lock")
     deadline = time.monotonic() + wait
     while True:
         try:
-            os.close(os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
-            break
+            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         except FileExistsError:
-            with contextlib.suppress(OSError):
-                if time.time() - lock.stat().st_mtime > stale:
+            if _holder_gone(lock, stale):
+                with contextlib.suppress(OSError):
                     lock.unlink()
-                    continue
+                continue
             if time.monotonic() > deadline:
                 raise TimeoutError(f"{lock} is held by another agentgraph process") from None
             time.sleep(0.01)
+            continue
+        with os.fdopen(fd, "w") as f:
+            f.write(str(os.getpid()))
+        break
     try:
         yield
     finally:

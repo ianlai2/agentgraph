@@ -135,3 +135,57 @@ def test_git_stderr_is_redacted_in_errors(repo):
     with pytest.raises(RunnerError) as e2:
         handoff._git(repo, "checkout", key)
     assert key not in str(e2.value) and "[redacted]" in str(e2.value)
+
+
+def test_marking_a_checkout_read_only_never_changes_a_file_outside_it(tmp_path):
+    """Checklist item 29: `_set_writable` changed permissions through whatever a checkout named, so a link
+    (or a hard link) in a handed-off tree made a file outside it read-only, or writable again. A file reached
+    through a link, or with another name, is left as it is. Cannot observe: a junction to a folder (the walk
+    does not descend into one: os.walk follows no directory link)."""
+    import stat as st
+
+    from agentgraph.runners import worktree
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    victims = [outside / "hard.txt", outside / "soft.txt"]
+    for v in victims:
+        v.write_text("x")
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    (tree / "own.txt").write_text("y")
+    os.link(victims[0], tree / "hard.txt")
+    try:
+        (tree / "soft.txt").symlink_to(victims[1])
+    except OSError:
+        victims.pop()  # no symlink without privileges here: the hard link still shows it
+    before = {v: v.stat().st_mode for v in victims}
+    worktree._set_writable(tree, False)
+    assert {v: v.stat().st_mode for v in victims} == before, "a file outside the checkout changed"
+    assert not (tree / "own.txt").stat().st_mode & st.S_IWUSR, "the checkout's own file is read-only"
+    worktree._set_writable(tree, True)
+    assert {v: v.stat().st_mode for v in victims} == before
+
+
+def test_a_lock_is_broken_only_when_its_holder_is_gone(tmp_path):
+    """Item E, the lock age (worktree._locked): a lock older than 30 s was broken as a crashed holder's, so
+    a holder slower than that (a large checkout, a loaded Windows runner) had a second process in the
+    registry with it. The lock names its holder; it is broken only when that process is gone.
+    Cannot observe: a pid reused by an unrelated process (the lock then waits out its time and fails)."""
+    import sys
+
+    from agentgraph.runners import worktree
+
+    target = tmp_path / "registry.json"
+    lock = tmp_path / "registry.json.lock"
+    lock.write_text(str(os.getpid()))  # held by a live process, for an hour as far as its age goes
+    os.utime(lock, (0, 0))
+    with pytest.raises(TimeoutError), worktree._locked(target, wait=0.0):
+        pass
+    assert lock.read_text() == str(os.getpid()), "a live holder's lock was broken"
+    gone = subprocess.Popen([sys.executable, "-c", "pass"])
+    gone.wait()
+    lock.write_text(str(gone.pid))
+    with worktree._locked(target, wait=0.0):
+        assert lock.read_text() == str(os.getpid()), "the lock names its new holder"
+    assert not lock.exists()

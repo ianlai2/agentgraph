@@ -333,3 +333,11 @@ The isolation bar is a checklist candidate. (An earlier version of this entry qu
 - **What the probe still cannot see:** whether a held read of the open root's `outside` decoy holds by the sandbox or the ACL is answered by C60's grant; a packet leaving the machine (the proxy refuses); a phrase broken across two lines in the public-text scan.
 - **Owner rulings relayed (2026-12-10):** checklist item 13 needs both the weekly eval link and the ablation result in a PR that edits a skill; a gate accepted for dogfood reports "inconclusive (gate not isolated), accepted for dogfood", never "pass". Both are open, with the gate-inconclusive work in E. Also open: test durations and the time per mutant in the CI job summary.
 - **CI time:** the Linux graph job took 8.8 of its 20 minutes at 294 mutants; this batch adds 15 (309 portable and POSIX ones run there).
+- **E, links and the lock, failing first:**
+  ```
+  test_metrics_are_never_read_through_a_hard_link_or_a_link_swapped_in_after_the_check: a hard link was read
+  (same test, samestat check removed): a swapped link was read
+  test_marking_a_checkout_read_only_never_changes_a_file_outside_it: a file outside the checkout changed
+  test_a_lock_is_broken_only_when_its_holder_is_gone: Failed: DID NOT RAISE TimeoutError
+  ```
+  Fixes: `read_metrics` refuses a file with another name (st_nlink != 1) and one that is not the file checked (samestat against lstat after the open: Windows has no O_NOFOLLOW); `_set_writable` changes only regular files with one name (item 29, the permission walk); `_locked` writes its holder's pid and breaks a lock only when that process is gone (a pidless lock still by age). Mutants metrics-read-through-a-hard-link, metrics-read-through-a-link-swapped-in, set-writable-follows-links, a-live-holders-lock-is-broken-by-age: 4/4 killed; metrics-follows-links updated for the new guards, killed. Cannot observe: a junction to a folder (os.walk does not descend into one), a pid reused by another process (the lock then fails closed after its wait), and a file swapped for a link between `_set_writable`'s lstat and its chmod (the verifier's checkout is read-only by then).

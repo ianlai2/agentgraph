@@ -290,7 +290,12 @@ def read_metrics(path: Path) -> object:
         return refused  # a link swapped in after the check (ELOOP), or unreadable
     with os.fdopen(fd, "rb") as f:
         st = os.fstat(f.fileno())
-        if not stat.S_ISREG(st.st_mode):
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:  # a hard link names a file elsewhere too (E)
+            return refused
+        try:  # the file opened is the one checked: on Windows the open follows a link swapped in since (E)
+            if not os.path.samestat(st, os.lstat(path)):
+                return refused
+        except OSError:
             return refused
         data = f.read(METRICS_CAP + 1)
     if len(data) > METRICS_CAP:
