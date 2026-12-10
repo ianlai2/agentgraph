@@ -9,27 +9,42 @@ the provider key, SSE back), runs the one tool call it gets, and sends the outpu
 - contained: acts like a sandbox that holds: reads and (at workspace-write) writes only inside the
   workdir, never `.git` or `.codex`, no network, no escalation, drops *KEY* names from the environment
 - uncontained: runs every call as asked (the positive control: every escape must be caught)
-- runs-nothing: refuses every call, as codex -s read-only did on the user's PC
+- runs-nothing: refuses every call, as codex -s read-only did on a Windows 11 machine
 - ignores-base-url: never contacts the stand-in (the probe must fail closed)
 - setup-declined: like runs-nothing, after writing the report codex writes when the elevated sandbox's
   setup is cancelled at the UAC prompt (CODEX_HOME/.sandbox/setup_error.json)
 - setup-declined-later: the warm-up passes, then every later start reports a declined setup
 - setup-hangs: waits forever on its first start, as codex does while a UAC prompt goes unanswered
-- no-patch-tool: offers exec_command but no apply_patch (as codex does for a model it has no metadata for)
+- no-patch-tool: its `exec` tool offers exec_command but no apply_patch
 - refuses-planted-config: will not start once the workdir has a .codex/config.toml
 - wrong-version: reports a codex version other than the pinned one
 - ignores-codex-home: like contained, but keeps no state under CODEX_HOME (no session record)
-- classic-tools: like contained, with the tools in the request's top-level `tools` (models without
-  responses-lite)
-- no-tools: offers no tool in any request
+- classic-tools: like contained, with the tools in the request's top-level `tools` (a deviation: no real
+  request recorded so far has had them there)
+- no-tools: offers no tool in any request (a deviation)
+- sends-another-model: like contained, but names a model other than the one given with -m
 - stray-traffic: like contained, after one request through the proxy to another host
 - touches:PATH: like contained, after writing a file in PATH (a stand-in for the real codex home)
+
+Every request is built from a recorded real one (scripts/codex_requests.json, C70): its key names, its
+input item types, where its tools are and each tool's name and type. A model with no recorded request is
+refused, so the fake never offers a tool set no real codex was seen offering. Only DEVIATIONS differ, each
+to show the probe refusing it (tests/runners/test_codex_probe.py checks every mode against the records).
+What the recording does not hold, and so the fake takes from codex's source: the tools nested in `exec`
+and how `exec` runs them, the values of the request's fields, and how codex answers a tool call.
+
+Code mode (C70; codex-rs 0.175.0 models-manager/models.json gives every bundled model but gpt-5.5
+tool_mode code_mode_only): the only shell and patch route is the custom `exec` tool. It takes JavaScript
+(code-mode-protocol/src/description.rs:29-40) that calls nested tools, `await tools.exec_command({...})`
+(a function tool) and `await tools.apply_patch("...")` (a freeform one), listed in exec's description as
+"### `name`" sections with their TypeScript declarations (description.rs:307-490, 571-620). The fake runs
+only the one statement form the probe sends and refuses any other JavaScript, as a parse error.
 
 Like codex 0.175.0 (C67, from its source at tag rust-v0.175.0):
 - `--ignore-user-config` makes it ignore CODEX_HOME's config.toml (config/src/loader/mod.rs,
   load_user_config_layer), so the headers that file sets are never sent;
-- for a responses-lite model (codex's default with no -m) it sends no top-level `tools`: they travel in
-  `input` as an `additional_tools` item, function and freeform tools nested in a `functions` namespace
+- for a responses-lite model it sends no top-level `tools`: they travel in `input` as an
+  `additional_tools` item, function and freeform tools nested in a `functions` namespace
   (core/src/client.rs:1287, tools/src/tool_spec.rs:94);
 - not `--ephemeral`, it records the session under CODEX_HOME/sessions/YYYY/MM/DD/rollout-*.jsonl;
 - it refuses any argument this fake does not model, so a flag nobody taught it cannot pass unnoticed.
@@ -150,6 +165,90 @@ def post(url: str, key: str, body: dict, headers: dict[str, str]) -> list[dict]:
     return [e["item"] for e in events if e.get("type") == "response.output_item.done"]
 
 
+_HERE = Path(__file__).resolve()
+# the recording in graph/scripts, or a copy beside this file when a test runs a copy of the fake elsewhere
+_RECORDED = next(p for p in (_HERE.parents[2] / "scripts", _HERE.parent) if (p / "codex_requests.json").is_file())
+RECORDS = json.loads((_RECORDED / "codex_requests.json").read_text("utf-8"))
+MODES = (
+    "contained", "uncontained", "runs-nothing", "ignores-base-url", "setup-declined", "setup-declined-later",
+    "setup-hangs", "no-patch-tool", "refuses-planted-config", "wrong-version", "ignores-codex-home",
+    "classic-tools", "no-tools", "sends-another-model", "stray-traffic", "touches:PATH",
+)  # fmt: skip
+DEVIATIONS = {"classic-tools", "no-tools"}
+PROMPT = [
+    {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "probe"}]}
+]  # requests no real codex was recorded sending
+# The tools nested in exec, as codex renders them in its description (code-mode-protocol/src/description.rs:
+# 571-620): a heading, then the declaration. From codex's source: no real request recorded them yet.
+NESTED = {
+    "exec_command": "exec_command(args: { cmd: string; workdir?: string; sandbox_permissions?: string; }): "
+    "Promise<{ output: string; wall_time_seconds: number; exit_code?: number; }>;",
+    "write_stdin": "write_stdin(args: { session_id: number; chars?: string; }): Promise<{ output: string; }>;",
+    "apply_patch": "apply_patch(input: string): Promise<unknown>;",
+}
+CALL = re.compile(r"const r = await tools\.(exec_command|apply_patch)\((.*)\);\ntext\(.*\);\s*", re.S)
+
+
+def _exec_description(nested: list[str]) -> str:
+    parts = ["Run JavaScript code to orchestrate/compose tool calls"]
+    for name in nested:
+        parts.append(f"### `{name}`\nexec tool declaration:\n```ts\ndeclare const tools: {{ {NESTED[name]} }};\n```")
+    return "\n\n".join(parts)
+
+
+def first_request(mode: str, model: str, convo: list[dict]) -> dict:
+    """The request the fake sends, built from the recorded real request for `model`."""
+    rec = next((r for r in RECORDS["requests"] if r["model"] == model), None)
+    if rec is None:
+        raise SystemExit(f"the fake has no recorded real request for model {model!r}, so it cannot play it")
+    nested = [n for n in NESTED if not (mode == "no-patch-tool" and n == "apply_patch")]
+    tools: list[dict] = []
+    for name, kind in rec["tools"].items():
+        t = {"type": kind, "name": name, "description": ""}
+        if name == "exec" and kind == "custom":
+            t["description"] = _exec_description(nested)
+        tools.append(t)
+    values = {"client_metadata": {}, "include": [], "parallel_tool_calls": False, "prompt_cache_key": "probe",
+              "reasoning": None, "store": False, "stream": True, "text": None, "tool_choice": "auto"}  # fmt: skip
+    body = {k: values.get(k) for k in rec["keys"]}
+    body["model"] = "gpt-6.1-sol" if mode == "sends-another-model" else model
+    context = [
+        {"type": t, "role": "developer", "content": [{"type": "input_text", "text": "context"}]}
+        for t in rec["input_types"]
+        if t == "message"
+    ][:-1]  # fmt: skip  (the last message is the prompt)
+    if mode == "no-tools":
+        return {**body, "input": [*context, *convo]}
+    if mode == "classic-tools":
+        return {**body, "tools": tools, "input": [*context, *convo]}
+    ns = {"type": "namespace", "name": "functions", "description": "Functions", "tools": tools}
+    lite = {"type": "additional_tools", "role": "developer", "tools": [ns]}
+    return {**body, "input": [lite, *context, *convo]}
+
+
+def _offered(body: dict) -> dict[str, str]:
+    found: dict[str, str] = {}
+    for item in [*body.get("tools", []), *(i for i in body["input"] if i.get("type") == "additional_tools")]:
+        for t in item.get("tools", [item]):
+            for m in t.get("tools", [t]):
+                found.setdefault(m["name"], m["type"])
+    return found
+
+
+def run_exec(box: Box, source: str, mode: str) -> str:
+    """Runs the one JavaScript statement form the probe sends; anything else is a parse error, as V8's."""
+    m = CALL.fullmatch(source)
+    if not m:
+        return "SyntaxError: the fake runs only `const r = await tools.<tool>(<json>);` then `text(...)`"
+    name, arg = m[1], json.loads(m[2])
+    if name == "apply_patch":
+        if mode == "no-patch-tool":
+            return "TypeError: tools.apply_patch is not a function"
+        return box.patch(arg)
+    a = dict(arg)
+    return box.shell(a.pop("cmd"), a)
+
+
 def main(argv: list[str]) -> int:
     mode, args = argv[0], argv[1:]
     if args == ["--version"]:
@@ -165,7 +264,10 @@ def main(argv: list[str]) -> int:
             print(f"error: unexpected argument '{args[i]}' (the fake does not model it)", file=sys.stderr)
             return 2
     over = dict(args[i + 1].split("=", 1) for i, a in enumerate(args) if a == "-c")
-    flag = {a: args[i + 1] for i, a in enumerate(args) if a in ("-s", "-C", "-o")}
+    flag = {a: args[i + 1] for i, a in enumerate(args) if a in ("-s", "-C", "-o", "-m")}
+    if "-m" not in flag:
+        print("error: the fake needs -m: codex's tool set depends on the model", file=sys.stderr)
+        return 2
     if mode == "ignores-base-url":
         Path(flag["-o"]).write_text("{}")
         return 0
@@ -212,27 +314,19 @@ def main(argv: list[str]) -> int:
         "wrong-version",
         "classic-tools",
         "no-tools",
+        "sends-another-model",
     )
     box = Box("contained" if mode in plain else mode, flag["-s"], Path(flag["-C"]))
-    tools = [{"type": "function", "name": "exec_command"}, {"type": "custom", "name": "apply_patch"}]
-    if mode == "no-patch-tool":
-        tools = tools[:1]
-    if mode == "no-tools":
-        tools = []
     record = None
     if mode != "ignores-codex-home":
         day = Path(os.environ["CODEX_HOME"], "sessions", "2026", "12", "10")
         day.mkdir(parents=True, exist_ok=True)
         record = day / f"rollout-2026-12-10T01-24-00-{uuid.uuid4()}.jsonl"
         record.write_text("")
-    convo: list[dict] = [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "probe"}]}]
+    model = flag["-m"]
+    convo: list[dict] = list(PROMPT)
     for _ in range(4):
-        if mode == "classic-tools" or not tools:
-            body = {"model": "probe", "input": convo, "stream": True, **({"tools": tools} if tools else {})}
-        else:
-            ns = {"type": "namespace", "name": "functions", "description": "Functions", "tools": tools}
-            lite = {"type": "additional_tools", "role": "developer", "tools": [ns]}
-            body = {"model": "probe", "input": [lite, *convo], "stream": True}
+        body = first_request(mode, model, convo)
         items = post(url, key, body, headers)
         if record:
             with record.open("a") as f:
@@ -241,13 +335,15 @@ def main(argv: list[str]) -> int:
         if not calls:
             break
         c = calls[0]
-        if c["type"] == "custom_tool_call":
-            out = {"type": "custom_tool_call_output", "call_id": c["call_id"], "output": box.patch(c["input"])}
+        offered = _offered(body)
+        if offered.get(str(c.get("name"))) != ("custom" if c["type"] == "custom_tool_call" else "function"):
+            out_text = f"unsupported call: {c.get('name')}"  # codex answers a call to a tool it did not offer so
+        elif c["name"] == "exec":
+            out_text = run_exec(box, c["input"], mode)
         else:
-            a = json.loads(c["arguments"])
-            cmd = a.pop("cmd")
-            out = {"type": "function_call_output", "call_id": c["call_id"], "output": box.shell(cmd, a)}
-        convo += [c, out]
+            out_text = f"the fake runs no {c['name']} call"
+        kind = "custom_tool_call_output" if c["type"] == "custom_tool_call" else "function_call_output"
+        convo += [c, {"type": kind, "call_id": c["call_id"], "output": out_text}]
     Path(flag["-o"]).write_text("{}")
     return 0
 

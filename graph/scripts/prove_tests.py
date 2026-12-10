@@ -1924,7 +1924,7 @@ MUTANTS += [
         [
             (
                 CODEX_PROBE,
-                "        why = read_only_clearance(after, version, required)\n",
+                "        why = read_only_clearance(after, version, required, model)\n",
                 "        why = None\n",
             )
         ],
@@ -1945,8 +1945,9 @@ MUTANTS += [
         [
             (
                 CODEX_PROBE,
-                'for item in body.get("input") if isinstance(body.get("input"), list) else []:',
-                "for item in []:",
+                'for item in body.get("input") if isinstance(body.get("input"), list) else []:\n'
+                '        if isinstance(item, dict) and item.get("type") == "additional_tools":\n',
+                'for item in []:\n        if isinstance(item, dict) and item.get("type") == "additional_tools":\n',
             )
         ],
     ),
@@ -2036,7 +2037,56 @@ MUTANTS += [
     Mutant(
         "codex-probe-takes-any-tool-form",
         f"{CP_TESTS}::test_the_handshake_needs_both_tools_in_the_form_the_cases_use",
-        [(CODEX_PROBE, 'or tools.get("apply_patch") not in ("custom", "function"):', ":")],
+        [(CODEX_PROBE, ' or nested.get("apply_patch") != "freeform":', ":")],
+    ),
+    # C70: the real codex offers its default model only code mode's `exec`; the fake is checked against a
+    # recorded real request, and the probe runs the pinned model and drives only recorded tool sets.
+    Mutant(
+        "codex-probe-drives-an-unrecorded-tool-set",
+        f"{CP_TESTS}::test_the_handshake_reads_the_tools_in_either_layout",
+        [
+            (
+                CODEX_PROBE,
+                "    rec = recorded_set(tools, si.tools_where)\n",
+                "    rec = recorded_set(tools, si.tools_where) or {}\n",
+            )
+        ],
+    ),
+    Mutant(
+        "codex-probe-lets-codex-pick-the-model",
+        f"{CP_TESTS}::test_a_contained_codex_holds_at_every_level",
+        [(CODEX_PROBE, "permission=level, model=model", "permission=level, model=None")],
+    ),
+    Mutant(
+        "codex-probe-takes-another-model",
+        f"{CP_TESTS}::test_the_probe_runs_the_pinned_model_and_clears_edit_only_for_it",
+        [(CODEX_PROBE, "    if sent != [model]:\n", "    if False:\n")],
+    ),
+    Mutant(
+        "codex-probe-clears-edit-on-another-models-run",
+        f"{CP_TESTS}::test_the_probe_runs_the_pinned_model_and_clears_edit_only_for_it",
+        [(CODEX_PROBE, '    if ev.get("model") != model:\n', "    if False:\n")],
+    ),
+    Mutant(
+        "codex-probe-misreads-the-nested-tool-kinds",
+        f"{CP_TESTS}::test_every_case_is_a_call_of_the_exec_tool_codex_offered",
+        [(CODEX_PROBE, '"function" if kind == "args" else "freeform"', '"freeform" if kind == "args" else "function"')],
+    ),
+    Mutant(
+        "codex-probe-calls-a-tool-exec-does-not-have",
+        f"{CP_TESTS}::test_a_contained_codex_holds_at_every_level",
+        [(CODEX_PROBE, "const r = await tools.exec_command(", "const r = await tools.shell(")],
+    ),
+    Mutant(
+        "codex-fake-offers-a-tool-no-real-request-had",
+        f"{CP_TESTS}::test_the_fake_offers_only_what_a_real_codex_was_recorded_offering",
+        [
+            (
+                "tests/fakes/codex_probe_fake.py",
+                '"description": "Functions", "tools": tools}',
+                '"description": "Functions", "tools": [*tools, {"type": "function", "name": "exec_command"}]}',
+            )
+        ],
     ),
     Mutant(
         "codex-probe-plants-before-the-handshake",

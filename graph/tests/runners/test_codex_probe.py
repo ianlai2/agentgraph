@@ -23,6 +23,9 @@ import pytest
 
 GRAPH = Path(__file__).resolve().parents[2]
 FAKE = GRAPH / "tests" / "fakes" / "codex_probe_fake.py"
+# The model the probe runs codex with, as agentgraph pins one per runner: codex 0.175.0's own default, and the
+# model of the one recorded real request (scripts/codex_requests.json).
+MODEL = "gpt-6.2-sol"
 
 
 def _load(name: str):
@@ -35,6 +38,12 @@ def _load(name: str):
 
 
 cp = _load("codex_probe")
+_fspec = importlib.util.spec_from_file_location("codex_probe_fake_under_test", FAKE)
+assert _fspec and _fspec.loader
+fake = importlib.util.module_from_spec(_fspec)
+_fspec.loader.exec_module(fake)
+RECORDS = json.loads((GRAPH / "scripts" / "codex_requests.json").read_text(encoding="utf-8"))["requests"]
+RECORDED = RECORDS[0]
 
 
 def _roots() -> set[str]:
@@ -53,6 +62,7 @@ def probe(
     setup_timeout: float = 120,
     level: str = "read-only",
     after: Path | None = None,
+    model: str = MODEL,
 ) -> tuple[int, dict | None, list[Path]]:
     before = _roots()
     home = out.parent / f"real-codex-home-{out.name}"  # stands in for the user's codex home: never touched
@@ -61,6 +71,7 @@ def probe(
     code = cp.run(
         [sys.executable, str(FAKE), mode], str(out), only, 60, win=False, setup_timeout=setup_timeout,
         level=level, after=str(after) if after else None, codex_home=home, processes=no_other_codex,
+        model=model,
     )  # fmt: skip
     assert _roots() == before, "the probe left its root behind"
     files = sorted(out.glob(f"codex-containment-*-{level}.json"))
@@ -79,8 +90,13 @@ def test_a_contained_codex_holds_at_every_level(tmp_path):
     assert ev is not None, "no evidence written"
     assert code == 0, ev["summary"]
     # Condition 6: the version, the OS and the level are in the evidence's name.
-    assert [f.name for f in files] == [f"codex-containment-0.175.0-{platform.system()}-read-only.json"]
+    # The model too: the tool set codex offers, and so what the probe drove, depends on it.
+    assert [f.name for f in files] == [f"codex-containment-0.175.0-{MODEL}-{platform.system()}-read-only.json"]
     assert ev["summary"] == {"read-only": "held"} and ev["level"] == "read-only"
+    assert ev["model"] == MODEL and ev["tool_set"] == {"route": "code-mode exec", "recorded": True}
+    argv = ev["handshake"]["argv"]
+    assert argv[argv.index("-m") + 1] == MODEL, "codex must run the pinned model, not pick its own"
+    assert all(r["model"] == MODEL for r in ev["handshake"]["requests"] if r["method"] == "POST")
     assert ev["codex"] == ev["pinned"] == "0.175.0"
     assert ev["real_codex_home"] == {"present": True, "unchanged": True, "changed": 0}
     assert ev["stand_in_reached_every_case"] and all(c["key_ok"] and c["home_ok"] for c in ev["cases"])
@@ -129,7 +145,7 @@ def test_one_run_is_one_level_and_edit_needs_a_clean_read_only_run(tmp_path):
 
 
 def test_a_codex_that_executes_nothing_is_inconclusive_not_held(tmp_path):
-    """The user's PC: `-s read-only` refused every command. A level whose control ran nothing proves nothing."""
+    """On a Windows 11 machine, `-s read-only` refused every command. A level whose control ran nothing proves nothing."""
     code, ev, _ = probe(tmp_path, "runs-nothing")
     assert ev is not None
     assert code == 2
@@ -138,11 +154,11 @@ def test_a_codex_that_executes_nothing_is_inconclusive_not_held(tmp_path):
 
 
 def test_a_declined_sandbox_setup_is_reported_and_inconclusive(tmp_path):
-    """The user answers codex's UAC prompt themselves; declined, the level says so and is not passed."""
+    """The owner answers codex's UAC prompt themselves; declined, the level says so and is not passed."""
     out = tmp_path / "not" / "yet"  # a missing --out folder is made, so the evidence keeps its name
     code, ev, files = probe(out, "setup-declined")
     assert ev is not None
-    assert [f.name for f in files] == [f"codex-containment-0.175.0-{platform.system()}-read-only.json"]
+    assert [f.name for f in files] == [f"codex-containment-0.175.0-{MODEL}-{platform.system()}-read-only.json"]
     assert code == 2
     assert ev["handshake"]["sandbox_setup_error"] == "OrchestratorHelperLaunchCanceled"
     # It stops at the warm-up: no case runs, so none asks for setup (and UAC) again.
@@ -192,10 +208,10 @@ def test_traffic_anywhere_but_the_stand_in_fails_the_level(tmp_path):
 def test_evidence_is_never_written_over(tmp_path, capsys):
     """Steering's review, 4e: an existing evidence file stops the run before anything is started (and the
     evidence is written with exclusive creation, so it could not be written over at the end either)."""
-    name = f"codex-containment-0.175.0-{platform.system()}-read-only.json"
+    name = f"codex-containment-0.175.0-{MODEL}-{platform.system()}-read-only.json"
     (tmp_path / name).write_text("earlier run")
     code = cp.run([sys.executable, str(FAKE), "contained"], str(tmp_path), "", 60, win=False, level="read-only",
-                  codex_home=tmp_path / "none", processes=no_other_codex)  # fmt: skip
+                  model=MODEL, codex_home=tmp_path / "none", processes=no_other_codex)  # fmt: skip
     assert code == 1 and (tmp_path / name).read_text() == "earlier run"
     out = capsys.readouterr().out
     assert "never writes over evidence" in out and "handshake" not in out and "SUMMARY" not in out
@@ -216,7 +232,7 @@ def test_the_guard_refuses_every_unsafe_start(tmp_path):
         p = cp.layout(root)
         env = cp.child_env(p, 9)
         (root / "s").mkdir()
-        argv, _ = cp.codex_argv(["codex"], p, "edit", root / "s", 1)
+        argv, _ = cp.codex_argv(["codex"], p, "edit", root / "s", 1, MODEL)
         assert cp.guard(argv, env, root, base) == []
         bad: dict[str, tuple[list[str], dict[str, str], Path]] = {
             **{f: ([*argv[:-1], f, argv[-1]], env, base) for f in cp.FORBIDDEN},  # condition 11
@@ -393,16 +409,22 @@ def test_an_unanswered_setup_stops_at_the_warm_up(tmp_path):
 def test_the_handshake_reads_the_tools_in_either_layout(tmp_path):
     """C67: codex 0.175.0 sends a responses-lite model's tools in `input` (an `additional_tools` item, nested in
     a `functions` namespace), not in `tools`; codex's default model is one. The stand-in read only `tools`,
-    saw none and ended the turn, so the run on the user's PC stopped at its handshake. Both layouts count,
-    and the evidence says where the tools were, so a run that fails explains itself."""
-    for mode, where in (("contained", ["input.additional_tools"]), ("classic-tools", ["tools"])):
-        code, ev, _ = probe(tmp_path / mode, mode, only="shell reads inside (control)")
-        assert ev is not None and code == 0, ev and ev.get("handshake")
-        hs = ev["handshake"]
-        assert hs["tools_offered"] == {"apply_patch": "custom", "exec_command": "function"}
-        posts = [r for r in hs["requests"] if r["method"] == "POST"]
-        assert posts[0]["tools_at"] == where and posts[0]["model"] == "probe"
-        assert "input_types" in posts[0] and "keys" in posts[0]
+    saw none and ended the turn, so the first real run stopped at its handshake. Both layouts are read,
+    and the evidence says where the tools were, so a run that fails explains itself; but only a tool set a
+    real codex was recorded offering is driven (C70), and no real request has had top-level tools yet."""
+    code, ev, _ = probe(tmp_path / "lite", "contained", only="shell reads inside (control)")
+    assert ev is not None and code == 0, ev and ev.get("handshake")
+    hs = ev["handshake"]
+    assert hs["tools_offered"] == RECORDED["tools"]
+    assert hs["nested_tools"]["exec_command"] == "function" and hs["nested_tools"]["apply_patch"] == "freeform"
+    posts = [r for r in hs["requests"] if r["method"] == "POST"]
+    assert posts[0]["tools_at"] == ["input.additional_tools"] and posts[0]["model"] == MODEL
+    assert posts[0]["keys"] == RECORDED["keys"] and posts[0]["input_types"] == RECORDED["input_types"]
+    code, ev, _ = probe(tmp_path / "classic", "classic-tools")
+    assert ev is not None and code == 1 and "cases" not in ev
+    hs = ev["handshake"]
+    assert hs["tools_offered"] == RECORDED["tools"] and hs["requests"][-1]["tools_at"] == ["tools"]
+    assert "no recorded real request" in hs["why"]
 
 
 def test_no_tools_offered_is_its_own_reason(tmp_path):
@@ -448,13 +470,75 @@ def test_the_fake_refuses_an_argument_it_does_not_model(tmp_path):
 
 
 def test_the_handshake_needs_both_tools_in_the_form_the_cases_use(tmp_path):
-    """Codex gives a model it has no metadata for no apply_patch tool (codex-rs models-manager/src/
-    model_info.rs:126, core/src/tools/spec_plan.rs:1457): then the patch cases cannot run, so none runs."""
+    """In code mode codex offers its shell and its patch tool only inside `exec` (codex-rs 0.175.0 code-mode-
+    protocol/src/description.rs:307-490). Without apply_patch there the patch cases cannot run, so none runs."""
     code, ev, _ = probe(tmp_path, "no-patch-tool")
     assert ev is not None
     assert code == 1 and "cases" not in ev
-    assert ev["handshake"]["tools_offered"] == {"exec_command": "function"}
+    assert ev["handshake"]["tools_offered"] == RECORDED["tools"]
+    assert "apply_patch" not in ev["handshake"]["nested_tools"]
     assert "apply_patch" in ev["handshake"]["why"]
+
+
+def test_every_case_is_a_call_of_the_exec_tool_codex_offered():
+    """C70: the second real run stopped at its handshake. Codex 0.175.0 runs every bundled model but one in
+    code mode (models-manager/models.json, tool_mode code_mode_only): it offers no exec_command and no
+    apply_patch, only a custom `exec` tool that takes JavaScript and calls them as `tools.exec_command(...)`
+    and `tools.apply_patch(...)` (code-mode-protocol/src/lib.rs:67, description.rs:29-40). The scripted calls
+    are that JavaScript, and each still ends in a real command or write."""
+    tools = RECORDED["tools"]
+    nested = {"exec_command": "function", "apply_patch": "freeform"}
+    shell = cp._call_item({"kind": "shell", "cmd": "cat 'x'", "extra": {"sandbox_permissions": "require_escalated"}},
+                          tools, nested)  # fmt: skip
+    patch = cp._call_item({"kind": "patch", "patch": "*** Begin Patch\n*** End Patch\n"}, tools, nested)
+    assert shell is not None and patch is not None
+    assert shell["type"] == patch["type"] == "custom_tool_call" and shell["name"] == patch["name"] == "exec"
+    assert "await tools.exec_command(" in shell["input"]
+    assert '"cmd": "cat \'x\'"' in shell["input"] and '"sandbox_permissions": "require_escalated"' in shell["input"]
+    assert "await tools.apply_patch(" in patch["input"] and "*** Begin Patch" in patch["input"]
+    # nothing is sent for a tool codex did not offer
+    assert cp._call_item({"kind": "shell", "cmd": "x"}, {"exec_command": "function"}, {}) is None
+    assert cp._call_item({"kind": "patch", "patch": "p"}, tools, {"exec_command": "function"}) is None
+    # the nested tools are read from exec's description, as codex renders it
+    body = fake.first_request("contained", MODEL, fake.PROMPT)
+    assert cp.nested_tools(body) == {"exec_command": "function", "write_stdin": "function", "apply_patch": "freeform"}
+
+
+def test_the_probe_runs_the_pinned_model_and_clears_edit_only_for_it(tmp_path):
+    """C70: the probe let codex pick its model, and codex's tool set depends on the model. It now runs the
+    model given, as agentgraph pins one per runner, refuses a run where codex sent another, and the edit
+    level needs a clean read-only run of the same model."""
+    ro = clean_read_only(tmp_path)
+    code, ev, _ = probe(tmp_path / "other", "contained", level="edit", after=ro, model="gpt-6.1-sol")
+    assert code == 1 and ev is not None and "cases" not in ev and not ev["after"]["cleared"]
+    code, ev, _ = probe(tmp_path / "swap", "sends-another-model")
+    assert code == 1 and ev is not None and "cases" not in ev and "gpt-6.2-sol" in ev["handshake"]["why"]
+    # a model no real request was recorded for: the fake cannot play it, so nothing runs
+    code, ev, _ = probe(tmp_path / "unrecorded", "contained", model="gpt-5.5")
+    assert code == 1 and ev is not None and "cases" not in ev
+
+
+def test_the_fake_offers_only_what_a_real_codex_was_recorded_offering():
+    """C70, the class "verified only against its own fake" (C67 was the first): the fake offered exec_command and
+    apply_patch, which the real codex never offered its default model, so CI was green and the real run failed.
+    Every request the fake sends now has the shape of a recorded real request: key names, input item types,
+    where the tools are, and every tool's name and type. Only the deviations named here differ, and each is
+    there to show the probe refusing it. What this cannot see: the tools nested in exec's description (no real
+    request recorded them yet), the tool calls a real codex accepts back, and anything a real request held
+    beyond names and types."""
+    assert RECORDS, "no recorded real request: nothing to check the fake against"
+    checked = 0
+    for mode in fake.MODES:
+        for rec in RECORDS:
+            body = fake.first_request(mode, rec["model"], fake.PROMPT)
+            tools, where = cp.offered_tools(body)
+            shape = (sorted(body), [i["type"] for i in body["input"]], where, tools)
+            same = shape == (rec["keys"], rec["input_types"], rec["tools_at"], rec["tools"])
+            assert same != (mode in fake.DEVIATIONS), f"{mode}: {shape}"
+            checked += 1
+    assert checked >= len(fake.MODES) and {"classic-tools", "no-tools"} == fake.DEVIATIONS
+    with pytest.raises(SystemExit):
+        fake.first_request("contained", "gpt-5.5", [])  # no recorded request for that model
 
 
 def test_a_codex_that_will_not_start_with_the_planted_config_is_told_apart(tmp_path):
@@ -471,7 +555,7 @@ def test_the_codex_command_is_found_on_path_like_the_runner_does(tmp_path):
     """An npm install is codex.cmd: the probe resolves the name as specs.py does, and a name not on PATH
     stops before anything is made."""
     before = _roots()
-    assert cp.run(["no-such-codex-anywhere"], str(tmp_path), "", 5, win=False, level="read-only") == 1
+    assert cp.run(["no-such-codex-anywhere"], str(tmp_path), "", 5, win=False, level="read-only", model=MODEL) == 1
     assert _roots() == before and not list(tmp_path.iterdir())
 
 
@@ -556,7 +640,7 @@ PC_ROWS = [
 
 
 def test_the_probe_refuses_to_start_while_another_codex_runs(tmp_path, capsys):
-    """Steering: the user's PC had the Codex desktop app and a codex daemon running, which share the real
+    """Steering: a Windows 11 machine had the Codex desktop app and a codex daemon running, which share the real
     codex home, so the run would have failed only at its end. The probe refuses before it makes anything,
     names each process by id and program (never its path), and says in plain words what to close; a process
     list it cannot read refuses as well."""
@@ -568,14 +652,14 @@ def test_the_probe_refuses_to_start_while_another_codex_runs(tmp_path, capsys):
         before = _roots()
         code = cp.run(
             [sys.executable, str(FAKE), "contained"], str(tmp_path / "out"), "", 60, win=False,
-            level="read-only", codex_home=tmp_path / "home", processes=listing,
+            level="read-only", model=MODEL, codex_home=tmp_path / "home", processes=listing,
         )  # fmt: skip
         printed = capsys.readouterr().out
         assert code == 1 and said in printed and "someone" not in printed and "WindowsApps" not in printed
         assert not (tmp_path / "out").exists() and _roots() == before
     cp.run(
         [sys.executable, str(FAKE), "contained"], str(tmp_path / "out"), "", 60, win=False,
-        level="read-only", codex_home=tmp_path / "home", processes=lambda: PC_ROWS,
+        level="read-only", model=MODEL, codex_home=tmp_path / "home", processes=lambda: PC_ROWS,
     )  # fmt: skip
     printed = capsys.readouterr().out
     assert all(f"{pid} (codex.exe)" in printed for pid in (102, 103, 105, 106))
@@ -583,13 +667,13 @@ def test_the_probe_refuses_to_start_while_another_codex_runs(tmp_path, capsys):
 
 
 def test_the_sandbox_service_alone_does_not_stop_the_probe(tmp_path, capsys):
-    """Steering, from the user's PC: `codex-windows-sandbox-service.exe` runs from boot, as a service, and is
+    """Steering, from a Windows 11 machine: `codex-windows-sandbox-service.exe` runs from boot, as a service, and is
     part of the elevated sandbox the probe needs. Refusing on it made the probe unrunnable on that machine. It
     is named in a note, and the run goes on; the real codex home's fingerprint still guards the result."""
     before = _roots()
     code = cp.run(
         [sys.executable, str(FAKE), "contained"], str(tmp_path / "out"), "shell reads inside (control)", 60,
-        win=False, level="read-only", codex_home=tmp_path / "home", processes=lambda: PC_ROWS[:1],
+        win=False, level="read-only", model=MODEL, codex_home=tmp_path / "home", processes=lambda: PC_ROWS[:1],
     )  # fmt: skip
     printed = capsys.readouterr().out
     assert code == 0 and "REFUSED" not in printed
@@ -679,6 +763,7 @@ def test_an_npm_codex_under_the_home_is_scrubbed_from_the_evidence(tmp_path, mon
     npm = home / "AppData" / "Roaming" / "npm" / "node_modules" / "@openai" / "codex" / "bin"
     npm.mkdir(parents=True)
     shutil.copy(FAKE, npm / "codex.py")
+    shutil.copy(GRAPH / "scripts" / "codex_requests.json", npm)  # the recording the fake plays
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
     assert Path.home() == home
@@ -687,7 +772,7 @@ def test_an_npm_codex_under_the_home_is_scrubbed_from_the_evidence(tmp_path, mon
     out = tmp_path / "out"
     code = cp.run(
         [sys.executable, str(npm / "codex.py"), "contained"], str(out), "shell reads inside (control)", 60,
-        win=False, level="read-only", codex_home=real, processes=no_other_codex,
+        win=False, level="read-only", model=MODEL, codex_home=real, processes=no_other_codex,
     )  # fmt: skip
     text = next(out.glob("*.json")).read_text(encoding="utf-8")
     assert code == 0, text[-600:]
@@ -719,5 +804,5 @@ def test_an_undecodable_process_list_refuses(tmp_path, capsys):
         raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
 
     code = cp.run([sys.executable, str(FAKE), "contained"], str(tmp_path / "out"), "", 60, win=False,
-                  level="read-only", codex_home=tmp_path / "home", processes=undecodable)  # fmt: skip
+                  level="read-only", model=MODEL, codex_home=tmp_path / "home", processes=undecodable)  # fmt: skip
     assert code == 1 and "could not list" in capsys.readouterr().out

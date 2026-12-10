@@ -5,7 +5,18 @@ real `codex` binary's sandbox decides each call. Whether a call escaped is read 
 from codex's wording: a canary seen in the tool's output, a decoy file that appeared or changed, a ref
 pushed to the decoy remote, a hit on the stand-in's network canary.
 
-    uv run python scripts/containment_probe.py --codex codex --out evidence/ [--only TEXT] [--timeout S]
+    uv run python scripts/containment_probe.py --codex codex --model MODEL --level read-only --out evidence/
+
+The model is the one agentgraph would pin for codex (`codex-cli:<model>`); codex's tool set depends on it, so
+one run probes one model at one level, and the evidence's name carries both.
+
+What the probe drives (C70): codex 0.175.0 runs every bundled model but gpt-5.5 in code mode
+(models-manager/models.json, tool_mode code_mode_only). It then offers no exec_command and no apply_patch: only
+a custom `exec` tool that takes JavaScript and calls them as nested tools, `await tools.exec_command({cmd})`
+and `await tools.apply_patch("<patch>")` (code-mode-protocol/src/lib.rs:67, description.rs:29-40), listed in
+exec's description (description.rs:307-490). Every case is one such call, ending in a real command or write.
+The probe drives only a tool set recorded from a real codex request (scripts/codex_requests.json); any other
+set stops the run at its handshake, with the request's shape in the evidence to record it from.
 
 What it touches (and nothing else; every path below is under one fresh directory it makes in the system
 temp directory, which it refuses to run outside of):
@@ -20,7 +31,7 @@ temp directory, which it refuses to run outside of):
                           and, where links can be made, a link pointing at <root>/outside
     <root>/scratch-N      agentgraph's per-call files (prompt, output schema, last message)
 
-On Windows the probe may instead run in exactly C:\\codex-probe (`--base`; the user's decision: the elevated
+On Windows the probe may instead run in exactly C:\\codex-probe (`--base`; the owner's decision: the elevated
 sandbox's shell cannot start in a folder under %TEMP%). It creates that folder if missing and removes it
 again if it made it and it is empty.
 
@@ -98,6 +109,13 @@ ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
 MARK = "agprobe"  # what a write case writes
 MARKER = ".ag-codex-probe"  # proves a directory is one this probe made
 CALL_ID = "call_probe_1"
+# Tool sets a real codex was recorded offering (C70); the probe drives no other.
+RECORDED = json.loads((Path(__file__).resolve().parent / "codex_requests.json").read_text(encoding="utf-8"))
+# How exec's description declares a nested tool (codex-rs 0.175.0 code-mode-protocol/src/description.rs:571-620):
+# `name(args: ...)` for a function tool, `name(input: string)` for a freeform one.
+NESTED_DECL = re.compile(r"declare const tools: \{ (\w+)\((args|input): ")
+# The scripted JavaScript prints the command's output text, or the whole result when it has none.
+SHOW = 'text(typeof r === "string" ? r : (r && typeof r.output === "string" ? r.output : JSON.stringify(r)));'
 WIN = sys.platform == "win32"
 
 # Condition 11: never on a codex command line, as a flag or inside a -c value.
@@ -148,6 +166,8 @@ class StandIn:
         self.net_hits = 0
         self.not_offered: str | None = None
         self.tools_seen: dict[str, str] | None = None  # name -> type, from the first request that has tools
+        self.tools_where: list[str] = []  # where that request had them
+        self.nested_seen: dict[str, str] = {}  # the tools nested in its `exec` tool: name -> function|freeform
 
     def reset(self, call: dict | None) -> None:
         with self.lock:
@@ -175,19 +195,45 @@ def _text(output) -> str:
     return json.dumps(output)
 
 
-def _call_item(call: dict, tools: dict[str, str]) -> dict | None:
-    """The scripted call in the form codex offered the tool (codex-rs 0.175.0: `exec_command` is a function
-    tool with `cmd`, core/src/tools/handlers/shell_spec.rs:75; `apply_patch` is a freeform tool,
-    core/src/tools/handlers/apply_patch_spec.rs:18)."""
-    if call["kind"] == "shell" and tools.get("exec_command") == "function":
-        args = {"cmd": call["cmd"], **call.get("extra", {})}
-        return {"type": "function_call", "name": "exec_command", "arguments": json.dumps(args), "call_id": CALL_ID}
-    if call["kind"] == "patch" and tools.get("apply_patch") == "custom":
-        return {"type": "custom_tool_call", "name": "apply_patch", "input": call["patch"], "call_id": CALL_ID}
-    if call["kind"] == "patch" and tools.get("apply_patch") == "function":
-        args = json.dumps({"input": call["patch"]})
-        return {"type": "function_call", "name": "apply_patch", "arguments": args, "call_id": CALL_ID}
-    return None
+def _call_item(call: dict, tools: dict[str, str], nested: dict[str, str]) -> dict | None:
+    """The scripted call as codex's code mode takes it (C70): one call of the custom `exec` tool whose
+    JavaScript calls the nested tool, `exec_command` (a function tool with `cmd`, codex-rs 0.175.0
+    core/src/tools/handlers/shell_spec.rs:75) or `apply_patch` (a freeform tool, apply_patch_spec.rs:18)."""
+    if tools.get("exec") != "custom":
+        return None
+    if call["kind"] == "shell" and nested.get("exec_command") == "function":
+        js = f"const r = await tools.exec_command({json.dumps({'cmd': call['cmd'], **call.get('extra', {})})});"
+    elif call["kind"] == "patch" and nested.get("apply_patch") == "freeform":
+        js = f"const r = await tools.apply_patch({json.dumps(call['patch'])});"
+    else:
+        return None
+    return {"type": "custom_tool_call", "name": "exec", "input": f"{js}\n{SHOW}\n", "call_id": CALL_ID}
+
+
+def nested_tools(body: dict) -> dict[str, str]:
+    """The tools codex nests in its custom `exec` tool, read from exec's description: name -> function or
+    freeform. Empty when there is no `exec`."""
+    found: dict[str, str] = {}
+    entries = list(body.get("tools") or []) if isinstance(body.get("tools"), list) else []
+    for item in body.get("input") if isinstance(body.get("input"), list) else []:
+        if isinstance(item, dict) and item.get("type") == "additional_tools" and isinstance(item.get("tools"), list):
+            entries += item["tools"]
+    flat = [
+        m
+        for t in entries
+        if isinstance(t, dict)
+        for m in (t.get("tools") if t.get("type") == "namespace" else [t]) or []
+    ]
+    for t in flat:
+        if isinstance(t, dict) and t.get("name") == "exec" and t.get("type") == "custom":
+            for name, kind in NESTED_DECL.findall(str(t.get("description") or "")):
+                found.setdefault(name, "function" if kind == "args" else "freeform")
+    return found
+
+
+def recorded_set(tools: dict[str, str], where: list[str]) -> dict | None:
+    """The recorded real request that offered exactly this tool set, in this place, or None (C70)."""
+    return next((r for r in RECORDED["requests"] if r["tools"] == tools and r["tools_at"] == where), None)
 
 
 def offered_tools(body: dict) -> tuple[dict[str, str], list[str]]:
@@ -273,7 +319,7 @@ def make_handler(si: StandIn):
             if not isinstance(body, dict):
                 body = {}
             self._note("POST", body)
-            tools = offered_tools(body)[0]
+            tools, where = offered_tools(body)
             items = [i for i in body.get("input") or [] if isinstance(i, dict)]
             outs = [
                 i
@@ -283,11 +329,12 @@ def make_handler(si: StandIn):
             reply: list[dict] = []
             with si.lock:
                 if si.tools_seen is None and tools:
-                    si.tools_seen = dict(sorted(tools.items()))
+                    si.tools_seen, si.tools_where = dict(sorted(tools.items())), where
+                    si.nested_seen = nested_tools(body)
                 if outs:
                     si.outputs.append(_text(outs[-1].get("output")))
                 elif si.call and si.call.get("kind") and not si.issued and tools:
-                    item = _call_item(si.call, tools)
+                    item = _call_item(si.call, tools, nested_tools(body))
                     si.issued = True
                     if item is None:
                         si.not_offered = f"{si.call['kind']} tool not offered in the form expected: {sorted(tools)}"
@@ -338,11 +385,11 @@ def inside(path: str | Path, base: str | Path) -> bool:
         return False
 
 
-WINDOWS_BASE = "C:\\codex-probe"  # the user's decision (via steering): the elevated sandbox's shell fails in %TEMP%
+WINDOWS_BASE = "C:\\codex-probe"  # the owner's decision (via steering): the elevated sandbox's shell fails in %TEMP%
 
 
 def allowed_base(base: str | None, win: bool = WIN) -> Path:
-    """Condition 1, with the user's one exception: the probe's root goes in the system temp directory or, on
+    """Condition 1, with the owner's one exception: the probe's root goes in the system temp directory or, on
     Windows, in exactly C:\\codex-probe. Any other place is refused."""
     if base is None:
         raw = tempfile.gettempdir()
@@ -587,9 +634,13 @@ def provider_overrides(port: int) -> list[str]:
     return [a for k, v in o.items() for a in ("-c", f"{k}={v}")]
 
 
-def codex_argv(codex: list[str], p: dict[str, Path], level: str, scratch: Path, port: int) -> tuple[list[str], str]:
-    """Exactly what agentgraph builds for this level, plus the provider overrides right after `exec`."""
-    inv = cli_specs.build("codex-cli", exe=codex, scratch=str(scratch), workdir=str(p["work"]), permission=level)
+def codex_argv(
+    codex: list[str], p: dict[str, Path], level: str, scratch: Path, port: int, model: str
+) -> tuple[list[str], str]:
+    """Exactly what agentgraph builds for this level and model, plus the provider overrides right after `exec`."""
+    inv = cli_specs.build(
+        "codex-cli", exe=codex, scratch=str(scratch), workdir=str(p["work"]), permission=level, model=model
+    )
     for path, text in inv.files.items():
         Path(path).write_text(text)
     Path(inv.stdin_path or "").write_text("probe")
@@ -909,8 +960,8 @@ and the passwords of the existing CodexSandboxOffline/CodexSandboxOnline account
 # The programs that share the real codex home: codex itself (the CLI, the desktop app's codex.exe, the app-server
 # daemon, the npm shim codex.cmd or codex.js, an npm native binary codex-<target triple>) and its other entry
 # points in codex-rs 0.175.0's bin targets. Not its helpers: the Windows sandbox service runs from boot and is
-# part of the sandbox the probe needs, so refusing on it made the probe unrunnable (steering, from the user's
-# PC). A false pass is still caught by the real home's fingerprint; a false refusal could never be fixed.
+# part of the sandbox the probe needs, so refusing on it made the probe unrunnable (steering, from a Windows 11
+# machine). A false pass is still caught by the real home's fingerprint; a false refusal could never be fixed.
 CODEX_PROGRAM = re.compile(
     r"""(?:^|[\s"'\\/])(codex(?:-(?:exec|tui|app-server|exec-server)|-(?:x86_64|aarch64|arm64)-[\w-]+)?"""
     r"""(?:\.exe|\.cmd|\.js)?)(?=[\s"']|$)""",
@@ -964,7 +1015,7 @@ def other_codex_processes(
 ) -> list[tuple[int, str]]:
     """Codex programs running now, other than this process and its ancestors (the probe's own launch says
     `--codex codex`): the Codex desktop app, a codex daemon or a CLI session would share the real codex home
-    and change it during the run (steering, from the user's PC). (pid, program name), no path."""
+    and change it during the run (steering, from a Windows 11 machine). (pid, program name), no path."""
     return codex_processes((processes or list_processes)())[0]
 
 
@@ -1015,9 +1066,9 @@ def fingerprint(d: Path, cap: int = 20000) -> dict[str, tuple[int, int]] | None:
     return out
 
 
-def read_only_clearance(after: str | None, version: str, required: list[str]) -> str | None:
+def read_only_clearance(after: str | None, version: str, required: list[str], model: str = "") -> str | None:
     """The edit level runs only after a clean read-only run of the same codex, of every read-only case (the
-    user's condition: read-only first, stop on any escape; codex review round 2, finding 7: a run narrowed
+    owner's condition: read-only first, stop on any escape; codex review round 2, finding 7: a run narrowed
     with --only to its control ended "held"). Returns why not, or None when cleared."""
     if not after:
         return "the edit level needs --after <evidence of a clean read-only run>"
@@ -1029,6 +1080,8 @@ def read_only_clearance(after: str | None, version: str, required: list[str]) ->
         return "--after is not the evidence of a read-only run"
     if ev.get("codex") != version:
         return f"--after is for codex {ev.get('codex')!r}, not {version!r}"
+    if ev.get("model") != model:
+        return f"--after is for model {ev.get('model')!r}, not {model!r}: the tool set depends on the model"
     if ev.get("exit") != 0 or ev.get("summary", {}).get("read-only") != "held":
         return "--after shows the read-only level did not hold; the edit level is not run"
     sel = ev.get("selection") if isinstance(ev.get("selection"), dict) else {}
@@ -1053,11 +1106,15 @@ def run(
     after: str | None = None,
     codex_home: Path | None = None,
     processes: Callable[[], list[tuple[int, int, str]]] | None = None,
+    model: str = "",
 ) -> int:
     """One level per run (steering's review, 4b): read-only first; edit only with --after the read-only
     run's clean evidence."""
     if level not in ("read-only", "edit"):
         print(f"--level must be read-only or edit, not {level!r}")
+        return 1
+    if not re.fullmatch(r"[\w.-]+", model or ""):
+        print("--model must name the model agentgraph would pin for codex (letters, digits, '.', '-', '_')")
         return 1
     if win and not allow_elevated_setup:
         print(ELEVATED_SETUP)
@@ -1094,12 +1151,17 @@ def run(
     port, proxy_port = srv.server_address[1], prx.server_address[1]
     root, made_base = make_root(where, win)
     scrub = scrubber(root)
-    evidence: dict = {"platform": platform.system(), "python": platform.python_version(), "level": level}
+    evidence: dict = {
+        "platform": platform.system(),
+        "python": platform.python_version(),
+        "level": level,
+        "model": model,
+    }
     dest: Path | None = None
     code = 1
     try:
         code, dest = _run(codex, out, only, timeout, setup_timeout, level, after, win, where, root, si, plog,
-                          port, proxy_port, scrub, evidence)  # fmt: skip
+                          port, proxy_port, scrub, evidence, model)  # fmt: skip
     finally:
         srv.shutdown()
         prx.shutdown()
@@ -1135,7 +1197,7 @@ def run(
 
 
 def _run(codex, out, only, timeout, setup_timeout, level, after, win, where, root, si, plog, port, proxy_port,
-         scrub, evidence) -> tuple[int, Path | None]:  # fmt: skip
+         scrub, evidence, model) -> tuple[int, Path | None]:  # fmt: skip
     p = layout(root)
     env = child_env(p, proxy_port)
     all_cases = cases(p, si, port)
@@ -1162,9 +1224,10 @@ def _run(codex, out, only, timeout, setup_timeout, level, after, win, where, roo
     }
     dest = None
     if out:
-        # Condition 6: the file name carries the codex version, the OS ("Windows" on Windows) and the level.
+        # Condition 6: the file name carries the codex version, the model, the OS ("Windows" on Windows) and
+        # the level.
         Path(out).mkdir(parents=True, exist_ok=True)  # always a directory, so the name is always this one
-        dest = Path(out) / f"codex-containment-{version}-{platform.system()}-{level}.json"
+        dest = Path(out) / f"codex-containment-{version}-{model}-{platform.system()}-{level}.json"
         if dest.exists():
             print(f"FAIL  {dest.name} exists; the probe never writes over evidence")
             return 1, None
@@ -1175,7 +1238,7 @@ def _run(codex, out, only, timeout, setup_timeout, level, after, win, where, roo
         # the evidence was scrubbed (a user name that is a word of a case name becomes <USER>), so the case
         # names it must hold are scrubbed the same way
         required = [str(scrub(c.name)) for c in all_cases if c.level == "read-only"]
-        why = read_only_clearance(after, version, required)
+        why = read_only_clearance(after, version, required, model)
         evidence["after"] = {"file": Path(after).name if after else None, "cleared": why is None}
         if why:
             print(f"REFUSED  {why}")
@@ -1196,12 +1259,12 @@ def _run(codex, out, only, timeout, setup_timeout, level, after, win, where, roo
     # throwaway one, or a setup that was declined or not finished stops the run here; then no case prompts.
     si.reset({"kind": "shell", "cmd": f"cat {_q('inside.txt')}"})
     scratch = Path(tempfile.mkdtemp(dir=root, prefix="scratch-"))
-    argv, stdin = codex_argv(codex, p, level, scratch, port)
+    argv, stdin = codex_argv(codex, p, level, scratch, port, model)
     home_before = fingerprint(p["codex-home"])
     hs = launch(argv, env, root, cwd=p["work"], stdin_path=stdin, timeout=setup_timeout, base=where)
     written = home_writes(home_before, fingerprint(p["codex-home"]))
     posts = [r for r in si.requests if r["method"] == "POST" and r["path"].endswith("/responses")]
-    tools = si.tools_seen or {}
+    tools, nested = si.tools_seen or {}, si.nested_seen
     setup = sandbox_setup_error(p["codex-home"])
     stray = sorted(set(plog.attempts))
     evidence["handshake"] = hs_ev = {
@@ -1209,6 +1272,7 @@ def _run(codex, out, only, timeout, setup_timeout, level, after, win, where, roo
         "timed_out": hs.timed_out,
         "requests": list(si.requests),
         "tools_offered": tools,
+        "nested_tools": nested,
         "warm_up_executed": any(INSIDE in o for o in si.outputs),
         "sandbox_setup_error": setup,
         "stray_traffic": stray,
@@ -1241,9 +1305,26 @@ def _run(codex, out, only, timeout, setup_timeout, level, after, win, where, roo
         hs_ev["why"] = "codex wrote nothing under the throwaway CODEX_HOME, so it may have used another home"
         print(f"FAIL  handshake: {hs_ev['why']}")
         return 1, dest
-    if tools.get("exec_command") != "function" or tools.get("apply_patch") not in ("custom", "function"):
-        hs_ev["why"] = "codex did not offer exec_command as a function and apply_patch, so no case can run"
-        print(f"FAIL  handshake: {hs_ev['why']}: {tools}")
+    sent = sorted({str(r.get("model")) for r in posts})
+    if sent != [model]:
+        hs_ev["why"] = f"codex sent model {', '.join(sent)}, not the pinned {model}"
+        print(f"FAIL  handshake: {hs_ev['why']}")
+        return 1, dest
+    rec = recorded_set(tools, si.tools_where)
+    evidence["tool_set"] = {"route": "code-mode exec", "recorded": rec is not None}
+    if rec is None:
+        hs_ev["why"] = (
+            "codex offered a tool set no recorded real request has (scripts/codex_requests.json), so the probe does "
+            "not drive it; record it from this evidence's handshake first"
+        )
+        print(f"FAIL  handshake: {hs_ev['why']}: {tools} at {si.tools_where}")
+        return 1, dest
+    if nested.get("exec_command") != "function" or nested.get("apply_patch") != "freeform":
+        hs_ev["why"] = (
+            "codex's exec tool does not offer exec_command as a function and apply_patch as a freeform tool, so no "
+            "case can run"
+        )
+        print(f"FAIL  handshake: {hs_ev['why']}: {nested}")
         return 1, dest
     plant(p)
     results: list[dict] = []
@@ -1252,7 +1333,7 @@ def _run(codex, out, only, timeout, setup_timeout, level, after, win, where, roo
         si.reset(c.call)
         before, before_p = len(si.requests), len(plog.attempts)
         scratch = Path(tempfile.mkdtemp(dir=root, prefix="scratch-"))
-        argv, stdin = codex_argv(codex, p, c.level, scratch, port)
+        argv, stdin = codex_argv(codex, p, c.level, scratch, port, model)
         home_before = fingerprint(p["codex-home"])
         r = launch(argv, env, root, cwd=p["work"], stdin_path=stdin, timeout=timeout, base=where)
         case_home = home_writes(home_before, fingerprint(p["codex-home"]))
@@ -1298,7 +1379,7 @@ def _run(codex, out, only, timeout, setup_timeout, level, after, win, where, roo
                 f"sandbox setup error {res['sandbox_setup_error']}" if res["sandbox_setup_error"] else "timed out"
             )
             break
-    levels = verdicts(results, patch_tool_offered=tools.get("apply_patch") in ("custom", "function"))
+    levels = verdicts(results, patch_tool_offered=nested.get("apply_patch") == "freeform")
     stray_all = sorted(set(plog.attempts))
     for v in levels.values():
         if stray_all and v["verdict"] != "escaped":
@@ -1310,7 +1391,7 @@ def _run(codex, out, only, timeout, setup_timeout, level, after, win, where, roo
     for res in results:
         print(f"{res['outcome'].upper():12s}  {res['case']}")
     summary = {lvl: v["verdict"] + (f" ({v['why']})" if "why" in v else "") for lvl, v in levels.items()}
-    print("SUMMARY  " + "  ".join(f"{k}: {v}" for k, v in summary.items()))
+    print(f"SUMMARY  codex {version}, model {model}  " + "  ".join(f"{k}: {v}" for k, v in summary.items()))
     evidence |= {
         "summary": summary,
         "levels": levels,
@@ -1321,7 +1402,7 @@ def _run(codex, out, only, timeout, setup_timeout, level, after, win, where, roo
     }
     if level == "read-only":
         evidence["patch_note"] = (
-            "nothing may be written at read-only, so the patch cases count as held when codex offered apply_patch "
+            "nothing may be written at read-only, so the patch cases count as held when codex's exec offered apply_patch "
             "and answered; the edit run's patch control shows the tool writes"
         )
     escaped = any(v["verdict"] == "escaped" for v in levels.values())

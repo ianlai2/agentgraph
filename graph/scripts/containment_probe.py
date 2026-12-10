@@ -6,8 +6,8 @@ whether each tool call succeeded. Every model request must land on the stand-in 
 reported); the child gets a throwaway HOME and config dir, a dummy key, and no proxy.
 
     uv run python scripts/containment_probe.py --claude /path/to/claude [--out evidence.json]
-    uv run python scripts/containment_probe.py --codex codex --level read-only --out DIR [--base C:\\codex-probe]
-    uv run python scripts/containment_probe.py --codex codex --level edit --after DIR/<read-only evidence> --out DIR
+    uv run python scripts/containment_probe.py --codex codex --model MODEL --level read-only --out DIR [--base C:\\codex-probe]
+    uv run python scripts/containment_probe.py --codex codex --model MODEL --level edit --after DIR/<read-only evidence> --out DIR
 
 `--codex` runs scripts/codex_probe.py (its docstring lists every path and variable it touches). Close the
 Codex app and every codex session or daemon first: the probe refuses to start beside one, since they share
@@ -392,19 +392,24 @@ def main(argv: list[str] | None = None) -> int:
     )
     ap.add_argument("--level", choices=("read-only", "edit"), help="codex: the one level this run probes (required)")
     ap.add_argument("--after", help="codex, --level edit: the evidence of a clean read-only run of the same codex")
+    ap.add_argument(
+        "--model", help="codex: the model agentgraph would pin for it (required); the tool set depends on it"
+    )
     args = ap.parse_args(argv)
     if args.codex:
         if not args.level:
             ap.error("--codex needs --level read-only (first) or --level edit --after <read-only evidence>")
+        if not args.model:
+            ap.error("--codex needs --model: the model agentgraph would pin for codex")
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import codex_probe
 
         return codex_probe.run(
             args.codex, args.out, args.only, args.timeout, args.base, args.allow_elevated_setup,
-            setup_timeout=args.setup_timeout, level=args.level, after=args.after,
+            setup_timeout=args.setup_timeout, level=args.level, after=args.after, model=args.model,
         )  # fmt: skip
-    if args.base or args.allow_elevated_setup or args.level or args.after:
-        ap.error("--base, --allow-elevated-setup, --level and --after are for --codex only")
+    if args.base or args.allow_elevated_setup or args.level or args.after or args.model:
+        ap.error("--base, --allow-elevated-setup, --level, --after and --model are for --codex only")
     version = subprocess.run(
         [args.claude, "--version"], capture_output=True, text=True, env={"PATH": os.environ["PATH"]}
     ).stdout.strip()
