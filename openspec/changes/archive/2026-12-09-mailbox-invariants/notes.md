@@ -60,3 +60,6 @@ check at the highest layer that works.
 - Fixed on `runner-hardening`, as steering asked, so they ship in that push.
 - **Item 2, a choice:** `asyncio.to_thread` alone would have run the renewal on the shared connection from another thread, and its `BEGIN IMMEDIATE ... COMMIT` would interleave with the event loop's own statements on that connection. The renewal opens its own connection per call instead (`Store.own_tx`). One renewal every lease/3 per in-flight call makes that cheap. A cancelled heartbeat's thread can still finish one renewal; its UPDATE is fenced on `status='leased' AND attempts=?`, so after the apply it changes nothing.
 - **Item 3, the spec gap closed:** the spec now says only a running run can be paused, and resuming sets a paused or stalled run running. That is what `control.py` does. The machine asserts both directions against the spec's table, written by hand.
+
+## 2026-12-10 — the Windows job's limit (C54's rule, at the restack)
+- CI run 48487904570 on 5c1edea: the Windows leg took 18.1 of its 20 minutes, because this branch's Windows leg still proves every mutant (the C54 split is on runner-hardening). The rule is a limit of at least twice the measured time, so `MEASURED["graph"]` is now 18.1 and the graph job's limit 40. Failing first: `job graph: timeout 20 min is under 2x its measured 18.1 min`.
