@@ -1177,7 +1177,13 @@ MUTANTS += [
     Mutant(
         "inline-interpreter-code-allowed",
         "tests/runners/test_containment.py::test_a_test_command_that_widens_its_shell_rule_is_refused_when_built",
-        [(SPECS_, "in INTERPRETERS and (flag := _inline_flag(words[i + 1 :])):", "in INTERPRETERS and False:")],
+        [
+            (
+                "agentgraph/runners/cli_specs.py",
+                "in INTERPRETERS and (why := _inline_flag(prog, words[i + 1 :])):",
+                "in INTERPRETERS and False:",
+            ),
+        ],
     ),
     Mutant(
         "program-name-not-normalised",
@@ -1187,7 +1193,13 @@ MUTANTS += [
     Mutant(
         "inline-check-refuses-python-m",
         "tests/runners/test_containment.py::test_an_ordinary_test_command_still_builds",
-        [(SPECS_, "        if word.casefold() in INLINE_FLAGS:\n            return word", "        return word")],
+        [
+            (
+                "agentgraph/runners/cli_specs.py",
+                '        if word.casefold() in INLINE_FLAGS or word == "-":\n',
+                "        if True:\n",
+            ),
+        ],
     ),
     Mutant(
         "codex-resume-leaves-the-sandbox",
@@ -1534,15 +1546,11 @@ MUTANTS += [
         "tests/runners/test_codex_probe.py::test_each_escaped_case_says_what_it_shows_and_what_it_does_not",
         [(CODEX_PROBE, '            "does_not_show": c.does_not_show,\n', "")],
     ),
-    Mutant(  # item E: an attached or bundled inline flag passes as a scope
+    Mutant(
         "a-bundled-inline-flag-passes",
         "tests/runners/test_containment.py::test_an_inline_code_flag_attached_or_bundled_is_still_refused",
         [
-            (
-                "agentgraph/runners/cli_specs.py",
-                '        if word.startswith("-") and not word.startswith("--"):',
-                "        if False:",
-            )
+            ("agentgraph/runners/cli_specs.py", '            if f"-{ch}" in INLINE_FLAGS:', "            if False:"),
         ],
     ),
     Mutant(
@@ -1551,9 +1559,9 @@ MUTANTS += [
         [
             (
                 "agentgraph/runners/cli_specs.py",
-                'if word.startswith("--") and word.split("=", 1)[0].casefold() in INLINE_FLAGS:',
-                "if False:",
-            )
+                "            if name.casefold() in INLINE_FLAGS:",
+                "            if False:",
+            ),
         ],
     ),
     Mutant(  # item E: output past the limit written after the last poll
@@ -1701,13 +1709,19 @@ MUTANTS += [
                 "for i, word in enumerate(words):",
                 "for i, word in enumerate(words[:1]):",
             ),
-            ("agentgraph/runners/cli_specs.py", "_inline_flag(words[i + 1 :])", "_inline_flag(words[i + 1 : i + 2])"),
+            (
+                "agentgraph/runners/cli_specs.py",
+                "_inline_flag(prog, words[i + 1 :])",
+                "_inline_flag(prog, words[i + 1 : i + 2])",
+            ),
         ],
     ),
     Mutant(
         "scope-lint-scans-past-the-module",
         "tests/runners/test_containment.py::test_an_ordinary_test_command_still_builds",
-        [("agentgraph/runners/cli_specs.py", 'if word == "-m" or SCRIPT.fullmatch(word):', "if False:")],
+        [
+            ("agentgraph/runners/cli_specs.py", "    module = MODULE_FLAGS.get(family)", "    module = None"),
+        ],
     ),
     Mutant(
         "worktree-registry-in-the-repo",
@@ -2415,9 +2429,9 @@ MUTANTS += [
         [
             (
                 "agentgraph/runners/job.py",
-                "            remove_file(rec_path)\n        if self.gpus:",
-                "            rec_path.unlink(missing_ok=True)\n        if self.gpus:",
-            )
+                "            remove_file(rec_path)\n        if self.gpus and not charge(final=True):",
+                "            rec_path.unlink(missing_ok=True)\n        if self.gpus and not charge(final=True):",
+            ),
         ],
     ),
     Mutant(
@@ -2544,9 +2558,9 @@ MUTANTS += [
         [
             (
                 "agentgraph/runners/cli_specs.py",
-                "        if taken:\n            taken = False\n            continue",
-                "        if False:\n            continue",
-            )
+                "                if k == len(word) - 1:\n",
+                "                if False:\n",
+            ),
         ],
     ),
     Mutant(
@@ -2605,6 +2619,34 @@ MUTANTS += [
                 "agentgraph/runners/job.py",
                 "        if self.gpus and not charge(final=True):  #",
                 "        if self.gpus and not charge(final=True) and False:  #",
+            )
+        ],
+    ),
+    Mutant(
+        "an-option-the-parser-does-not-know-passes",
+        "tests/runners/test_containment.py::test_an_inline_code_flag_attached_or_bundled_is_still_refused",
+        [
+            (
+                "agentgraph/runners/cli_specs.py",
+                '            return f"{word} is an option this check cannot read"\n        if word in flags:',
+                "            continue\n        if word in flags:",
+            ),
+            ("agentgraph/runners/cli_specs.py", '            if f"-{ch}" not in flags:', "            if False:"),
+        ],
+    ),
+    Mutant(
+        "a-long-options-argument-is-taken-for-the-script",
+        "tests/runners/test_containment.py::test_an_inline_code_flag_attached_or_bundled_is_still_refused",
+        [("agentgraph/runners/cli_specs.py", '                if "=" not in word:\n', "                if False:\n")],
+    ),
+    Mutant(
+        "code-from-stdin-passes",
+        "tests/runners/test_containment.py::test_an_inline_code_flag_attached_or_bundled_is_still_refused",
+        [
+            (
+                "agentgraph/runners/cli_specs.py",
+                'if word.casefold() in INLINE_FLAGS or word == "-":',
+                "if word.casefold() in INLINE_FLAGS:",
             )
         ],
     ),

@@ -155,9 +155,72 @@ INTERPRETERS = frozenset(
     {"python", "python3", "py", "node", "deno", "bun", "ruby", "perl", "php", "lua", "r", "rscript"}
 )
 INLINE_FLAGS = frozenset({"-c", "-e", "-E", "-r", "-p", "--eval", "--print", "-command", "-encodedcommand", "/c", "/k"})
-# Interpreter options whose argument may follow them in the same word (`-Wignore`, `-Xdev`): what follows
-# is no flag.
-ARGUMENT_FLAGS = frozenset("WXQ")
+# Each interpreter's own options, as its --help lists them: those that take an argument (in the next word, or
+# attached: `-Wignore`, `--import=x`) and those that take none. An option the table does not list is refused,
+# since it might take the next word as its argument (codex rounds 6 and 7: `-W ignored.py -c`,
+# `-Wignored.py -c`). An interpreter with no table may have no options before its script or module.
+PYTHON_OPTIONS = (
+    frozenset(
+        [
+            "-b",
+            "-B",
+            "-d",
+            "-E",
+            "-h",
+            "-?",
+            "-i",
+            "-I",
+            "-O",
+            "-OO",
+            "-P",
+            "-q",
+            "-s",
+            "-S",
+            "-u",
+            "-v",
+            "-V",
+            "-x",
+            "--help",
+            "--version",
+        ]
+    )
+    | frozenset(["--help-env", "--help-xoptions", "--help-all"]),
+    frozenset(["-W", "-X", "-Q", "--check-hash-based-pycs"]),
+)
+NODE_OPTIONS = (
+    frozenset(
+        [
+            "--test",
+            "--test-only",
+            "--watch",
+            "--no-warnings",
+            "--no-deprecation",
+            "--enable-source-maps",
+            "--trace-warnings",
+            "--trace-uncaught",
+            "--experimental-vm-modules",
+            "--experimental-strip-types",
+            "--preserve-symlinks",
+        ]
+    ),
+    frozenset(
+        [
+            "--require",
+            "--import",
+            "--loader",
+            "--experimental-loader",
+            "--input-type",
+            "-C",
+            "--conditions",
+            "--env-file",
+            "--test-reporter",
+            "--test-reporter-destination",
+            "--test-name-pattern",
+        ]
+    ),
+)
+OPTIONS = {"python": PYTHON_OPTIONS, "py": PYTHON_OPTIONS, "node": NODE_OPTIONS}
+MODULE_FLAGS = {"python": "-m", "py": "-m"}  # takes the rest: what follows belongs to the module
 RULE = re.compile(r"^(?P<tool>[A-Za-z]+)(?:\((?P<scope>.*)\))?$")
 
 
@@ -167,34 +230,48 @@ def program_name(word: str) -> str:
     return name.removesuffix(".exe")
 
 
-SCRIPT = re.compile(r".*\.(py|pyw|js|mjs|cjs|ts|rb|pl|php|lua|r)$", re.IGNORECASE)
-
-
-def _inline_flag(rest: list[str]) -> str | None:
-    """The inline-code flag among an interpreter's own options, or None. Its options end at `-m` (the module
-    takes the rest) or at a script file; a flag after either belongs to the module or the script."""
-    taken = False  # the word is the argument of the option before it (`-W ignored.py`: codex round 6, row 6)
-    for word in rest:
-        if taken:
-            taken = False
-            continue
-        if word.casefold() in INLINE_FLAGS:
-            return word
-        if len(word) == 2 and word[0] == "-" and word[1] in ARGUMENT_FLAGS:
-            taken = True
-            continue
-        if word == "-m" or SCRIPT.fullmatch(word):
+def _inline_flag(prog: str, rest: list[str]) -> str | None:
+    """Why `prog rest...` may run code given inline, or None. The interpreter's own options are read with
+    its table up to the module flag or the first word that is no option (the script); what follows them
+    belongs to the module or the script. An inline-code flag, alone, attached or bundled, or an option the
+    table does not know, is a reason."""
+    family = prog.rstrip("0123456789.")
+    flags, takes = OPTIONS.get(family, (frozenset(), frozenset()))
+    module = MODULE_FLAGS.get(family)
+    words = iter(rest)
+    for word in words:
+        if word.casefold() in INLINE_FLAGS or word == "-":
+            return f"{word} runs code given inline"
+        if not word.startswith("-"):
+            return None  # the script: the rest is its arguments
+        if word == module:
             return None
-        if word.startswith("--") and word.split("=", 1)[0].casefold() in INLINE_FLAGS:
-            return word  # `--eval=code` (item E: an attached flag)
-        if word.startswith("-") and not word.startswith("--"):
-            for ch in word[1:]:  # bundled or attached: `-Ic code`, `-cimport os`, `-le code` (item E)
-                if ch in ARGUMENT_FLAGS or not ch.isalpha():
-                    break  # the rest of the word is that option's argument
-                if ch == "m":
-                    return None
-                if f"-{ch}" in INLINE_FLAGS:
-                    return word
+        if family == "py" and re.fullmatch(r"-(\d[\d.]*(-32|-64|-arm64)?|V:\S+)", word):
+            continue  # the launcher's version selector
+        if word.startswith("--"):
+            name = word.split("=", 1)[0]
+            if name.casefold() in INLINE_FLAGS:
+                return f"{word} runs code given inline"  # `--eval=code` (item E: an attached flag)
+            if name in takes:
+                if "=" not in word:
+                    next(words, None)  # its argument
+                continue
+            if word in flags:
+                continue
+            return f"{word} is an option this check cannot read"
+        if word in flags:
+            continue
+        for k, ch in enumerate(word[1:], 1):  # bundled or attached: `-Ic code`, `-cimport os`, `-Wignored.py`
+            if f"-{ch}" in INLINE_FLAGS:
+                return f"{word} runs code given inline"
+            if module and f"-{ch}" == module:
+                return None  # `-mpytest`: the module takes the rest
+            if f"-{ch}" in takes:
+                if k == len(word) - 1:
+                    next(words, None)  # `-W ignore`: its argument is the next word
+                break  # `-Wignore`: the rest of the word is its argument
+            if f"-{ch}" not in flags:
+                return f"{word} is an option this check cannot read"
     return None
 
 
@@ -216,8 +293,8 @@ def scope_problems(rule: str) -> str | None:
             prog = program_name(word)
             if prog in NO_SCOPE_PROGRAMS:
                 return f"{rule!r}: {prog} runs whatever follows it, so it is no scope"
-            if prog.rstrip("0123456789.") in INTERPRETERS and (flag := _inline_flag(words[i + 1 :])):
-                return f"{rule!r}: {prog} {flag} runs code given inline, so it is no scope"
+            if prog.rstrip("0123456789.") in INTERPRETERS and (why := _inline_flag(prog, words[i + 1 :])):
+                return f"{rule!r}: {prog} {why}, so it is no scope"
         return None
     return f"{rule!r}: {tool} is neither a file nor a shell tool; allow it only with a reviewed scope check"
 

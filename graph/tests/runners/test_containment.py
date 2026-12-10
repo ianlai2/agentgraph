@@ -214,12 +214,32 @@ def test_an_inline_code_flag_attached_or_bundled_is_still_refused():
         "Bash(ruby -rjson x)",
         "Bash(python -W ignored.py -c x)",  # codex round 6, row 6: -W's own argument taken for the script
         "Bash(python -X dev.py -c x)",
+        # codex round 7, row 4: the parser knows which options take an argument, so neither an attached
+        # argument nor an option it does not know can pass for the script
+        "Bash(python -Wignored.py -c x)",
+        "Bash(python -IXdev.py -c x)",
+        "Bash(python --check-hash-based-pycs ignored.py -c x)",
+        "Bash(python -Z ignored.py -c x)",
+        "Bash(python --unknown ignored.py -c x)",
+        "Bash(python - pytest)",
+        "Bash(node --import ignored.js -e x)",
+        "Bash(ruby --verbose x.rb)",
     ):
         assert scope_problems(wide), wide
+    # an inline flag is named as one, not only as an option the table lacks
+    for inline in ("Bash(python -cprint pytest)", "Bash(python3 -Ic x)", "Bash(node --eval=x tests)"):
+        assert "inline" in (scope_problems(inline) or ""), inline
     for fine in (
         "Bash(python -m pytest)",
         "Bash(python -Wignore -m pytest)",
         "Bash(python -B -m pytest)",
         "Bash(python -W ignore -m pytest)",
+        "Bash(python -IWignore -m pytest)",
+        "Bash(python -X dev -mpytest)",
+        "Bash(python3.12 -OO -m pytest)",
+        "Bash(py -3.12 -m pytest)",
+        "Bash(python tests/run.py -c conf)",
+        "Bash(node --test tests)",
+        "Bash(node --import=tsx tests)",
     ):
         assert scope_problems(fine) is None, fine
