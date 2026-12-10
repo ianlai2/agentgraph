@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Verifiers use a different vendor from implementers
-The vendor of an agent SHALL be the vendor of the model its runner pins, never the vendor of the CLI that drives it. An agent with the implementer role, or with a checking role (verifier, judge or auditor), whose runner pins no model, or a model from no vendor agentgraph knows, SHALL make the graph fail to load, with or without the same-vendor override. An agent with a checking role SHALL use a different vendor from every agent with the implementer role in the same graph. A runner that declares its role (the handoff wrappers) SHALL decide it, whatever the node is labelled. A graph that breaks this rule SHALL fail to load, unless the documented same-vendor override is set explicitly. When the override is set, every run record SHALL show that the override was in effect, and a same-vendor checker's passing verdict SHALL count as at most `inconclusive (same vendor)`: a run that ends on it SHALL end with status `inconclusive`, never `done`.
+A checking agent (verifier, judge or auditor) SHALL use a different vendor from every implementer in its graph; an agent's vendor is that of the model its runner pins, not of its CLI, and a role the runner declares decides over the node's label. A graph that breaks this, or has an implementer or checker with no known vendor, SHALL fail to load. The documented same-vendor override lifts only the first, and caps a same-vendor pass at `inconclusive (same vendor)`.
 
 #### Scenario: Same-vendor verifier refused
 - **GIVEN** an implementer and a verifier that both use vendor `anthropic`
