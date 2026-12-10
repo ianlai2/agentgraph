@@ -5,6 +5,8 @@
 | Id | Date | Where | Class | Fix |
 |---|---|---|---|---|
 | G1 | 2026-12-10 | `graph/scripts/prove_tests.py` `podman-gate-gets-the-host-environment` | [stale-anchor]: its anchor, still unique, moved to the cache build's loop, so the mutant no longer broke the gate and survived | re-targeted on the gate's `env = dict(FIXED_ENV)`; the build got its own mutant; caught by `prove_tests.py --changed` before the push, which is the existing prevention |
+| G2 | 2026-12-10 | `graph/agentgraph/runners/sandbox.py` `PodmanSandbox.run` | [cleanup-order], C88's class: a `podman rm` that raised skipped the copy's removal, and a failed removal was silent | the removals are nested, each runs whatever the other does, and a failed one is an error; test `test_a_container_that_is_not_removed_is_an_error_and_the_copy_is_still_removed`; three mutants; found by review (the advisor) after C88's sweep missed the new file |
+| G3 | 2026-12-10 | `Identity` | [weak-check]: the identity named the backend, version, OS and image only, so a changed command line, a swapped engine or a cache that was any host directory reported the same key | the identity holds a digest of the command line (paths normalised) and names a substituted engine; a cache counts only if it holds the base's requirements, which `build_cache` copies in; six mutants |
 
 ## 2026-12-10, task 2.1, the cloud container half (measured)
 

@@ -7,6 +7,7 @@ today's gate, is never isolated.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import platform
 import secrets
@@ -17,6 +18,8 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
+
+from agentgraph.core.types import RunnerError
 
 from .env import child_env
 from .procs import ProcResult, run_tree
@@ -50,9 +53,12 @@ class Identity:
     version: str
     os: str
     image: str = ""
+    flags: str = ""  # a digest of the backend's command line, per-run paths normalised (D4's last line)
+    substituted: bool = False  # an engine or runner swapped in, as tests and the probe's stand-in do
 
     def key(self) -> str:
-        return " | ".join((self.backend, self.version, self.os, self.image))
+        key = " | ".join((self.backend, self.version, self.os, self.image, self.flags))
+        return key + " | substituted" if self.substituted else key
 
 
 class GateSandbox(Protocol):
@@ -107,6 +113,11 @@ def _call(argv: list[str]) -> tuple[int, str]:
     return res.returncode, res.stdout
 
 
+def _removed(name: str, gone: int, cleaned: int) -> None:
+    if gone or cleaned:
+        raise RunnerError(f"{name} was not removed: `podman rm` exit {gone}, removal of its copy exit {cleaned}")
+
+
 class PodmanSandbox:
     """D1's container on rootless podman (task 2.1 measured it on the hosted runner). The gate gets a copy of
     the checkout without `.git`, owned by the container's user, as its only writable mount; the container and
@@ -125,16 +136,19 @@ class PodmanSandbox:
         cache: Path | None = None,
         lockfile: str | None = None,
         base_lock: bytes | None = None,
+        requirements: bytes | None = None,
     ):
         self.image, self.podman, self.memory, self.pids = image, podman, memory, pids
         self._call, self._run = call, run
         self.keep = keep  # the probe's hook: read the copy once the gate ends, before it is removed
         self.cache = cache  # 2.4: built by `build_cache` from the base's lockfile, mounted read-only at /deps
-        self.lockfile, self.base_lock = lockfile, base_lock
+        self.lockfile, self.base_lock, self.requirements = lockfile, base_lock, requirements
 
     def covers(self, checkout: Path) -> bool:
         """D2: whether the cache holds what this checkout's lockfile names, read as bytes against the base's.
         A run it does not cover is not isolated (the wiring reads this, section 3)."""
+        if self.cache is not None and not self._cache_holds_the_base():
+            return False
         if self.lockfile is None:
             return True
         try:
@@ -142,16 +156,33 @@ class PodmanSandbox:
         except OSError:
             return False
 
+    def _cache_holds_the_base(self) -> bool:
+        """`build_cache` copies the requirements it installed into the cache; any other directory (`/`, say)
+        holds no such file, or another one."""
+        assert self.cache is not None
+        try:
+            return self.requirements is not None and (self.cache / "requirements.txt").read_bytes() == self.requirements
+        except OSError:
+            return False
+
+    def _substituted(self) -> bool:
+        return self._run is not run_tree or self._call is not _call
+
     def identity(self) -> Identity:
         rc, version = self._call([self.podman, "version", "--format", "{{.Client.Version}}"])
         _, rootless = self._call([self.podman, "info", "--format", "{{.Host.Security.Rootless}}"])
         there, _ = self._call([self.podman, "image", "exists", self.image])
         mode = "podman-rootless" if rootless.strip() == "true" else "podman-rootful"
+        template = self.argv(["<command>"], Path("<copy>"), "<name>")
+        if self.cache is not None:
+            template = [a.replace(str(self.cache), "<cache>") for a in template]
         return Identity(
             mode if rc == 0 else "podman-missing",
             version.strip() if rc == 0 else "",
             f"{platform.system()} {platform.release()}",
             self.image if there == 0 else "",
+            hashlib.sha256("\0".join(template).encode()).hexdigest()[:16],
+            self._substituted(),
         )
 
     def argv(self, command: Sequence[str], copy: Path, name: str) -> list[str]:
@@ -193,10 +224,14 @@ class PodmanSandbox:
                     self.keep(copy)
                 return res
             finally:
-                # Killing the client on a timeout leaves the container to its monitor; remove it by name.
-                self._call([self.podman, "rm", "-f", "-i", name])
-                # The copy now belongs to a subordinate id the host user cannot delete as itself.
-                self._call([self.podman, "unshare", "rm", "-rf", str(copy)])
+                # Killing the client on a timeout leaves the container to its monitor; remove it by name. The
+                # copy goes too even if that raises (C88's class), and either one failing is an error.
+                try:
+                    gone, _ = self._call([self.podman, "rm", "-f", "-i", name])
+                finally:
+                    # The copy now belongs to a subordinate id the host user cannot delete as itself.
+                    cleaned, _ = self._call([self.podman, "unshare", "rm", "-rf", str(copy)])
+                _removed(name, gone, cleaned)
 
 
 # D2's cache build: hash-pinned wheels only (no sdist, so no package's install script runs), no dependency
@@ -204,6 +239,7 @@ class PodmanSandbox:
 _BUILD = (
     "python -m venv /deps/venv && /deps/venv/bin/pip install --no-cache-dir --disable-pip-version-check"
     " --require-hashes --no-deps --only-binary=:all: -r /in/requirements.txt"
+    " && cp /in/requirements.txt /deps/requirements.txt"  # what the cache holds, read by `covers`
 )
 
 
@@ -245,4 +281,5 @@ def build_cache(
                 cap=256 * 1024,
             )
         finally:
-            call([podman, "rm", "-f", "-i", name])
+            gone, _ = call([podman, "rm", "-f", "-i", name])
+            _removed(name, gone, 0)

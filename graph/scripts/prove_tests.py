@@ -1735,6 +1735,65 @@ MUTANTS += [
         [(SANDBOX_, "                if self.keep is not None:\n                    self.keep(copy)\n", "")],
         platform="posix",
     ),
+    # D4: the identity pins the command line and names a substituted engine; a cache counts only if built
+    Mutant(
+        "identity-ignores-the-command-line",
+        "tests/runners/test_sandbox.py::test_the_identity_pins_the_command_line_and_a_substituted_engine_never_matches",
+        [(SANDBOX_, 'hashlib.sha256("\\0".join(template).encode()).hexdigest()[:16],', '"",')],
+    ),
+    Mutant(
+        "identity-hides-a-substituted-engine",
+        "tests/runners/test_sandbox.py::test_the_identity_pins_the_command_line_and_a_substituted_engine_never_matches",
+        [(SANDBOX_, "            self._substituted(),\n", "            False,\n")],
+    ),
+    Mutant(
+        "identity-counts-the-cache-path",
+        "tests/runners/test_sandbox.py::test_the_identity_pins_the_command_line_and_a_substituted_engine_never_matches",
+        [
+            (
+                SANDBOX_,
+                'template = [a.replace(str(self.cache), "<cache>") for a in template]',
+                "template = list(template)",
+            )
+        ],
+    ),
+    Mutant(
+        "a-substituted-runner-is-not-named",
+        "tests/runners/test_sandbox.py::test_the_identity_pins_the_command_line_and_a_substituted_engine_never_matches",
+        [(SANDBOX_, "return self._run is not run_tree or self._call is not _call", "return self._call is not _call")],
+    ),
+    Mutant(
+        "a-foreign-cache-is-covered",
+        "tests/runners/test_sandbox.py::test_a_cache_counts_only_if_it_holds_the_bases_requirements",
+        [(SANDBOX_, "if self.cache is not None and not self._cache_holds_the_base():", "if False:")],
+    ),
+    Mutant(
+        "the-cache-does-not-record-its-requirements",
+        "tests/runners/test_sandbox.py::test_a_cache_counts_only_if_it_holds_the_bases_requirements",
+        [(SANDBOX_, '    " && cp /in/requirements.txt /deps/requirements.txt"', '    ""')],
+    ),
+    # C88's class in the podman gate: both cleanup steps run, and a failed removal is an error
+    Mutant(
+        "podman-gate-skips-the-copy-when-rm-raises",
+        "tests/runners/test_sandbox.py::test_a_container_that_is_not_removed_is_an_error_and_the_copy_is_still_removed",
+        [
+            (
+                SANDBOX_,
+                '                try:\n                    gone, _ = self._call([self.podman, "rm", "-f", "-i", name])\n                finally:\n',
+                '                if True:\n                    gone, _ = self._call([self.podman, "rm", "-f", "-i", name])\n                if True:\n',
+            )
+        ],
+    ),
+    Mutant(
+        "a-failed-gate-removal-is-silent",
+        "tests/runners/test_sandbox.py::test_a_container_that_is_not_removed_is_an_error_and_the_copy_is_still_removed",
+        [(SANDBOX_, "                _removed(name, gone, cleaned)\n", "                pass\n")],
+    ),
+    Mutant(
+        "a-failed-cache-container-removal-is-silent",
+        "tests/runners/test_sandbox.py::test_a_container_that_is_not_removed_is_an_error_and_the_copy_is_still_removed",
+        [(SANDBOX_, "            _removed(name, gone, 0)\n", "            pass\n")],
+    ),
     # gate isolation 2.4: the dependency cache's build, its mount and the lockfile it covers
     Mutant(
         "cache-build-installs-sdists",
@@ -1782,8 +1841,8 @@ MUTANTS += [
         [
             (
                 SANDBOX_,
-                "        except OSError:\n            return False\n",
-                "        except OSError:\n            return True\n",
+                "== self.base_lock\n        except OSError:\n            return False\n",
+                "== self.base_lock\n        except OSError:\n            return True\n",
             )
         ],
     ),

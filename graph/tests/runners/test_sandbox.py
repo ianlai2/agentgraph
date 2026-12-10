@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import platform
+import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from agentgraph.core.orchestrator import ISOLATED_GATES
-from agentgraph.core.types import RunContext
+from agentgraph.core.types import RunContext, RunnerError
 from agentgraph.runners.handoff import VerifierHandoff
 from agentgraph.runners.procs import ProcResult
 from agentgraph.runners.sandbox import (
@@ -83,8 +86,8 @@ def test_a_verifier_given_no_sandbox_uses_the_host():
 class _Podman:
     """Stands in for the podman client: answers its queries and records every command it was given."""
 
-    def __init__(self, rootless: str = "true", image_there: bool = True, run_raises: bool = False):
-        self.rootless, self.image_there, self.run_raises = rootless, image_there, run_raises
+    def __init__(self, rootless: str = "true", image_there: bool = True, run_raises: bool = False, rm: str = "ok"):
+        self.rootless, self.image_there, self.run_raises, self.rm = rootless, image_there, run_raises, rm
         self.calls: list[list[str]] = []
         self.ran: list[list[str]] = []
         self.work_at_run: list[set[str]] = []
@@ -99,6 +102,10 @@ class _Podman:
             return 0, self.rootless + "\n"
         if tail[:2] == ["image", "exists"]:
             return (0 if self.image_there else 1), ""
+        if tail[:2] == ["rm", "-f"] and self.rm == "raises":
+            raise subprocess.TimeoutExpired(argv, 120)
+        if tail[:2] == ["rm", "-f"] and self.rm == "fails":
+            return 125, ""
         return 0, ""
 
     def run(self, argv, *, cwd=None, env=None, timeout=None, cancelled=None, cap=0, **_):
@@ -194,7 +201,12 @@ def test_the_podman_identity_names_mode_version_os_and_image(tmp_path):
     """D4: the identity pins the engine's mode and version, the OS and the image digest; a rootful engine or
     a missing image is named as such, so it can never match an entry made for the rootless one."""
     ident = PodmanSandbox(call=_Podman().call).identity()
-    assert ident == Identity("podman-rootless", "5.7.0", f"{platform.system()} {platform.release()}", IMAGE)
+    assert (ident.backend, ident.version, ident.os, ident.image) == (
+        "podman-rootless",
+        "5.7.0",
+        f"{platform.system()} {platform.release()}",
+        IMAGE,
+    )
     assert PodmanSandbox(call=_Podman(rootless="false").call).identity().backend == "podman-rootful"
     assert PodmanSandbox(call=_Podman(image_there=False).call).identity().image == ""
 
@@ -243,10 +255,52 @@ def test_a_handed_off_lockfile_that_differs_from_the_bases_makes_the_gate_not_is
     the cache does not hold, installed with the network, so that run's gate is not isolated."""
     co = _checkout(tmp_path)
     (co / "uv.lock").write_bytes(b"version = 1\n")
-    box = PodmanSandbox(call=_Podman().call, lockfile="uv.lock", base_lock=b"version = 1\n")
+    box = PodmanSandbox(call=_Podman().call, lockfile="uv.lock", base_lock=b"version = 1\n")  # no cache
     assert box.covers(co)
     (co / "uv.lock").write_bytes(b"version = 1\n# one more package\n")
     assert not box.covers(co)
     (co / "uv.lock").unlink()
     assert not box.covers(co)
     assert PodmanSandbox(call=_Podman().call).covers(co), "a gate with no lockfile to match is not limited"
+
+
+def test_a_container_that_is_not_removed_is_an_error_and_the_copy_is_still_removed(tmp_path):
+    """C88's class in the podman gate: a removal that raised skipped the copy's removal, and a failed one
+    was silent, so a container could outlive its gate unseen. Both steps run, and a failure is an error."""
+    co = _checkout(tmp_path)
+    for rm, error in (("raises", subprocess.TimeoutExpired), ("fails", RunnerError)):
+        pm = _Podman(rm=rm)
+        with pytest.raises(error):
+            PodmanSandbox(call=pm.call, run=pm.run).run(["true"], co, timeout=60, cap=1024, cancelled=lambda: False)
+        assert any(c[1:4] == ["unshare", "rm", "-rf"] for c in pm.calls), f"rm {rm}: the copy was not removed"
+    pm = _Podman(rm="fails")
+    with pytest.raises(RunnerError):
+        build_cache(b"", tmp_path / "cache", call=pm.call, run=pm.run)
+
+
+def test_the_identity_pins_the_command_line_and_a_substituted_engine_never_matches(tmp_path):
+    """D4's last line: a change to the flags makes an old entry stop matching; the per-run paths do not
+    count. An engine or runner swapped in (as the tests and the probe's stand-in do) is named as such."""
+    fake = _Podman().call
+    a = PodmanSandbox(call=fake, cache=tmp_path / "x").identity()
+    assert a.flags and a.flags == PodmanSandbox(call=fake, cache=tmp_path / "y").identity().flags
+    assert a.flags != PodmanSandbox(call=fake, memory="64g").identity().flags
+    assert a.flags != PodmanSandbox(call=fake).identity().flags, "a gate with a cache runs another command line"
+    assert a.substituted and a.key().endswith(" | substituted")
+    assert not PodmanSandbox()._substituted() and PodmanSandbox(run=lambda *a, **k: None)._substituted()
+
+
+def test_a_cache_counts_only_if_it_holds_the_bases_requirements(tmp_path):
+    """A cache directory that `build_cache` did not fill from the base's requirements (any host directory,
+    `/` included) covers nothing, so the gate is not isolated."""
+    co = _checkout(tmp_path)
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    box = PodmanSandbox(call=_Podman().call, cache=cache, requirements=b"pytest==8 --hash=sha256:00\n")
+    assert not box.covers(co)
+    (cache / "requirements.txt").write_bytes(b"pytest==8 --hash=sha256:00\n")
+    assert box.covers(co)
+    assert not PodmanSandbox(call=_Podman().call, cache=cache).covers(co), "no requirements to match"
+    pm = _Podman()
+    build_cache(b"", tmp_path / "c2", call=pm.call, run=pm.run)
+    assert "cp /in/requirements.txt /deps/requirements.txt" in pm.ran[0][-1]
