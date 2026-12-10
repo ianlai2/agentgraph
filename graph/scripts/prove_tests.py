@@ -2475,8 +2475,8 @@ MUTANTS += [
         [
             (
                 "agentgraph/runners/job.py",
-                "            remove_file(rec_path)\n        if self.gpus and not charge(final=True):",
-                "            rec_path.unlink(missing_ok=True)\n        if self.gpus and not charge(final=True):",
+                "            remove_file(rec_path)\n            # codex round 7, row 7",
+                "            rec_path.unlink(missing_ok=True)\n            # codex round 7, row 7",
             ),
         ],
     ),
@@ -2702,8 +2702,8 @@ MUTANTS += [
         [
             (
                 "agentgraph/runners/job.py",
-                "        if self.gpus and not charge(final=True):  #",
-                "        if self.gpus and not charge(final=True) and False:  #",
+                "            if self.gpus and not charge(final=True):",
+                "            if self.gpus and not charge(final=True) and False:",
             )
         ],
     ),
@@ -2934,6 +2934,17 @@ MUTANTS += [
         "tests/test_notify.py::test_a_run_ended_at_the_human_gate_sends_its_completion_notice",
         [("agentgraph/notify.py", "                if kind == ACCEPTED:", "                if False:")],
         platform="win32",
+    ),
+    Mutant(  # codex round 8, row 7
+        "a-failed-backend-skips-the-last-charge",
+        "tests/runners/test_job.py::test_a_job_whose_backend_fails_still_charges_what_it_used",
+        [
+            (
+                "agentgraph/runners/job.py",
+                "            remove_file(rec_path)\n            # codex round 7, row 7",
+                "            remove_file(rec_path)\n        if True:\n            # codex round 7, row 7",
+            )
+        ],
     ),
     Mutant(
         "strict-skips-ignores-a-module-skipped-at-collection",
