@@ -157,3 +157,13 @@ def test_a_windows_child_runs_only_once_it_is_in_its_job():
         with pytest.raises(OSError):
             start_in_job(start, _FakeJob(log, fail=step))
         assert log[-2:] == ["kill", "wait"] and ("resume" in log) == (step == "resume")
+
+
+def test_output_over_the_limit_written_between_polls_is_still_caught(monkeypatch):
+    """Item E, the output limit between polls (procs.run_tree): the size was checked only while the child
+    ran, so a child that wrote past the limit and exited before the next poll returned as an ordinary exit.
+    The size is checked once more after the tree is stopped. Cannot observe: how far past the limit a burst
+    goes before the check (the files are on disk by then; a pipe reader would be needed to stop it sooner)."""
+    monkeypatch.setattr(procs, "leader_exited", lambda proc: proc.wait() is not None)  # no poll sees it run
+    res = run_tree([sys.executable, "-c", "import sys; sys.stdout.write('x' * 5000)"], max_output=1000)
+    assert res.overflowed and res.returncode is None

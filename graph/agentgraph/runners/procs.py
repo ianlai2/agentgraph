@@ -265,6 +265,9 @@ def run_tree(
         finally:
             tree.kill()  # also reaps descendants left behind by a child that exited on its own
             tree.close()
+        # what was written after the last poll, by the child before it exited or by what it left behind (E)
+        written = os.fstat(out.fileno()).st_size + os.fstat(err.fileno()).st_size
+        overflowed = overflowed or written > max_output
         so, t1 = read_capped(out, cap)
         se, t2 = read_capped(err, cap)
         return ProcResult(

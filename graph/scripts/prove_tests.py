@@ -1556,6 +1556,11 @@ MUTANTS += [
             )
         ],
     ),
+    Mutant(  # item E: output past the limit written after the last poll
+        "output-written-between-polls-is-not-checked",
+        "tests/runners/test_procs.py::test_output_over_the_limit_written_between_polls_is_still_caught",
+        [("agentgraph/runners/procs.py", "overflowed = overflowed or written > max_output", "overflowed = overflowed")],
+    ),
     Mutant(  # item E: a renewal awaited however long it takes
         "a-renewal-has-no-deadline",
         "tests/core/test_leases.py::test_a_renewal_that_never_returns_cancels_the_runner_when_the_lease_runs_out",
