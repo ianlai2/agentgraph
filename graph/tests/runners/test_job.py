@@ -1,6 +1,7 @@
 """4.9 Job runner: metrics on success, retry on failure, live GPU-hour budget, orphan kill on reclaim."""
 
 import json
+import logging
 import subprocess
 import sys
 import time
@@ -9,7 +10,8 @@ from typing import Any
 import pytest
 
 from agentgraph.core import BudgetExceeded, Node, RunContext, RunnerError
-from agentgraph.runners.job import PIDFILE, JobRunner
+from agentgraph.runners import job as job_mod
+from agentgraph.runners.job import PIDFILE, JobRunner, kill_orphan
 from agentgraph.runners.procs import pid_alive
 from agentgraph.runners.scripted import ScriptedRunner
 from tests.core.conftest import drive, records
@@ -19,12 +21,22 @@ from .conftest import inp
 PY = sys.executable
 
 
+def workdir(tmp_path):
+    """The job's working directory, apart from the mailbox: an agent may not share a directory with it (7.2)."""
+    w = tmp_path / "work"
+    w.mkdir(exist_ok=True)
+    return w
+
+
 def test_successful_job_reports_metrics(tmp_path, make_orc):
     job = JobRunner([PY, "-c", "import json; json.dump({'acc': 0.91}, open('metrics.json', 'w'))"], "analyst", gpus=1)
     seen = []
     analyst = ScriptedRunner(lambda i: seen.append(i.inbox) or {"final": "ok"}, latency=(0, 0))
     orc = make_orc(
-        [Node("trainer", job, "", ["analyst"], workdir=str(tmp_path)), Node("analyst", analyst, "", can_finish=True)]
+        [
+            Node("trainer", job, "", ["analyst"], workdir=str(workdir(tmp_path))),
+            Node("analyst", analyst, "", can_finish=True),
+        ]
     )
     row = drive(orc, "train", "trainer", timeout=30)
     assert row["status"] == "done"
@@ -41,7 +53,7 @@ def test_failed_job_raises_with_exit_code_and_is_retried(tmp_path, make_orc):
     assert "exited 1" in str(e.value) and "CUDA out of memory" in str(e.value)
     orc = make_orc(
         [
-            Node("trainer", job, "", ["analyst"], workdir=str(tmp_path)),
+            Node("trainer", job, "", ["analyst"], workdir=str(workdir(tmp_path))),
             Node("analyst", ScriptedRunner(lambda i: {}), ""),
         ],
         max_attempts=2,
@@ -63,7 +75,7 @@ def test_gpu_budget_exceeded_outcome_is_recorded(tmp_path, make_orc):
     job = JobRunner([PY, "-c", "import time; time.sleep(30)"], "analyst", gpus=3600, poll=0.05)
     orc = make_orc(
         [
-            Node("trainer", job, "", ["analyst"], workdir=str(tmp_path)),
+            Node("trainer", job, "", ["analyst"], workdir=str(workdir(tmp_path))),
             Node("analyst", ScriptedRunner(lambda i: {}), ""),
         ],
         max_gpu_hours=0.5,
@@ -73,11 +85,36 @@ def test_gpu_budget_exceeded_outcome_is_recorded(tmp_path, make_orc):
     assert records(orc, row["id"])[0]["outcome"] == "budget_exceeded"
 
 
-def test_orphan_is_killed_before_the_retry_starts(tmp_path):
-    argv = [PY, "-c", "import time; time.sleep(60)"]
+ORPHAN_ARGV = [PY, "-c", "import time; time.sleep(60)"]
+
+
+def _spawn_orphan() -> subprocess.Popen:
+    """A job whose worker died: it leads its own process group, as LocalBackend's jobs do."""
     kw: dict[str, Any] = {"start_new_session": True} if sys.platform != "win32" else {}
-    orphan = subprocess.Popen(argv, **kw)  # a job whose worker died
-    (tmp_path / PIDFILE).write_text(json.dumps({"pid": orphan.pid, "argv": argv, "run_id": "r", "attempt": 1}))
+    return subprocess.Popen(ORPHAN_ARGV, **kw)
+
+
+def _write_record(workdir, pid: int, **extra: Any) -> None:
+    rec = {"pid": pid, "argv": ORPHAN_ARGV, "run_id": "r", "attempt": 1, **extra}
+    (workdir / PIDFILE).write_text(json.dumps(rec))
+
+
+def _reap(proc: subprocess.Popen) -> None:
+    if proc.poll() is None:
+        proc.kill()
+    proc.wait()
+
+
+# Linux and Windows read a process's start time; elsewhere (macOS) orphans are never killed.
+needs_start_time = pytest.mark.skipif(
+    sys.platform not in ("linux", "win32"), reason="no process start time on this platform: orphans are never killed"
+)
+
+
+@needs_start_time
+def test_orphan_is_killed_before_the_retry_starts(tmp_path):
+    orphan = _spawn_orphan()
+    _write_record(tmp_path, orphan.pid, start_time=job_mod._start_time(orphan.pid))
     check = (
         "import json; from agentgraph.runners.procs import pid_alive; "
         f"json.dump({{'orphan_alive': pid_alive({orphan.pid})}}, open('metrics.json', 'w'))"
@@ -89,6 +126,62 @@ def test_orphan_is_killed_before_the_retry_starts(tmp_path):
         assert report["metrics"] == {"orphan_alive": False}
         assert not pid_alive(orphan.pid) and not (tmp_path / PIDFILE).exists()
     finally:
-        if orphan.poll() is None:
-            orphan.kill()
-        orphan.wait()
+        _reap(orphan)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups; see the Windows test below")
+def test_orphan_with_another_start_time_is_not_killed(tmp_path):
+    """The pid is alive and runs the recorded argv, but it started at another time: a reused pid."""
+    orphan = _spawn_orphan()
+    _write_record(tmp_path, orphan.pid, start_time=-1)  # no real process starts at -1
+    try:
+        assert kill_orphan(str(tmp_path)) is False
+        time.sleep(0.5)
+        assert pid_alive(orphan.pid) and orphan.poll() is None
+        assert not (tmp_path / PIDFILE).exists()
+    finally:
+        _reap(orphan)
+
+
+@pytest.mark.parametrize(
+    ("record_start", "reader"),
+    [
+        ("absent", "real"),  # a record written before start times were recorded
+        (12345, "none"),  # this platform can't read a start time
+        (None, "none"),  # neither side has one: None == None must not count as a match
+    ],
+)
+def test_unverifiable_orphan_is_left_alone(tmp_path, monkeypatch, caplog, record_start, reader):
+    """Fail closed: if the pid can't be shown to be the recorded job, nothing is killed."""
+    orphan = _spawn_orphan()
+    extra = {} if record_start == "absent" else {"start_time": record_start}
+    _write_record(tmp_path, orphan.pid, **extra)
+    monkeypatch.setattr(job_mod, "_cmdline", lambda pid: None)  # as off Linux: no command line either
+    if reader == "none":
+        monkeypatch.setattr(job_mod, "_start_time", lambda pid: None, raising=False)
+    try:
+        with caplog.at_level(logging.WARNING, logger="agentgraph.runners.job"):
+            killed = kill_orphan(str(tmp_path))
+        time.sleep(0.5)
+        assert pid_alive(orphan.pid) and orphan.poll() is None
+        assert killed is False and not (tmp_path / PIDFILE).exists()
+        assert "not killing" in caplog.text
+    finally:
+        _reap(orphan)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows reader: OpenProcess + GetProcessTimes")
+def test_windows_orphan_needs_its_creation_time(tmp_path):
+    orphan = _spawn_orphan()
+    try:
+        real = job_mod._start_time(orphan.pid)
+        assert isinstance(real, int) and real > 0
+        _write_record(tmp_path, orphan.pid, start_time=real + 1)  # tampered
+        assert kill_orphan(str(tmp_path)) is False
+        assert pid_alive(orphan.pid) and orphan.poll() is None
+        _write_record(tmp_path, orphan.pid, start_time=real)  # accurate
+        assert kill_orphan(str(tmp_path)) is True
+        orphan.wait(timeout=10)
+        assert not pid_alive(orphan.pid)
+    finally:
+        _reap(orphan)

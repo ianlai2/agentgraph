@@ -39,6 +39,7 @@ sys.path.insert(0, str(GRAPH))
 from agentgraph.cli import GRAPHS, load_graph  # noqa: E402
 from agentgraph.core import HUMAN, Limits, Orchestrator, check_graph  # noqa: E402
 from agentgraph.runners.cli_specs import SPECS  # noqa: E402
+from agentgraph.runners.env import child_env  # noqa: E402
 
 SCHEMA = 1
 LIVE = ("running", "paused")
@@ -59,7 +60,7 @@ def doctor() -> dict:
         version = None
         if exe:
             try:
-                out = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=20)
+                out = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=20, env=child_env())
                 m = re.search(r"(\d+\.\d+\.\d+)", out.stdout + out.stderr)
                 version = m.group(1) if m else None
             except (OSError, subprocess.TimeoutExpired):
@@ -206,6 +207,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--workdir", help="agents' working directory (live runs; copy a project here first)")
     ap.add_argument("--tests", help="test command to run from graph/ and summarise, e.g. 'uv run pytest -q'")
     ap.add_argument("--allow-same-vendor", action="store_true")
+    ap.add_argument(
+        "--allow-full", action="store_true", help="permit agents that run agent-written code or have full permission"
+    )
     ap.add_argument("--max-calls", type=int, default=40, help="call budget for the run (default 40)")
     ap.add_argument("--raw-dir", help="keep each CLI invocation's raw stdout (redacted) here, for fixtures")
     ap.add_argument("--keep", action="store_true", help="keep the temporary mailbox and print its path")
@@ -225,6 +229,7 @@ def main(argv: list[str] | None = None) -> int:
     limits = Limits(
         max_calls=args.max_calls,
         allow_same_vendor=args.allow_same_vendor,
+        allow_full=args.allow_full,
         lease_seconds=5 if scripted else 300,
         poll_seconds=0.05 if scripted else 1.0,
         retry_base=0.01 if scripted else 2.0,
@@ -232,6 +237,7 @@ def main(argv: list[str] | None = None) -> int:
     check_graph(nodes, limits)
     doc.update(
         mode=args.mode,
+        allow_full=args.allow_full,
         graph=args.graph or GRAPHS[args.mode],
         agents=[
             {"agent": n.name, "runner": getattr(n.runner, "name", "?"), "vendor": getattr(n.runner, "vendor", None)}

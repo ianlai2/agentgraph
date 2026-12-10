@@ -26,6 +26,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from agentgraph.core import HUMAN, Control, Store
+from agentgraph.runners.env import register_secret
 
 STATIC = Path(__file__).parent / "static"
 
@@ -276,16 +277,17 @@ tick();
 def load_or_create_token(data_dir: str) -> str:
     """MONITOR_TOKEN wins; otherwise a random token persisted next to the database."""
     if os.environ.get("MONITOR_TOKEN"):
-        return os.environ["MONITOR_TOKEN"]
-    path = Path(data_dir) / "console_token"
-    if path.exists():
-        return path.read_text().strip()
-    tok = secrets.token_urlsafe(24)
-    path.write_text(tok)
-    try:
-        path.chmod(0o600)
-    except OSError:
-        pass
+        tok = os.environ["MONITOR_TOKEN"]
+    elif (path := Path(data_dir) / "console_token").exists():
+        tok = path.read_text().strip()
+    else:
+        tok = secrets.token_urlsafe(24)
+        path.write_text(tok)
+        try:
+            path.chmod(0o600)
+        except OSError:
+            pass
+    register_secret(tok)  # redacted wherever agentgraph redacts, like the environment's secrets
     return tok
 
 

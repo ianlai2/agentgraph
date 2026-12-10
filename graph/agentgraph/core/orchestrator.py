@@ -6,8 +6,9 @@ import json
 import os
 import sqlite3
 import time
+from pathlib import Path
 
-from .control import HUMAN, Control, _enqueue
+from .control import HUMAN, Control, _enqueue, missing_inputs
 from .records import RunRecords
 from .store import Store
 from .types import (
@@ -47,17 +48,44 @@ def check_graph(nodes: list[Node], limits: Limits) -> None:
                 f"agent {n.name!r} asks for full permission (no sandbox, no approvals); "
                 "enable it explicitly with --allow-full (Limits.allow_full=True)"
             )
+        if getattr(n.runner, "runs_agent_code", False) and not limits.allow_full:
+            raise ValueError(
+                f"agent {n.name!r} runs code an agent wrote (a test command or test gate), as you and with "
+                "no sandbox, so it counts as full permission; enable it explicitly with --allow-full "
+                "(Limits.allow_full=True)"
+            )
     if limits.allow_same_vendor:
         return
     vendor = {n.name: getattr(n.runner, "vendor", None) for n in nodes}
-    for v in (n for n in nodes if n.role == "verifier"):
-        for i in (n for n in nodes if n.role == "implementer"):
+    for v in (n for n in nodes if _role(n) == "verifier"):
+        for i in (n for n in nodes if _role(n) == "implementer"):
             if vendor[v.name] is not None and vendor[v.name] == vendor[i.name]:
                 raise ValueError(
                     f"verifier {v.name!r} and implementer {i.name!r} both use vendor {vendor[v.name]!r}; "
                     "a verifier must use a different vendor. To accept this knowingly, pass "
                     "--allow-same-vendor or set AGENTGRAPH_ALLOW_SAME_VENDOR=1 (recorded in every run record)."
                 )
+
+
+def _check_data_outside_workdirs(nodes: list[Node], paths: list[str]) -> None:
+    """The mailbox, the run records and the console token beside them hold every message and the key to
+    the console. A contained agent reads its whole working directory, so they must be outside it (7.2)."""
+    for n in nodes:
+        if not n.workdir:
+            continue
+        work = Path(n.workdir).resolve()
+        for p in paths:
+            data = Path(p).resolve().parent
+            if data == work or work in data.parents:
+                raise ValueError(
+                    f"the mailbox directory {data} is inside agent {n.name!r}'s working directory {work}, "
+                    "where the agent could read every message and the console token; put --db outside it"
+                )
+
+
+def _role(node: Node) -> str:
+    """A runner that knows its role (the handoff wrappers) decides it; a node label can't hide it."""
+    return str(getattr(node.runner, "role", None) or node.role or "")
 
 
 def _requires(node: Node) -> dict[str, list[str]]:
@@ -67,23 +95,7 @@ def _requires(node: Node) -> dict[str, list[str]]:
 
 def _missing(node: Node, board: dict[str, str]) -> str:
     """Describe what `node` needs that the board lacks; empty when nothing is missing."""
-    problems = []
-    for key, fields in _requires(node).items():
-        if key not in board:
-            problems.append(f"artifact {key!r} is missing")
-            continue
-        try:
-            doc = json.loads(board[key])
-        except ValueError:
-            doc = None
-        if not isinstance(doc, dict):
-            problems.append(f"artifact {key!r} is not a JSON object with fields {fields}")
-            continue
-        if absent := [f for f in fields if not (isinstance(doc.get(f), str) and doc[f])]:
-            problems.append(f"artifact {key!r} lacks {', '.join(map(repr, absent))}")
-    if not problems:
-        return ""
-    return f"{node.name} needs {'; '.join(problems)}"
+    return missing_inputs(node.name, _requires(node), board)
 
 
 class Orchestrator:
@@ -100,16 +112,23 @@ class Orchestrator:
         self.limits = limits
         check_graph(nodes, limits)
         self.nodes = {n.name: n for n in nodes}
+        # Reserved artifact keys and the nodes allowed to write each (review defect 6): a runner
+        # declares `produces`, just as it declares `requires`; no other node may write those keys.
+        self.producers: dict[str, list[str]] = {}
+        for n in nodes:
+            for key in sorted(getattr(n.runner, "produces", None) or ()):
+                self.producers.setdefault(key, []).append(n.name)
         self.clock = limits.clock
-        self.store = Store(db_path, self.clock)
         runs_db = runs_db or os.path.join(os.path.dirname(os.path.abspath(db_path)), "runs.db")
+        _check_data_outside_workdirs(nodes, [db_path, runs_db])
+        self.store = Store(db_path, self.clock)
         self.records = RunRecords(runs_db, self.clock)
         self.control = Control(self.store)
         with self.store.tx() as db:
             for n in nodes:
                 db.execute(
-                    "INSERT OR REPLACE INTO nodes VALUES(?,?,?,?)",
-                    (n.name, json.dumps(n.can_message), int(n.can_finish), self.clock()),
+                    "INSERT OR REPLACE INTO nodes(name,can_message,can_finish,updated,requires) VALUES(?,?,?,?,?)",
+                    (n.name, json.dumps(n.can_message), int(n.can_finish), self.clock(), json.dumps(_requires(n))),
                 )
         self._wake = {name: asyncio.Event() for name in self.nodes}
         self._done: dict[str, asyncio.Event] = {}
@@ -229,6 +248,8 @@ class Orchestrator:
             return self._fail_batch(node, run_id, fence, err, retry=False)
         if run["calls"] >= self.limits.max_calls:
             return self._finish(run_id, "failed", f"call budget ({self.limits.max_calls}) exhausted")
+        if over := self._over_budget(run_id):  # before the spend, so failing calls can't keep spending
+            return self._finish(run_id, "failed", over)
         self.store.db.execute("UPDATE runs SET calls=calls+1 WHERE id=?", (run_id,))
         inp = AgentInput(
             run_id,
@@ -258,7 +279,7 @@ class Orchestrator:
             if not isinstance(res, RunResult):
                 raise InvalidAction(f"runner returned {type(res).__name__}, not a RunResult")
             meta = dict(res.meta or {})
-            action = self._validate(node, res.action, run_id)
+            action = self._validate(node, res.action, run_id, meta)
             outcome = "ok"
         except RunnerFailure as e:
             outcome, err = e.outcome, f"{type(e).__name__}: {e}"
@@ -388,7 +409,41 @@ class Orchestrator:
         rows = self.store.db.execute("SELECT key, content FROM artifacts WHERE run_id=?", (run_id,))
         return {r["key"]: r["content"] for r in rows}
 
-    def _validate(self, node: Node, action, run_id: str) -> dict:
+    def _unverified(self, node: Node, run_id: str, meta: dict) -> str:
+        """Why a `final` must wait (review risk 7), or "" when it may go: in a graph with a verifier,
+        the latest verdict must be `pass`, its gate not failed, and its SHA the current handoff's."""
+        verifiers = [n for n in self.nodes.values() if _role(n) == "verifier"]
+        if not verifiers:
+            return ""
+        if node in verifiers and meta.get("verdict"):  # a verifier finishing on its own verdict
+            got = {k: meta.get(k) for k in ("verdict", "gate_result", "sha")}
+        else:
+            names = [v.name for v in verifiers]
+            row = self.records.db.execute(
+                f"SELECT verdict, gate_result, sha FROM run_records WHERE run_id=? AND verdict IS NOT NULL "
+                f"AND outcome='ok' AND agent IN ({','.join('?' * len(names))}) ORDER BY rowid DESC LIMIT 1",
+                (run_id, *names),
+            ).fetchone()
+            if row is None:
+                return "no verifier verdict yet"
+            got = dict(row)
+        if got["verdict"] != "pass":
+            return f"the latest verdict is {got['verdict']!r}, not 'pass'"
+        if got["gate_result"] not in (None, "pass"):
+            return f"the latest verdict's test gate is {got['gate_result']!r}"
+        board = self._artifacts(run_id)
+        for v in verifiers:
+            for key in _requires(v):
+                try:
+                    want = json.loads(board.get(key, "")).get("sha")
+                except (ValueError, AttributeError):
+                    want = None
+                have = got["sha"] or ""
+                if want and not (have and (have.startswith(want) or want.startswith(have))):
+                    return f"the latest verdict is for {have[:12] or 'no commit'}, but {key!r} now names {want[:12]}"
+        return ""
+
+    def _validate(self, node: Node, action, run_id: str, meta: dict | None = None) -> dict:
         if not isinstance(action, dict):
             raise InvalidAction(f"action is a {type(action).__name__}, not an object")
         for key, kind in (("send", list), ("artifacts", list)):
@@ -407,6 +462,12 @@ class Orchestrator:
                 raise EdgeViolation(f"{node.name} may not message {s['to']!r}; allowed: {node.can_message}")
         if action.get("final") and not node.can_finish:
             raise EdgeViolation(f"{node.name} is not allowed to finish the run")
+        if action.get("final") and (why := self._unverified(node, run_id, meta or {})):
+            raise InvalidAction(f"{node.name} may not finish the run yet: {why}")
+        for a in action.get("artifacts", []):
+            owners = self.producers.get(a["key"])
+            if owners and node.name not in owners:
+                raise InvalidAction(f"{node.name} may not write artifact {a['key']!r}: only {owners} produce it")
         board = None
         for s in action.get("send", []):
             target = self.nodes.get(s["to"])

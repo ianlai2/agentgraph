@@ -58,15 +58,33 @@ def valid_session(cli: str, session_id: str | None) -> bool:
     return bool(session_id and pat and pat.fullmatch(session_id))
 
 
+# Built-in tools a contained claude child gets (`--tools`). `--restricted` already drops the tools that
+# run code and WebFetch; naming the set also drops everything else (web search, subagents, ...).
+CLAUDE_TOOLS = {"read-only": ["Read", "Grep", "Glob"], "edit": ["Read", "Grep", "Glob", "Edit", "Write", "MultiEdit"]}
+
+
 def claude_settings(permission: str, test_command: str | None) -> dict:
-    allow = ["Read", "Grep", "Glob"]
-    if permission == "edit":
-        allow += ["Edit", "Write", "MultiEdit", "Bash(git:*)"]
-        if test_command:
-            allow.append(f"Bash({test_command}:*)")
+    """Allow rules for a contained claude child: every one scoped to the working directory (C28).
+
+    No git: `git -c core.fsmonitor=<cmd>` runs a command and `git push` uses the user's credentials;
+    the implementer handoff commits for the agent. A test command is the only shell, and an agent that
+    may run it runs code it wrote, so such a node needs the full opt-in (`runs_agent_code`).
+    """
     if permission == "full":
         return {"permissions": {}}
+    allow = ["Read(./**)"]
+    if permission == "edit":
+        allow.append("Edit(./**)")  # Edit rules cover every file-editing tool
+        if test_command:
+            allow.append(f"Bash({test_command}:*)")
     return {"permissions": {"allow": allow}}
+
+
+def claude_tools(permission: str, test_command: str | None) -> list[str]:
+    tools = list(CLAUDE_TOOLS[permission])
+    if permission == "edit" and test_command:
+        tools.append("Bash")
+    return tools
 
 
 def build(
@@ -96,9 +114,14 @@ def build(
 
     if cli == "claude-cli":
         settings = str(s / "claude-settings.json")
-        mode = {"read-only": "dontAsk", "edit": "acceptEdits", "full": "bypassPermissions"}[permission]
-        argv = [*exe, "-p", "--output-format", "json", "--setting-sources", "project", "--strict-mcp-config"]
-        argv += ["--settings", settings, "--permission-mode", mode, *m]
+        argv = [*exe, "-p", "--output-format", "json", "--strict-mcp-config", "--settings", settings]
+        if permission == "full":
+            argv += ["--permission-mode", "bypassPermissions", *m]
+        else:
+            # --restricted: no user, project or local settings files (a checkout an agent wrote can't
+            # grant permissions or add hooks), and file tools confined to the working directory (C29).
+            argv += ["--restricted", "--tools", ",".join(claude_tools(permission, test_command))]
+            argv += ["--permission-mode", "dontAsk", *m]
         if resume:
             argv += ["--resume", str(session_id)]
         files = {settings: json.dumps(claude_settings(permission, test_command), indent=1)}

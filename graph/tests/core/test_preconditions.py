@@ -10,6 +10,8 @@ raises `PreconditionMissing`, which is not retried.
 import json
 from dataclasses import dataclass, field
 
+import pytest
+
 from agentgraph.core import Node, PreconditionMissing
 from agentgraph.core.prompt import render_prompt
 
@@ -87,3 +89,55 @@ def test_a_runner_that_finds_its_input_missing_is_not_retried(make_orc):
     assert [x["outcome"] for x in records(orc, row["id"])] == ["precondition_missing"]
     (m,) = messages(orc, row["id"])
     assert m["status"] == "dead" and "no handoff" in m["error"]
+
+
+def test_a_ping_to_a_node_whose_input_is_missing_is_refused(make_orc, tmp_path):
+    """Review risk 9: the console and `graph ping` reach any agent, so they must check its inputs too.
+    The check works from any process: the inputs a node declares are stored with it."""
+    from agentgraph.core import Control, Store
+
+    orc = make_orc([Node("i", FnRunner(lambda inp, ctx: act()), "", ["v"]), Node("v", verifier(), "", can_finish=True)])
+    run = orc.control.start_run("g", "i")
+    other = Control(Store(str(tmp_path / "mailbox.db")))  # another process, as the console would be
+    with pytest.raises(ValueError, match="'handoff' is missing"):
+        other.ping(run, "v", "please verify")
+    with orc.store.tx() as db:
+        db.execute("INSERT INTO artifacts VALUES(?,?,?,?,?)", (run, "handoff", HANDOFF, "i", 0.0))
+    other.ping(run, "v", "please verify")  # with its input present, the steer goes through
+    other.store.close()
+
+
+def test_a_steer_answers_only_the_agent_it_is_sent_to(make_orc):
+    """Review risk 9: a steer to one agent used to mark every agent's question to you as answered."""
+    from agentgraph.core.control import HUMAN, _enqueue
+
+    orc = make_orc(
+        [Node("a", FnRunner(lambda inp, ctx: act()), "", ["b"]), Node("b", FnRunner(lambda inp, ctx: act()), "")]
+    )
+    run = orc.control.start_run("g", "a")
+    with orc.store.tx() as db:
+        _enqueue(db, run, "a", HUMAN, "a asks: which dataset?")
+        _enqueue(db, run, "b", HUMAN, "b asks: which seed?")
+    orc.control.ping(run, "a", "use the small one")
+    open_qs = [
+        r["sender"]
+        for r in orc.store.db.execute("SELECT sender FROM messages WHERE recipient=? AND status='queued'", (HUMAN,))
+    ]
+    assert open_qs == ["b"]
+
+
+def test_the_mailbox_may_not_sit_inside_an_agents_working_directory(tmp_path):
+    """Review checkpoint 7.2: the console token and every message live next to the mailbox. A contained
+    agent can read its whole working directory, so the mailbox must be outside every one of them."""
+    from agentgraph.core import Orchestrator
+
+    work = tmp_path / "repo"
+    (work / "data").mkdir(parents=True)
+    node = Node("coder", FnRunner(lambda inp, ctx: act()), "", workdir=str(work))
+    with pytest.raises(ValueError, match="coder") as e:
+        Orchestrator([node], str(work / "data" / "agentgraph.db"))
+    assert "console token" in str(e.value) and "--db" in str(e.value)
+    (tmp_path / "elsewhere").mkdir()
+    orc = Orchestrator([node], str(tmp_path / "elsewhere" / "agentgraph.db"))  # outside: fine
+    orc.store.close()
+    orc.records.close()

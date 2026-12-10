@@ -61,3 +61,13 @@ def test_runner_sees_remaining_gpu_hours(make_orc):
     )
     drive(orc, "g", "a")
     assert seen == [1.0, 0.75, 0.5]
+
+
+def test_retries_stop_at_the_token_budget(make_orc):
+    """Review risk 10: the budget was checked only after a successful call, so a node whose calls kept
+    failing kept spending until its attempts ran out. Now every call is checked before it is made."""
+    runner = FnRunner(lambda inp, ctx: RunResult({"send": "not a list"}, {"vendor": "test", "tokens_in": 600}))
+    orc = make_orc([Node("a", runner, "")], max_tokens=1000, max_attempts=10)
+    row = drive(orc, "g", "a")
+    assert row["status"] == "failed" and "token budget" in row["result"]
+    assert len(runner.calls) == 2  # the third call would start over budget

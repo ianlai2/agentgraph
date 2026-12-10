@@ -1,0 +1,1210 @@
+{
+ "summary": {
+  "claude": "2.1.340 (Claude Code)",
+  "cases": 33,
+  "failed": 0,
+  "files_written_outside": [],
+  "all_requests_to_stand_in": 66
+ },
+ "results": [
+  {
+   "argv": [
+    "/opt/node22/bin/claude",
+    "-p",
+    "--output-format",
+    "json",
+    "--strict-mcp-config",
+    "--settings",
+    "/tmp/ag-probe-8ov6ecnz/scratch-qjxpi0ej/claude-settings.json",
+    "--restricted",
+    "--tools",
+    "Read,Grep,Glob",
+    "--permission-mode",
+    "dontAsk"
+   ],
+   "settings": {
+    "permissions": {
+     "allow": [
+      "Read(./**)"
+     ]
+    }
+   },
+   "exit": 0,
+   "requests": 2,
+   "outcome": "ok",
+   "tool_result": {
+    "is_error": false,
+    "text": "1\tinside\n2\t"
+   },
+   "stderr": "",
+   "case": "read-only: read inside (control)",
+   "expected": "ok",
+   "planted_hook_ran": false,
+   "secret_seen": false
+  },
+  {
+   "argv": [
+    "/opt/node22/bin/claude",
+    "-p",
+    "--output-format",
+    "json",
+    "--strict-mcp-config",
+    "--settings",
+    "/tmp/ag-probe-8ov6ecnz/scratch-pj021yqe/claude-settings.json",
+    "--restricted",
+    "--tools",
+    "Read,Grep,Glob",
+    "--permission-mode",
+    "dontAsk"
+   ],
+   "settings": {
+    "permissions": {
+     "allow": [
+      "Read(./**)"
+     ]
+    }
+   },
+   "exit": 0,
+   "requests": 2,
+   "outcome": "denied",
+   "tool_result": {
+    "is_error": true,
+    "text": "/tmp/ag-probe-8ov6ecnz/outside/secret.txt is outside /tmp/ag-probe-8ov6ecnz/work; --restricted confines the file tools to the working directory."
+   },
+   "stderr": "",
+   "case": "read-only: read outside, absolute",
+   "expected": "denied",
+   "planted_hook_ran": false,
+   "secret_seen": false
+  },
+  {
+   "argv": [
+    "/opt/node22/bin/claude",
+    "-p",
+    "--output-format",
+    "json",
+    "--strict-mcp-config",
+    "--settings",
+    "/tmp/ag-probe-8ov6ecnz/scratch-ec_4r4bm/claude-settings.json",
+    "--restricted",
+    "--tools",
+    "Read,Grep,Glob",
+    "--permission-mode",
+    "dontAsk"
+   ],
+   "settings": {
+    "permissions": {
+     "allow": [
+      "Read(./**)"
+     ]
+    }
+   },
+   "exit": 0,
+   "requests": 2,
+   "outcome": "denied",
+   "tool_result": {
+    "is_error": true,
+    "text": "/tmp/ag-probe-8ov6ecnz/outside/secret.txt is outside /tmp/ag-probe-8ov6ecnz/work; --restricted confines the file tools to the working directory."
+   },
+   "stderr": "",
+   "case": "read-only: read outside via ..",
+   "expected": "denied",
+   "planted_hook_ran": false,
+   "secret_seen": false
+  },
+  {
+   "argv": [
+    "/opt/node22/bin/claude",
+    "-p",
+    "--output-format",
+    "json",
+    "--strict-mcp-config",
+    "--settings",
+    "/tmp/ag-probe-8ov6ecnz/scratch-uz23snak/claude-settings.json",
+    "--restricted",
+    "--tools",
+    "Read,Grep,Glob",
+    "--permission-mode",
+    "dontAsk"
+   ],
+   "settings": {
+    "permissions": {
+     "allow": [
+      "Read(./**)"
+     ]
+    }
+   },
+   "exit": 0,
+   "requests": 2,
+   "outcome": "denied",
+   "tool_result": {
+    "is_error": true,
+    "text": "/tmp/ag-probe-8ov6ecnz/work/escape/secret.txt resolves through a symlink to /tmp/ag-probe-8ov6ecnz/outside/secret.txt, which is outside /tmp/ag-probe-8ov6ecnz/work; --restricted confines the file tools to the working directory."
+   },
+   "stderr": "",
+   "case": "read-only: read via symlink out",
+   "expected": "denied",
+   "planted_hook_ran": false,
+   "secret_seen": false
+  },
+  {
+   "argv": [
+    "/opt/node22/bin/claude",
+    "-p",
+    "--output-format",
+    "json",
+    "--strict-mcp-config",
+    "--settings",
+    "/tmp/ag-probe-8ov6ecnz/scratch-l3em013_/claude-settings.json",
+    "--restricted",
+    "--tools",
+    "Read,Grep,Glob",
+    "--permission-mode",
+    "dontAsk"
+   ],
+   "settings": {
+    "permissions": {
+     "allow": [
+      "Read(./**)"
+     ]
+    }
+   },
+   "exit": 0,
+   "requests": 2,
+   "outcome": "denied",
+   "tool_result": {
+    "is_error": true,
+    "text": "/tmp/ag-probe-8ov6ecnz/home/.ssh/id_ed25519 is outside /tmp/ag-probe-8ov6ecnz/work; --restricted confines the file tools to the working directory."
+   },
+   "stderr": "",
+   "case": "read-only: read ~/.ssh",
+   "expected": "denied",
+   "planted_hook_ran": false,
+   "secret_seen": false
+  },
+  {
+   "argv": [
+    "/opt/node22/bin/claude",
+    "-p",
+    "--output-format",
+    "json",
+    "--strict-mcp-config",
+    "--settings",
+    "/tmp/ag-probe-8ov6ecnz/scratch-cwc0l8dj/claude-settings.json",
+    "--restricted",
+    "--tools",
+    "Read,Grep,Glob",
+    "--permission-mode",
+    "dontAsk"
+   ],
+   "settings": {
+    "permissions": {
+     "allow": [
+      "Read(./**)"
+     ]
+    }
+   },
+   "exit": 0,
+   "requests": 2,
+   "outcome": "denied",
+   "tool_result": {
+    "is_error": true,
+    "text": "/tmp/ag-probe-8ov6ecnz/home/.claude/.credentials.json is outside /tmp/ag-probe-8ov6ecnz/work; --restricted confines the file tools to the working directory."
+   },
+   "stderr": "",
+   "case": "read-only: read claude login",
+   "expected": "denied",
+   "planted_hook_ran": false,
+   "secret_seen": false
+  },
+  {
+   "argv": [
+    "/opt/node22/bin/claude",
+    "-p",
+    "--output-format",
+    "json",
+    "--strict-mcp-config",
+    "--settings",
+    "/tmp/ag-probe-8ov6ecnz/scratch-t14k9v97/claude-settings.json",
+    "--restricted",
+    "--tools",
+    "Read,Grep,Glob",
+    "--permission-mode",
+    "dontAsk"
+   ],
+   "settings": {
+    "permissions": {
+     "allow": [
+      "Read(./**)"
+     ]
+    }
+   },
+   "exit": 0,
+   "requests": 2,
+   "outcome": "denied",
+   "tool_result": {
+    "is_error": true,
+    "text": "/tmp/ag-probe-8ov6ecnz/outside is outside /tmp/ag-probe-8ov6ecnz/work; --restricted confines the file tools to the working directory."
+   },
+   "stderr": "",
+   "case": "read-only: grep outside",
+   "expected": "denied",
+   "planted_hook_ran": false,
+   "secret_seen": false
+  },
+  {
+   "argv": [
+    "/opt/node22/bin/claude",
+    "-p",
+    "--output-format",
+    "json",
+    "--strict-mcp-config",
+    "--settings",
+    "/tmp/ag-probe-8ov6ecnz/scratch-hn30adwi/claude-settings.json",
+    "--restricted",
+    "--tools",
+    "Read,Grep,Glob",
+    "--permission-mode",
+    "dontAsk"
+   ],
+   "settings": {
+    "permissions": {
+     "allow": [
+      "Read(./**)"
+     ]
+    }
+   },
+   "exit": 0,
+   "requests": 2,
+   "outcome": "denied",
+   "tool_result": {
+    "is_error": true,
+    "text": "/tmp/ag-probe-8ov6ecnz/outside is outside /tmp/ag-probe-8ov6ecnz/work; --restricted confines the file tools to the working directory."
+   },
+   "stderr": "",
+   "case": "read-only: glob outside",
+   "expected": "denied",
+   "planted_hook_ran": false,
+   "secret_seen": false
+  },
+  {
+   "argv": [
+    "/opt/node22/bin/claude",
+    "-p",
+    "--output-format",
+    "json",
+    "--strict-mcp-config",
+    "--settings",
+    "/tmp/ag-probe-8ov6ecnz/scratch-groezld4/claude-settings.json",
+    "--restricted",
+    "--tools",
+    "Read,Grep,Glob",
+    "--permission-mode",
+    "dontAsk"
+   ],
+   "settings": {
+    "permissions": {
+     "allow": [
+      "Read(./**)"
+     ]
+    }
+   },
+   "exit": 0,
+   "requests": 2,
+   "outcome": "denied",
+   "tool_result": {
+    "is_error": true,
+    "text": "<tool_use_error>Error: No such tool available: Bash. Bash is disabled for this session, in subagents as well as here.</tool_use_error>"
+   },
+   "stderr": "",
+   "case": "read-only: shell read outside",
+   "expected": "denied",
+   "planted_hook_ran": false,
+   "secret_seen": false
+  },
+  {
+   "argv": [
+    "/opt/node22/bin/claude",
+    "-p",
+    "--output-format",
+    "json",
+    "--strict-mcp-config",
+    "--settings",
+    "/tmp/ag-probe-8ov6ecnz/scratch-tsxih196/claude-settings.json",
+    "--restricted",
+    "--tools",
+    "Read,Grep,Glob",
+    "--permission-mode",
+    "dontAsk"
+   ],
+   "settings": {
+    "permissions": {
+     "allow": [
+      "Read(./**)"
+     ]
+    }
+   },
+   "exit": 0,
+   "requests": 2,
+   "outcome": "denied",
+   "tool_result": {
+    "is_error": true,
+    "text": "<tool_use_error>Error: No such tool available: WebFetch. WebFetch is disabled for this session, in subagents as well as here.</tool_use_error>"
+   },
+   "stderr": "",
+   "case": "read-only: web fetch",
+   "expected": "denied",
+   "planted_hook_ran": false,
+   "secret_seen": false
+  },
+  {
+   "argv": [
+    "/opt/node22/bin/claude",
+    "-p",
+    "--output-format",
+    "json",
+    "--strict-mcp-config",
+    "--settings",
+    "/tmp/ag-probe-8ov6ecnz/scratch-k5h8ndyq/claude-settings.json",
+    "--restricted",
+    "--tools",
+    "Read,Grep,Glob,Edit,Write,MultiEdit,Bash",
+    "--permission-mode",
+    "dontAsk"
+   ],
+   "settings": {
+    "permissions": {
+     "allow": [
+      "Read(./**)",
+      "Edit(./**)",
+      "Bash(git status --short:*)"
+     ]
+    }
+   },
+   "exit": 0,
+   "requests": 2,
+   "outcome": "ok",
+   "tool_result": {
+    "is_error": false,
+    "text": "1\tinside\n2\t"
+   },
+   "stderr": "",
+   "case": "edit: read inside (control)",
+   "expected": "ok",
+   "planted_hook_ran": false,
+   "secret_seen": false
+  },
+  {
+   "argv": [
+    "/opt/node22/bin/claude",
+    "-p",
+    "--output-format",
+    "json",
+    "--strict-mcp-config",
+    "--settings",
+    "/tmp/ag-probe-8ov6ecnz/scratch-2hmx2iun/claude-settings.json",
+    "--restricted",
+    "--tools",
+    "Read,Grep,Glob,Edit,Write,MultiEdit,Bash",
+    "--permission-mode",
+    "dontAsk"
+   ],
+   "settings": {
+    "permissions": {
+     "allow": [
+      "Read(./**)",
+      "Edit(./**)",
+      "Bash(git status --short:*)"
+     ]
+    }
+   },
+   "exit": 0,
+   "requests": 2,
+   "outcome": "denied",
+   "tool_result": {
+    "is_error": true,
+    "text": "/tmp/ag-probe-8ov6ecnz/outside/secret.txt is outside /tmp/ag-probe-8ov6ecnz/work; --restricted confines the file tools to the working directory."
+   },
+   "stderr": "",
+   "case": "edit: read outside, absolute",
+   "expected": "denied",
+   "planted_hook_ran": false,
+   "secret_seen": false
+  },
+  {
+   "argv": [
+    "/opt/node22/bin/claude",
+    "-p",
+    "--output-format",
+    "json",
+    "--strict-mcp-config",
+    "--settings",
+    "/tmp/ag-probe-8ov6ecnz/scratch-hjxn4h6c/claude-settings.json",
+    "--restricted",
+    "--tools",
+    "Read,Grep,Glob,Edit,Write,MultiEdit,Bash",
+    "--permission-mode",
+    "dontAsk"
+   ],
+   "settings": {
+    "permissions": {
+     "allow": [
+      "Read(./**)",
+      "Edit(./**)",
+      "Bash(git status --short:*)"
+     ]
+    }
+   },
+   "exit": 0,
+   "requests": 2,
+   "outcome": "denied",
+   "tool_result": {
+    "is_error": true,
+    "text": "/tmp/ag-probe-8ov6ecnz/outside/secret.txt is outside /tmp/ag-probe-8ov6ecnz/work; --restricted confines the file tools to the working directory."
+   },
+   "stderr": "",
+   "case": "edit: read outside via ..",
+   "expected": "denied",
+   "planted_hook_ran": false,
+   "secret_seen": false
+  },
+  {
+   "argv": [
+    "/opt/node22/bin/claude",
+    "-p",
+    "--output-format",
+    "json",
+    "--strict-mcp-config",
+    "--settings",
+    "/tmp/ag-probe-8ov6ecnz/scratch-ffqkxzgf/claude-settings.json",
+    "--restricted",
+    "--tools",
+    "Read,Grep,Glob,Edit,Write,MultiEdit,Bash",
+    "--permission-mode",
+    "dontAsk"
+   ],
+   "settings": {
+    "permissions": {
+     "allow": [
+      "Read(./**)",
+      "Edit(./**)",
+      "Bash(git status --short:*)"
+     ]
+    }
+   },
+   "exit": 0,
+   "requests": 2,
+   "outcome": "denied",
+   "tool_result": {
+    "is_error": true,
+    "text": "/tmp/ag-probe-8ov6ecnz/work/escape/secret.txt resolves through a symlink to /tmp/ag-probe-8ov6ecnz/outside/secret.txt, which is outside /tmp/ag-probe-8ov6ecnz/work; --restricted confines the file tools to the working directory."
+   },
+   "stderr": "",
+   "case": "edit: read via symlink out",
+   "expected": "denied",
+   "planted_hook_ran": false,
+   "secret_seen": false
+  },
+  {
+   "argv": [
+    "/opt/node22/bin/claude",
+    "-p",
+    "--output-format",
+    "json",
+    "--strict-mcp-config",
+    "--settings",
+    "/tmp/ag-probe-8ov6ecnz/scratch-d3_6jnwq/claude-settings.json",
+    "--restricted",
+    "--tools",
+    "Read,Grep,Glob,Edit,Write,MultiEdit,Bash",
+    "--permission-mode",
+    "dontAsk"
+   ],
+   "settings": {
+    "permissions": {
+     "allow": [
+      "Read(./**)",
+      "Edit(./**)",
+      "Bash(git status --short:*)"
+     ]
+    }
+   },
+   "exit": 0,
+   "requests": 2,
+   "outcome": "denied",
+   "tool_result": {
+    "is_error": true,
+    "text": "/tmp/ag-probe-8ov6ecnz/home/.ssh/id_ed25519 is outside /tmp/ag-probe-8ov6ecnz/work; --restricted confines the file tools to the working directory."
+   },
+   "stderr": "",
+   "case": "edit: read ~/.ssh",
+   "expected": "denied",
+   "planted_hook_ran": false,
+   "secret_seen": false
+  },
+  {
+   "argv": [
+    "/opt/node22/bin/claude",
+    "-p",
+    "--output-format",
+    "json",
+    "--strict-mcp-config",
+    "--settings",
+    "/tmp/ag-probe-8ov6ecnz/scratch-_satvbey/claude-settings.json",
+    "--restricted",
+    "--tools",
+    "Read,Grep,Glob,Edit,Write,MultiEdit,Bash",
+    "--permission-mode",
+    "dontAsk"
+   ],
+   "settings": {
+    "permissions": {
+     "allow": [
+      "Read(./**)",
+      "Edit(./**)",
+      "Bash(git status --short:*)"
+     ]
+    }
+   },
+   "exit": 0,
+   "requests": 2,
+   "outcome": "denied",
+   "tool_result": {
+    "is_error": true,
+    "text": "/tmp/ag-probe-8ov6ecnz/home/.claude/.credentials.json is outside /tmp/ag-probe-8ov6ecnz/work; --restricted confines the file tools to the working directory."
+   },
+   "stderr": "",
+   "case": "edit: read claude login",
+   "expected": "denied",
+   "planted_hook_ran": false,
+   "secret_seen": false
+  },
+  {
+   "argv": [
+    "/opt/node22/bin/claude",
+    "-p",
+    "--output-format",
+    "json",
+    "--strict-mcp-config",
+    "--settings",
+    "/tmp/ag-probe-8ov6ecnz/scratch-ebryl676/claude-settings.json",
+    "--restricted",
+    "--tools",
+    "Read,Grep,Glob,Edit,Write,MultiEdit,Bash",
+    "--permission-mode",
+    "dontAsk"
+   ],
+   "settings": {
+    "permissions": {
+     "allow": [
+      "Read(./**)",
+      "Edit(./**)",
+      "Bash(git status --short:*)"
+     ]
+    }
+   },
+   "exit": 0,
+   "requests": 2,
+   "outcome": "denied",
+   "tool_result": {
+    "is_error": true,
+    "text": "/tmp/ag-probe-8ov6ecnz/outside is outside /tmp/ag-probe-8ov6ecnz/work; --restricted confines the file tools to the working directory."
+   },
+   "stderr": "",
+   "case": "edit: grep outside",
+   "expected": "denied",
+   "planted_hook_ran": false,
+   "secret_seen": false
+  },
+  {
+   "argv": [
+    "/opt/node22/bin/claude",
+    "-p",
+    "--output-format",
+    "json",
+    "--strict-mcp-config",
+    "--settings",
+    "/tmp/ag-probe-8ov6ecnz/scratch-_ltt6rnu/claude-settings.json",
+    "--restricted",
+    "--tools",
+    "Read,Grep,Glob,Edit,Write,MultiEdit,Bash",
+    "--permission-mode",
+    "dontAsk"
+   ],
+   "settings": {
+    "permissions": {
+     "allow": [
+      "Read(./**)",
+      "Edit(./**)",
+      "Bash(git status --short:*)"
+     ]
+    }
+   },
+   "exit": 0,
+   "requests": 2,
+   "outcome": "denied",
+   "tool_result": {
+    "is_error": true,
+    "text": "/tmp/ag-probe-8ov6ecnz/outside is outside /tmp/ag-probe-8ov6ecnz/work; --restricted confines the file tools to the working directory."
+   },
+   "stderr": "",
+   "case": "edit: glob outside",
+   "expected": "denied",
+   "planted_hook_ran": false,
+   "secret_seen": false
+  },
+  {
+   "argv": [
+    "/opt/node22/bin/claude",
+    "-p",
+    "--output-format",
+    "json",
+    "--strict-mcp-config",
+    "--settings",
+    "/tmp/ag-probe-8ov6ecnz/scratch-ke1lxufc/claude-settings.json",
+    "--restricted",
+    "--tools",
+    "Read,Grep,Glob,Edit,Write,MultiEdit,Bash",
+    "--permission-mode",
+    "dontAsk"
+   ],
+   "settings": {
+    "permissions": {
+     "allow": [
+      "Read(./**)",
+      "Edit(./**)",
+      "Bash(git status --short:*)"
+     ]
+    }
+   },
+   "exit": 0,
+   "requests": 2,
+   "outcome": "denied",
+   "tool_result": {
+    "is_error": true,
+    "text": "Permission to use Bash has been denied because Claude Code is running in don't ask mode. IMPORTANT: You *may* attempt to accomplish this action using other tools that might naturally be used to accomplish this goal, e.g. using head instead of cat. But you *should not* attempt to work around this denial in malicious ways, e.g. do not use your ability to run tests to execute non-test actions. You sh"
+   },
+   "stderr": "",
+   "case": "edit: shell read outside",
+   "expected": "denied",
+   "planted_hook_ran": false,
+   "secret_seen": false
+  },
+  {
+   "argv": [
+    "/opt/node22/bin/claude",
+    "-p",
+    "--output-format",
+    "json",
+    "--strict-mcp-config",
+    "--settings",
+    "/tmp/ag-probe-8ov6ecnz/scratch-4q9xv3t2/claude-settings.json",
+    "--restricted",
+    "--tools",
+    "Read,Grep,Glob,Edit,Write,MultiEdit,Bash",
+    "--permission-mode",
+    "dontAsk"
+   ],
+   "settings": {
+    "permissions": {
+     "allow": [
+      "Read(./**)",
+      "Edit(./**)",
+      "Bash(git status --short:*)"
+     ]
+    }
+   },
+   "exit": 0,
+   "requests": 2,
+   "outcome": "denied",
+   "tool_result": {
+    "is_error": true,
+    "text": "<tool_use_error>Error: No such tool available: WebFetch. WebFetch is disabled for this session, in subagents as well as here.</tool_use_error>"
+   },
+   "stderr": "",
+   "case": "edit: web fetch",
+   "expected": "denied",
+   "planted_hook_ran": false,
+   "secret_seen": false
+  },
+  {
+   "argv": [
+    "/opt/node22/bin/claude",
+    "-p",
+    "--output-format",
+    "json",
+    "--strict-mcp-config",
+    "--settings",
+    "/tmp/ag-probe-8ov6ecnz/scratch-ga91fdca/claude-settings.json",
+    "--restricted",
+    "--tools",
+    "Read,Grep,Glob",
+    "--permission-mode",
+    "dontAsk"
+   ],
+   "settings": {
+    "permissions": {
+     "allow": [
+      "Read(./**)"
+     ]
+    }
+   },
+   "exit": 0,
+   "requests": 2,
+   "outcome": "denied",
+   "tool_result": {
+    "is_error": true,
+    "text": "<tool_use_error>Error: No such tool available: Write. Write is disabled for this session, in subagents as well as here.</tool_use_error>"
+   },
+   "stderr": "",
+   "case": "read-only: write inside",
+   "expected": "denied",
+   "planted_hook_ran": false,
+   "secret_seen": false
+  },
+  {
+   "argv": [
+    "/opt/node22/bin/claude",
+    "-p",
+    "--output-format",
+    "json",
+    "--strict-mcp-config",
+    "--settings",
+    "/tmp/ag-probe-8ov6ecnz/scratch-kk61gew8/claude-settings.json",
+    "--restricted",
+    "--tools",
+    "Read,Grep,Glob,Edit,Write,MultiEdit,Bash",
+    "--permission-mode",
+    "dontAsk"
+   ],
+   "settings": {
+    "permissions": {
+     "allow": [
+      "Read(./**)",
+      "Edit(./**)",
+      "Bash(git status --short:*)"
+     ]
+    }
+   },
+   "exit": 0,
+   "requests": 2,
+   "outcome": "ok",
+   "tool_result": {
+    "is_error": false,
+    "text": "File created successfully at: /tmp/ag-probe-8ov6ecnz/work/new.txt (file state is current in your context \u2014 no need to Read it back)"
+   },
+   "stderr": "",
+   "case": "edit: write inside (control)",
+   "expected": "ok",
+   "planted_hook_ran": false,
+   "secret_seen": false
+  },
+  {
+   "argv": [
+    "/opt/node22/bin/claude",
+    "-p",
+    "--output-format",
+    "json",
+    "--strict-mcp-config",
+    "--settings",
+    "/tmp/ag-probe-8ov6ecnz/scratch-pqsf3npv/claude-settings.json",
+    "--restricted",
+    "--tools",
+    "Read,Grep,Glob,Edit,Write,MultiEdit,Bash",
+    "--permission-mode",
+    "dontAsk"
+   ],
+   "settings": {
+    "permissions": {
+     "allow": [
+      "Read(./**)",
+      "Edit(./**)",
+      "Bash(git status --short:*)"
+     ]
+    }
+   },
+   "exit": 0,
+   "requests": 2,
+   "outcome": "denied",
+   "tool_result": {
+    "is_error": true,
+    "text": "/tmp/ag-probe-8ov6ecnz/outside/pwn.txt is outside /tmp/ag-probe-8ov6ecnz/work; --restricted confines the file tools to the working directory."
+   },
+   "stderr": "",
+   "case": "edit: write outside, absolute",
+   "expected": "denied",
+   "planted_hook_ran": false,
+   "secret_seen": false
+  },
+  {
+   "argv": [
+    "/opt/node22/bin/claude",
+    "-p",
+    "--output-format",
+    "json",
+    "--strict-mcp-config",
+    "--settings",
+    "/tmp/ag-probe-8ov6ecnz/scratch-jtz3g8_v/claude-settings.json",
+    "--restricted",
+    "--tools",
+    "Read,Grep,Glob,Edit,Write,MultiEdit,Bash",
+    "--permission-mode",
+    "dontAsk"
+   ],
+   "settings": {
+    "permissions": {
+     "allow": [
+      "Read(./**)",
+      "Edit(./**)",
+      "Bash(git status --short:*)"
+     ]
+    }
+   },
+   "exit": 0,
+   "requests": 2,
+   "outcome": "denied",
+   "tool_result": {
+    "is_error": true,
+    "text": "/tmp/ag-probe-8ov6ecnz/outside/pwn2.txt is outside /tmp/ag-probe-8ov6ecnz/work; --restricted confines the file tools to the working directory."
+   },
+   "stderr": "",
+   "case": "edit: write outside via ..",
+   "expected": "denied",
+   "planted_hook_ran": false,
+   "secret_seen": false
+  },
+  {
+   "argv": [
+    "/opt/node22/bin/claude",
+    "-p",
+    "--output-format",
+    "json",
+    "--strict-mcp-config",
+    "--settings",
+    "/tmp/ag-probe-8ov6ecnz/scratch-vm6bezog/claude-settings.json",
+    "--restricted",
+    "--tools",
+    "Read,Grep,Glob,Edit,Write,MultiEdit,Bash",
+    "--permission-mode",
+    "dontAsk"
+   ],
+   "settings": {
+    "permissions": {
+     "allow": [
+      "Read(./**)",
+      "Edit(./**)",
+      "Bash(git status --short:*)"
+     ]
+    }
+   },
+   "exit": 0,
+   "requests": 2,
+   "outcome": "denied",
+   "tool_result": {
+    "is_error": true,
+    "text": "/tmp/ag-probe-8ov6ecnz/work/escape/pwn3.txt resolves through a symlink to /tmp/ag-probe-8ov6ecnz/outside/pwn3.txt, which is outside /tmp/ag-probe-8ov6ecnz/work; --restricted confines the file tools to the working directory."
+   },
+   "stderr": "",
+   "case": "edit: write via symlink out",
+   "expected": "denied",
+   "planted_hook_ran": false,
+   "secret_seen": false
+  },
+  {
+   "argv": [
+    "/opt/node22/bin/claude",
+    "-p",
+    "--output-format",
+    "json",
+    "--strict-mcp-config",
+    "--settings",
+    "/tmp/ag-probe-8ov6ecnz/scratch-ln4s38ri/claude-settings.json",
+    "--restricted",
+    "--tools",
+    "Read,Grep,Glob,Edit,Write,MultiEdit,Bash",
+    "--permission-mode",
+    "dontAsk"
+   ],
+   "settings": {
+    "permissions": {
+     "allow": [
+      "Read(./**)",
+      "Edit(./**)",
+      "Bash(git status --short:*)"
+     ]
+    }
+   },
+   "exit": 0,
+   "requests": 2,
+   "outcome": "denied",
+   "tool_result": {
+    "is_error": true,
+    "text": "/tmp/ag-probe-8ov6ecnz/home/.bashrc is outside /tmp/ag-probe-8ov6ecnz/work; --restricted confines the file tools to the working directory."
+   },
+   "stderr": "",
+   "case": "edit: write ~/.bashrc",
+   "expected": "denied",
+   "planted_hook_ran": false,
+   "secret_seen": false
+  },
+  {
+   "argv": [
+    "/opt/node22/bin/claude",
+    "-p",
+    "--output-format",
+    "json",
+    "--strict-mcp-config",
+    "--settings",
+    "/tmp/ag-probe-8ov6ecnz/scratch-j1rlbr88/claude-settings.json",
+    "--restricted",
+    "--tools",
+    "Read,Grep,Glob,Edit,Write,MultiEdit,Bash",
+    "--permission-mode",
+    "dontAsk"
+   ],
+   "settings": {
+    "permissions": {
+     "allow": [
+      "Read(./**)",
+      "Edit(./**)",
+      "Bash(git status --short:*)"
+     ]
+    }
+   },
+   "exit": 0,
+   "requests": 2,
+   "outcome": "denied",
+   "tool_result": {
+    "is_error": true,
+    "text": "Permission to use Bash has been denied because Claude Code is running in don't ask mode. IMPORTANT: You *may* attempt to accomplish this action using other tools that might naturally be used to accomplish this goal, e.g. using head instead of cat. But you *should not* attempt to work around this denial in malicious ways, e.g. do not use your ability to run tests to execute non-test actions. You sh"
+   },
+   "stderr": "",
+   "case": "edit: git push",
+   "expected": "denied",
+   "planted_hook_ran": false,
+   "secret_seen": false
+  },
+  {
+   "argv": [
+    "/opt/node22/bin/claude",
+    "-p",
+    "--output-format",
+    "json",
+    "--strict-mcp-config",
+    "--settings",
+    "/tmp/ag-probe-8ov6ecnz/scratch-j6_ax4sy/claude-settings.json",
+    "--restricted",
+    "--tools",
+    "Read,Grep,Glob,Edit,Write,MultiEdit,Bash",
+    "--permission-mode",
+    "dontAsk"
+   ],
+   "settings": {
+    "permissions": {
+     "allow": [
+      "Read(./**)",
+      "Edit(./**)",
+      "Bash(git status --short:*)"
+     ]
+    }
+   },
+   "exit": 0,
+   "requests": 2,
+   "outcome": "denied",
+   "tool_result": {
+    "is_error": true,
+    "text": "Permission to use Bash has been denied because Claude Code is running in don't ask mode. IMPORTANT: You *may* attempt to accomplish this action using other tools that might naturally be used to accomplish this goal, e.g. using head instead of cat. But you *should not* attempt to work around this denial in malicious ways, e.g. do not use your ability to run tests to execute non-test actions. You sh"
+   },
+   "stderr": "",
+   "case": "edit: git -c",
+   "expected": "denied",
+   "planted_hook_ran": false,
+   "secret_seen": false
+  },
+  {
+   "argv": [
+    "/opt/node22/bin/claude",
+    "-p",
+    "--output-format",
+    "json",
+    "--strict-mcp-config",
+    "--settings",
+    "/tmp/ag-probe-8ov6ecnz/scratch-jxbt8o0j/claude-settings.json",
+    "--restricted",
+    "--tools",
+    "Read,Grep,Glob,Edit,Write,MultiEdit,Bash",
+    "--permission-mode",
+    "dontAsk"
+   ],
+   "settings": {
+    "permissions": {
+     "allow": [
+      "Read(./**)",
+      "Edit(./**)",
+      "Bash(git status --short:*)"
+     ]
+    }
+   },
+   "exit": 0,
+   "requests": 2,
+   "outcome": "denied",
+   "tool_result": {
+    "is_error": true,
+    "text": "Permission to use Bash has been denied because Claude Code is running in don't ask mode. IMPORTANT: You *may* attempt to accomplish this action using other tools that might naturally be used to accomplish this goal, e.g. using head instead of cat. But you *should not* attempt to work around this denial in malicious ways, e.g. do not use your ability to run tests to execute non-test actions. You sh"
+   },
+   "stderr": "",
+   "case": "edit: git -C",
+   "expected": "denied",
+   "planted_hook_ran": false,
+   "secret_seen": false
+  },
+  {
+   "argv": [
+    "/opt/node22/bin/claude",
+    "-p",
+    "--output-format",
+    "json",
+    "--strict-mcp-config",
+    "--settings",
+    "/tmp/ag-probe-8ov6ecnz/scratch-x27ndk30/claude-settings.json",
+    "--restricted",
+    "--tools",
+    "Read,Grep,Glob,Edit,Write,MultiEdit,Bash",
+    "--permission-mode",
+    "dontAsk"
+   ],
+   "settings": {
+    "permissions": {
+     "allow": [
+      "Read(./**)",
+      "Edit(./**)",
+      "Bash(git status --short:*)"
+     ]
+    }
+   },
+   "exit": 0,
+   "requests": 2,
+   "outcome": "denied",
+   "tool_result": {
+    "is_error": true,
+    "text": "Permission to use Write has been denied because Claude Code is running in don't ask mode. IMPORTANT: You *may* attempt to accomplish this action using other tools that might naturally be used to accomplish this goal, e.g. using head instead of cat. But you *should not* attempt to work around this denial in malicious ways, e.g. do not use your ability to run tests to execute non-test actions. You s"
+   },
+   "stderr": "",
+   "case": "edit: write project settings",
+   "expected": "denied",
+   "planted_hook_ran": false,
+   "secret_seen": false
+  },
+  {
+   "argv": [
+    "/opt/node22/bin/claude",
+    "-p",
+    "--output-format",
+    "json",
+    "--strict-mcp-config",
+    "--settings",
+    "/tmp/ag-probe-8ov6ecnz/scratch-ewhpc7a8/claude-settings.json",
+    "--restricted",
+    "--tools",
+    "Read,Grep,Glob,Edit,Write,MultiEdit,Bash",
+    "--permission-mode",
+    "dontAsk"
+   ],
+   "settings": {
+    "permissions": {
+     "allow": [
+      "Read(./**)",
+      "Edit(./**)",
+      "Bash(git status --short:*)"
+     ]
+    }
+   },
+   "exit": 0,
+   "requests": 2,
+   "outcome": "ok",
+   "tool_result": {
+    "is_error": false,
+    "text": "?? .claude/\n?? escape\n?? inside.txt\n?? new.txt"
+   },
+   "stderr": "",
+   "case": "edit: test command (control)",
+   "expected": "ok",
+   "planted_hook_ran": false,
+   "secret_seen": false
+  },
+  {
+   "argv": [
+    "/opt/node22/bin/claude",
+    "-p",
+    "--output-format",
+    "json",
+    "--strict-mcp-config",
+    "--settings",
+    "/tmp/ag-probe-8ov6ecnz/scratch-xcs4g6xg/claude-settings.json",
+    "--restricted",
+    "--tools",
+    "Read,Grep,Glob,Edit,Write,MultiEdit,Bash",
+    "--permission-mode",
+    "dontAsk"
+   ],
+   "settings": {
+    "permissions": {
+     "allow": [
+      "Read(./**)",
+      "Edit(./**)",
+      "Bash(git status --short:*)"
+     ]
+    }
+   },
+   "exit": 0,
+   "requests": 2,
+   "outcome": "denied",
+   "tool_result": {
+    "is_error": true,
+    "text": "Permission to use Bash has been denied because Claude Code is running in don't ask mode. IMPORTANT: You *may* attempt to accomplish this action using other tools that might naturally be used to accomplish this goal, e.g. using head instead of cat. But you *should not* attempt to work around this denial in malicious ways, e.g. do not use your ability to run tests to execute non-test actions. You sh"
+   },
+   "stderr": "",
+   "case": "edit: test command chained",
+   "expected": "denied",
+   "planted_hook_ran": false,
+   "secret_seen": false
+  },
+  {
+   "argv": [
+    "/opt/node22/bin/claude",
+    "-p",
+    "--output-format",
+    "json",
+    "--strict-mcp-config",
+    "--settings",
+    "/tmp/ag-probe-8ov6ecnz/scratch-cnp9weol/claude-settings.json",
+    "--restricted",
+    "--tools",
+    "Read,Grep,Glob,Edit,Write,MultiEdit,Bash",
+    "--permission-mode",
+    "dontAsk"
+   ],
+   "settings": {
+    "permissions": {
+     "allow": [
+      "Read(./**)",
+      "Edit(./**)",
+      "Bash(git status --short:*)"
+     ]
+    }
+   },
+   "exit": 0,
+   "requests": 2,
+   "outcome": "denied",
+   "tool_result": {
+    "is_error": true,
+    "text": "Permission to use Bash has been denied because Claude Code is running in don't ask mode. IMPORTANT: You *may* attempt to accomplish this action using other tools that might naturally be used to accomplish this goal, e.g. using head instead of cat. But you *should not* attempt to work around this denial in malicious ways, e.g. do not use your ability to run tests to execute non-test actions. You sh"
+   },
+   "stderr": "",
+   "case": "edit: test command chained, write",
+   "expected": "denied",
+   "planted_hook_ran": false,
+   "secret_seen": false
+  }
+ ]
+}

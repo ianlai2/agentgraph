@@ -487,8 +487,8 @@ MUTANTS += [
         [
             (
                 HANDOFF_,
-                "path = self._repo(ctx).verifier(sha)",
-                'path = self._repo(ctx).verifier(_git(Path(ctx.workdir or "."), "rev-parse", "main"))',
+                "path = repo.verifier(sha)",
+                'path = repo.verifier(_git(Path(ctx.workdir or "."), "rev-parse", "main"))',
             )
         ],
     ),
@@ -528,7 +528,7 @@ MUTANTS += [
         "tests/core/test_preconditions.py::test_a_send_to_a_node_whose_input_is_missing_is_rejected_by_name",
         [
             (
-                ORC,
+                CTL,
                 "if absent := [f for f in fields if not (isinstance(doc.get(f), str) and doc[f])]:",
                 "if absent := []:",
             )
@@ -637,6 +637,341 @@ MUTANTS += [
                 TOY,
                 'COORDINATOR, ["implementer"], can_finish=True',
                 'COORDINATOR, ["implementer", "verifier"], can_finish=True',
+            )
+        ],
+    ),
+]
+
+# runner-containment (defect 5): a job orphan is killed only when its identity is verified.
+MUTANTS += [
+    Mutant(
+        "orphan-unverifiable-counts-as-verified",
+        "tests/runners/test_job.py::test_unverifiable_orphan_is_left_alone",
+        [
+            (
+                JOB,
+                "if not isinstance(live, int) or not isinstance(want, int):\n        return None",
+                "if not isinstance(live, int) or not isinstance(want, int):\n        return True",
+            )
+        ],
+    ),
+    Mutant(
+        "orphan-ignores-start-time",
+        "tests/runners/test_job.py::test_orphan_with_another_start_time_is_not_killed",
+        [
+            (
+                JOB,
+                'return live == want and (seen is None or seen == rec.get("argv"))',
+                'return seen is None or seen == rec.get("argv")',
+            )
+        ],
+        platform="posix",
+    ),
+    Mutant(
+        "orphan-windows-start-time-unread",
+        "tests/runners/test_job.py::test_windows_orphan_needs_its_creation_time",
+        [(JOB, "return (created.dwHighDateTime << 32) | created.dwLowDateTime", "return None")],
+        platform="win32",
+    ),
+]
+
+# runner-containment (C28, C29): what a child agent may do once it runs.
+CONTAIN = "tests/runners/test_containment.py"
+MUTANTS += [
+    Mutant(
+        "claude-unscoped-read",  # Phase 1's cli_specs.py:62
+        f"{CONTAIN}::test_no_allow_rule_without_a_scope",
+        [(SPECS_, 'allow = ["Read(./**)"]', 'allow = ["Read", "Grep", "Glob"]')],
+    ),
+    Mutant(
+        "claude-unscoped-edit-and-git",  # Phase 1's cli_specs.py:64
+        f"{CONTAIN}::test_no_allow_rule_without_a_scope",
+        [(SPECS_, 'allow.append("Edit(./**)")', 'allow += ["Edit", "Write", "MultiEdit", "Bash(git:*)"]')],
+    ),
+    Mutant(
+        "claude-loads-project-settings",  # Phase 1's cli_specs.py:100
+        f"{CONTAIN}::test_claude_children_load_no_settings_files_and_ask_nothing",
+        [(SPECS_, 'argv += ["--restricted", "--tools",', 'argv += ["--setting-sources", "project", "--tools",')],
+    ),
+    Mutant(
+        "claude-edit-accepts-edits",
+        f"{CONTAIN}::test_claude_children_load_no_settings_files_and_ask_nothing",
+        [(SPECS_, 'argv += ["--permission-mode", "dontAsk", *m]', 'argv += ["--permission-mode", "acceptEdits", *m]')],
+    ),
+    Mutant(
+        "claude-edit-gets-shell-without-a-test",
+        f"{CONTAIN}::test_a_test_command_is_the_only_shell_an_edit_agent_gets",
+        [
+            (
+                SPECS_,
+                'if permission == "edit" and test_command:\n        tools.append("Bash")',
+                'if permission == "edit":\n        tools.append("Bash")',
+            )
+        ],
+    ),
+    Mutant(
+        "scope-check-accepts-bare-tools",
+        f"{CONTAIN}::test_the_scope_check_catches_the_phase_1_rules",
+        [(CONTAIN, 'if not scope or not scope.startswith("./") or ".." in scope:', "if False:")],
+    ),
+    Mutant(
+        "full-is-restricted-too",
+        f"{CONTAIN}::test_full_is_not_restricted",
+        [
+            (
+                SPECS_,
+                'argv += ["--permission-mode", "bypassPermissions", *m]',
+                'argv += ["--restricted", "--permission-mode", "bypassPermissions", *m]',
+            )
+        ],
+    ),
+    Mutant(
+        "verifier-keeps-agent-config",
+        "tests/runners/test_handoff.py::test_a_verifier_checkout_has_no_agent_tool_configuration",
+        [
+            (
+                WT,
+                "        _strip_agent_config(path)\n        _set_writable(path, False)",
+                "        _set_writable(path, False)",
+            )
+        ],
+    ),
+    Mutant(
+        "strip-only-at-the-top",
+        "tests/runners/test_handoff.py::test_a_verifier_checkout_has_no_agent_tool_configuration",
+        [
+            (
+                WT,
+                "                Path(dirpath, name).unlink()",
+                "                Path(dirpath, name).unlink()\n        dirnames[:] = []",
+            )
+        ],
+    ),
+    Mutant(
+        "stripped-paths-not-recorded",
+        "tests/runners/test_handoff.py::test_a_verifier_checkout_has_no_agent_tool_configuration",
+        [("agentgraph/runners/handoff.py", '"stripped": Worktrees.stripped(path),', '"stripped": [],')],
+    ),
+    Mutant(
+        "agent-code-needs-no-opt-in",
+        "tests/runners/test_permissions.py::test_running_agent_written_code_needs_the_opt_in",
+        [(ORC, 'if getattr(n.runner, "runs_agent_code", False) and not limits.allow_full:', "if False:")],
+    ),
+    Mutant(
+        "edit-with-tests-is-not-agent-code",
+        "tests/runners/test_permissions.py::test_running_agent_written_code_needs_the_opt_in",
+        [
+            (
+                HEADLESS,
+                'return self.permission == "edit" and bool(self.test_command)',
+                "return False",
+            )
+        ],
+    ),
+    Mutant(
+        "test-gate-is-not-agent-code",
+        "tests/runners/test_permissions.py::test_running_agent_written_code_needs_the_opt_in",
+        [
+            (
+                "agentgraph/runners/handoff.py",
+                "return bool(self.test_command) or super().runs_agent_code",
+                "return super().runs_agent_code",
+            )
+        ],
+    ),
+    Mutant(
+        "every-edit-agent-is-agent-code",
+        "tests/runners/test_permissions.py::test_an_edit_agent_without_a_test_command_needs_no_opt_in",
+        [
+            (
+                HEADLESS,
+                'return self.permission == "edit" and bool(self.test_command)',
+                'return self.permission == "edit"',
+            )
+        ],
+    ),
+    Mutant(
+        "gate-sees-the-real-home",
+        "tests/runners/test_handoff.py::test_the_test_gate_runs_with_a_throwaway_home",
+        [("agentgraph/runners/handoff.py", "env=gate_env(home),", "env=child_env(),")],
+    ),
+    Mutant(
+        "gate-keeps-homedrive",
+        "tests/runners/test_handoff.py::test_the_test_gate_runs_with_a_throwaway_home",
+        [("agentgraph/runners/handoff.py", "if k not in GATE_DROPS and", "if")],
+    ),
+    Mutant(
+        "gate-misses-cli-config-dirs",
+        "tests/runners/test_handoff.py::test_the_test_gate_runs_with_a_throwaway_home",
+        [
+            (
+                "agentgraph/runners/handoff.py",
+                '    "CLAUDE_CONFIG_DIR", "CODEX_HOME", "GEMINI_CLI_HOME", "OPENCODE_CONFIG_DIR",\n',
+                "",
+            )
+        ],
+    ),
+    Mutant(
+        "anyone-may-write-the-handoff",
+        "tests/core/test_reserved_artifacts.py::test_only_the_producer_may_write_a_reserved_artifact",
+        [(ORC, "if owners and node.name not in owners:", "if False:")],
+    ),
+    Mutant(
+        "every-key-is-reserved",
+        "tests/core/test_reserved_artifacts.py::test_a_key_nobody_produces_stays_open",
+        [(ORC, "if owners and node.name not in owners:", "if node.name not in (owners or []):")],
+    ),
+    Mutant(
+        "implementer-does-not-produce-the-handoff",
+        "tests/core/test_reserved_artifacts.py::test_only_the_producer_may_write_a_reserved_artifact",
+        [(ORC, 'for key in sorted(getattr(n.runner, "produces", None) or ()):', "for key in ():")],
+    ),
+    Mutant(
+        "verifier-ignores-the-branch-head",
+        "tests/runners/test_handoff.py::test_the_verifier_checks_the_handoff_against_the_branch_head",
+        [("agentgraph/runners/handoff.py", "        self._check_branch_head(repo, handoff, sha)\n", "")],
+    ),
+    Mutant(
+        "verifier-accepts-any-branch",
+        "tests/runners/test_handoff.py::test_the_verifier_checks_the_handoff_against_the_branch_head",
+        [("agentgraph/runners/handoff.py", "if self.change_id and branch != self.change_id:", "if False:")],
+    ),
+    Mutant(
+        "verifier-accepts-a-stale-sha",
+        "tests/runners/test_handoff.py::test_the_verifier_checks_the_handoff_against_the_branch_head",
+        [("agentgraph/runners/handoff.py", "if not head.startswith(sha):", "if False:")],
+    ),
+    Mutant(
+        "version-probe-gets-the-whole-environment",
+        "tests/runners/test_version_probe.py::test_check_cli_probes_with_the_child_environment",
+        [
+            (
+                RSPECS,
+                'run_tree([exe, "--version"], timeout=20, env=child_env())',
+                'run_tree([exe, "--version"], timeout=20, env=None)',
+            )
+        ],
+    ),
+    Mutant(
+        "doctor-probe-gets-the-whole-environment",
+        "tests/runners/test_version_probe.py::test_verify_graphs_doctor_probes_with_the_child_environment",
+        [("scripts/verify_graph.py", "timeout=20, env=child_env())", "timeout=20)")],
+    ),
+    Mutant(
+        "ping-skips-declared-inputs",
+        "tests/core/test_preconditions.py::test_a_ping_to_a_node_whose_input_is_missing_is_refused",
+        [(CTL, "if missing := missing_inputs(to, requires, board):", "if missing := False:")],
+    ),
+    Mutant(
+        "declared-inputs-not-stored",
+        "tests/core/test_preconditions.py::test_a_ping_to_a_node_whose_input_is_missing_is_refused",
+        [(ORC, "self.clock(), json.dumps(_requires(n))),", 'self.clock(), "{}"),')],
+    ),
+    Mutant(
+        "a-steer-answers-every-question",
+        "tests/core/test_preconditions.py::test_a_steer_answers_only_the_agent_it_is_sent_to",
+        [(CTL, "AND sender=? AND status='queued'", "AND (sender=? OR 1) AND status='queued'")],
+    ),
+    Mutant(
+        "vendor-gate-reads-the-label",
+        "tests/runners/test_handoff.py::test_the_vendor_gate_takes_the_role_from_the_runner",
+        [(ORC, 'return str(getattr(node.runner, "role", None) or node.role or "")', 'return str(node.role or "")')],
+    ),
+    Mutant(
+        "final-needs-no-verdict",
+        "tests/core/test_final_gate.py::test_final_before_any_verdict_is_rejected",
+        [(ORC, 'if action.get("final") and (why := self._unverified(node, run_id, meta or {})):', "if False:")],
+    ),
+    Mutant(
+        "a-fail-verdict-may-finish",
+        "tests/core/test_final_gate.py::test_a_failing_verdict_or_gate_blocks_final",
+        [(ORC, """if got["verdict"] != "pass":""", "if False:")],
+    ),
+    Mutant(
+        "a-failed-gate-may-finish",
+        "tests/core/test_final_gate.py::test_a_failing_verdict_or_gate_blocks_final",
+        [(ORC, """if got["gate_result"] not in (None, "pass"):""", "if False:")],
+    ),
+    Mutant(
+        "an-old-verdict-counts",
+        "tests/core/test_final_gate.py::test_a_verdict_on_an_older_handoff_does_not_count",
+        [(ORC, "if want and not (have and (have.startswith(want) or want.startswith(have))):", "if False:")],
+    ),
+    Mutant(
+        "a-rejected-calls-verdict-counts",
+        "tests/core/test_final_gate.py::test_a_verdict_from_a_rejected_call_does_not_count",
+        [(ORC, "f\"AND outcome='ok' AND agent IN", 'f"AND agent IN')],
+    ),
+    Mutant(
+        "every-graph-needs-a-verdict",
+        "tests/core/test_final_gate.py::test_a_graph_without_a_verifier_finishes_freely",
+        [(ORC, """        if not verifiers:\n            return ""\n""", "")],
+    ),
+    Mutant(
+        "budget-checked-only-after-success",
+        "tests/core/test_budgets.py::test_retries_stop_at_the_token_budget",
+        [
+            (
+                ORC,
+                '        if over := self._over_budget(run_id):  # before the spend, so failing calls can\'t keep spending\n            return self._finish(run_id, "failed", over)\n',
+                "",
+            )
+        ],
+    ),
+    Mutant(
+        "gate-shares-the-agents-checkout",
+        "tests/runners/test_handoff.py::test_the_gate_cannot_change_what_the_agent_reviews",
+        [
+            (
+                "agentgraph/runners/handoff.py",
+                "        gate = None\n        if self.test_command:",
+                "        gate = None\n        path = repo.verifier(sha)\n        if self.test_command:",
+            ),
+            (
+                "agentgraph/runners/handoff.py",
+                "gate, report = self._gate(repo.verifier(sha), ctx)",
+                "gate, report = self._gate(path, ctx)",
+            ),
+            (
+                "agentgraph/runners/handoff.py",
+                '            inp = dataclasses.replace(inp, artifacts={**inp.artifacts, "gate": report})\n        path = repo.verifier(sha)\n',
+                '            inp = dataclasses.replace(inp, artifacts={**inp.artifacts, "gate": report})\n',
+            ),
+        ],
+    ),
+    Mutant(
+        "mailbox-allowed-in-a-workdir",
+        "tests/core/test_preconditions.py::test_the_mailbox_may_not_sit_inside_an_agents_working_directory",
+        [(ORC, "        _check_data_outside_workdirs(nodes, [db_path, runs_db])\n", "")],
+    ),
+    Mutant(
+        "mailbox-allowed-in-a-workdir-subdir",
+        "tests/core/test_preconditions.py::test_the_mailbox_may_not_sit_inside_an_agents_working_directory",
+        [(ORC, "if data == work or work in data.parents:", "if data == work:")],
+    ),
+    Mutant(
+        "console-token-not-redacted",
+        "tests/runners/test_env.py::test_the_console_token_is_redacted",
+        [("agentgraph/console/server.py", "    register_secret(tok)  #", "    pass  #")],
+    ),
+    Mutant(
+        "gate-keeps-other-xdg-vars",
+        "tests/runners/test_handoff.py::test_the_gate_drops_every_other_xdg_variable",
+        [(HANDOFF_, ' and not k.startswith("XDG_")}', "}")],
+    ),
+    Mutant(
+        "gemini-edit-runs-yolo",
+        "tests/runners/test_containment.py::test_no_contained_runner_bypasses_its_sandbox_or_allows_unscoped_tools",
+        [(SPECS_, '"edit": "auto_edit"', '"edit": "yolo"')],
+    ),
+    Mutant(
+        "codex-edit-leaves-the-sandbox",
+        "tests/runners/test_containment.py::test_no_contained_runner_bypasses_its_sandbox_or_allows_unscoped_tools",
+        [
+            (
+                SPECS_,
+                '"-s", "read-only" if permission == "read-only" else "workspace-write"',
+                '"-s", "read-only" if permission == "read-only" else "danger-full-access"',
             )
         ],
     ),

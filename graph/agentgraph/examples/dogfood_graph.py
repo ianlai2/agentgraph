@@ -2,7 +2,7 @@
 
     git clone <this repo> /tmp/dogfood
     DOGFOOD_WORKDIR=/tmp/dogfood uv run graph --db /tmp/dogfood-db/mailbox.db serve \
-        --graph agentgraph.examples.dogfood_graph:graph --allow-same-vendor --max-calls 12 --port 0
+        --graph agentgraph.examples.dogfood_graph:graph --allow-same-vendor --allow-full --max-calls 12 --port 0
     uv run graph --db /tmp/dogfood-db/mailbox.db start --goal "$(python -m agentgraph.examples.dogfood_graph goal)" \
         --entry coordinator
 

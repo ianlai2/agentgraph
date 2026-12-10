@@ -16,8 +16,9 @@ defaults (Superpowers says so itself).
   ruff, pyright, import-linter). The product lives in `graph/`, which is
   self-contained so it can be vendored.
 - **Install:** `cd graph && uv sync --locked`
-- **Test (all):** `graph/scripts/check.sh` (ruff, format, pyright, import-linter,
-  pytest, named mutants), then `uv run --project graph --with pyyaml==6.0.2 pytest tests/repo`
+- **Test (all):** `scripts/check-all.sh`, which runs `graph/scripts/check.sh` (ruff,
+  format, pyright, import-linter, pytest, named mutants) and then
+  `uv run --project graph --with pyyaml==6.0.2 pytest tests/repo`. CI runs both, so run both before a push.
 - **Test (one file):** `cd graph && uv run pytest tests/core/test_leases.py`
 - **Lint / typecheck:** `cd graph && uv run ruff check . && uv run ruff format --check . && uv run pyright && uv run lint-imports`
 - **Build / run:** `cd graph && uv run graph serve` (console on
@@ -53,9 +54,16 @@ node (path from the repo root), `ruff:` a lint rule in `graph/pyproject.toml`,
 | A verifier uses a different vendor from the implementer it checks | `test:graph/tests/core/test_vendor_gate.py::test_same_vendor_verifier_refused` |
 | Questions to the human are only ever answered by a human | `test:graph/tests/core/test_human_gate.py::test_question_to_human_is_never_claimed_by_an_agent` |
 | A stale worker cannot complete work it lost the lease on | `test:graph/tests/core/test_leases.py::test_stale_worker_cannot_complete_reclaimed_work` |
-| Runs stop at their budgets | `test:graph/tests/core/test_budgets.py::test_call_budget`; `test:graph/tests/core/test_budgets.py::test_gpu_hours_budget` |
+| Runs stop at their budgets, checked before every call | `test:graph/tests/core/test_budgets.py::test_call_budget`; `test:graph/tests/core/test_budgets.py::test_gpu_hours_budget`; `test:graph/tests/core/test_budgets.py::test_retries_stop_at_the_token_budget` |
 | An agent is never messaged or called without the input it declares (a verifier needs a `handoff`); a missing input is never retried and spends no call | `test:graph/tests/core/test_preconditions.py::test_a_send_to_a_node_whose_input_is_missing_is_rejected_by_name`; `test:graph/tests/core/test_preconditions.py::test_a_node_is_never_invoked_without_its_input_and_no_call_is_spent`; `test:graph/tests/core/test_preconditions.py::test_a_runner_that_finds_its_input_missing_is_not_retried`; `test:graph/tests/runners/test_handoff.py::test_the_verifier_declares_the_handoff_it_needs` |
 | A verifier sees exactly the handed-off commit, read-only | `test:graph/tests/runners/test_worktree.py::test_verifier_sees_exactly_the_handed_off_sha` |
+| A child agent reads and edits only its working directory; every allow rule has a path or subcommand scope; no contained runner bypasses its sandbox; `edit` gets no git | `test:graph/tests/runners/test_containment.py::test_no_allow_rule_without_a_scope`; `test:graph/tests/runners/test_containment.py::test_an_edit_agent_gets_no_git`; `test:graph/tests/runners/test_containment.py::test_no_contained_runner_bypasses_its_sandbox_or_allows_unscoped_tools`; `script:graph/scripts/containment_probe.py` |
+| A child agent loads no settings, hooks or MCP config from its checkout; a verifier's checkout has none | `test:graph/tests/runners/test_containment.py::test_claude_children_load_no_settings_files_and_ask_nothing`; `test:graph/tests/runners/test_handoff.py::test_a_verifier_checkout_has_no_agent_tool_configuration` |
+| Running agent-written code (a test command or test gate) needs `--allow-full`; the gate gets a throwaway home | `test:graph/tests/runners/test_permissions.py::test_running_agent_written_code_needs_the_opt_in`; `test:graph/tests/runners/test_handoff.py::test_the_test_gate_runs_with_a_throwaway_home` |
+| Only the implementer handoff writes `handoff`, and the verifier checks it is the branch head | `test:graph/tests/core/test_reserved_artifacts.py::test_only_the_producer_may_write_a_reserved_artifact`; `test:graph/tests/runners/test_handoff.py::test_the_verifier_checks_the_handoff_against_the_branch_head` |
+| A run with a verifier ends only on a passing verdict, from an applied call, for the current handoff | `test:graph/tests/core/test_final_gate.py::test_final_before_any_verdict_is_rejected`; `test:graph/tests/core/test_final_gate.py::test_a_failing_verdict_or_gate_blocks_final`; `test:graph/tests/core/test_final_gate.py::test_a_verdict_from_a_rejected_call_does_not_count` |
+| An orphaned job is killed only when it is provably the recorded process | `test:graph/tests/runners/test_job.py::test_unverifiable_orphan_is_left_alone` |
+| Every mutant's anchor exists exactly once | `test:graph/tests/test_prove_tests.py::test_every_mutant_target_occurs_exactly_once` |
 | `features/` maps every spec requirement to code and tests | `test:tests/repo/test_features_map.py::test_every_requirement_is_mapped` |
 | Skill copies for each harness are real files with the same content | `test:tests/repo/test_skills.py::test_skill_copies_are_identical_real_files` |
 | OpenSpec changes and specs validate | `ci:openspec` |

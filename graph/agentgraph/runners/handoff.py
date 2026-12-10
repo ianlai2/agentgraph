@@ -24,6 +24,7 @@ import dataclasses
 import json
 import os
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -31,7 +32,7 @@ from agentgraph.core.types import AgentInput, InvalidAction, PreconditionMissing
 
 from .env import child_env, redact
 from .procs import run_tree
-from .worktree import SHA, Worktrees
+from .worktree import CHANGE_ID, SHA, Worktrees
 
 HANDOFF = "handoff"
 VERDICT = "verdict"
@@ -47,6 +48,26 @@ def _git(cwd: Path, *args: str, env: dict[str, str] | None = None) -> str:
     return res.stdout.strip()
 
 
+# Where a process finds your home, logins and config by default. The gate points each at a throwaway
+# directory (D3). Mitigation, not containment: absolute paths still open; hence the --allow-full gate.
+GATE_HOMES = (
+    "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
+    "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME",
+    "CLAUDE_CONFIG_DIR", "CODEX_HOME", "GEMINI_CLI_HOME", "OPENCODE_CONFIG_DIR",
+)  # fmt: skip
+GATE_DROPS = ("HOMEDRIVE", "HOMEPATH")  # Windows builds a home from these when USERPROFILE is unset
+
+
+def gate_env(home: str) -> dict[str, str]:
+    """The test gate's environment: the child allowlist, with every home and CLI config dir throwaway and
+    no other `XDG_*` (they name config dirs, data dirs and the runtime dir with your sockets)."""
+    env = {k: v for k, v in child_env().items() if k not in GATE_DROPS and not k.startswith("XDG_")}
+    for var in GATE_HOMES:
+        env[var] = str(Path(home, var.lower()))
+        Path(env[var]).mkdir()
+    return env
+
+
 class _Wrapper:
     def __init__(self, inner: Any):
         self.inner = inner
@@ -57,6 +78,10 @@ class _Wrapper:
     def command(self, ctx: RunContext, scratch: str):
         return self.inner.command(ctx, scratch)
 
+    @property
+    def runs_agent_code(self) -> bool:
+        return bool(getattr(self.inner, "runs_agent_code", False))
+
     @staticmethod
     def _repo(ctx: RunContext) -> Worktrees:
         if not ctx.workdir:
@@ -65,6 +90,9 @@ class _Wrapper:
 
 
 class ImplementerHandoff(_Wrapper):
+    produces: frozenset[str] = frozenset({HANDOFF})  # only this wrapper writes the handoff (defect 6)
+    role = "implementer"  # read by the vendor gate, whatever the node is labelled (risk 8)
+
     def __init__(self, inner: Any, change_id: str):
         super().__init__(inner)
         self.change_id = change_id
@@ -90,26 +118,65 @@ class ImplementerHandoff(_Wrapper):
 class VerifierHandoff(_Wrapper):
     # Read by the orchestrator: no send to this agent, and no call of it, without a handoff (C23).
     requires: dict[str, list[str]] = {HANDOFF: ["branch", "sha"]}  # noqa: RUF012 - read-only class data
+    produces: frozenset[str] = frozenset({VERDICT})
+    role = "verifier"
 
-    def __init__(self, inner: Any, test_command: list[str] | None = None, test_timeout: float = 300.0):
+    def __init__(
+        self,
+        inner: Any,
+        test_command: list[str] | None = None,
+        test_timeout: float = 300.0,
+        change_id: str | None = None,
+    ):
         super().__init__(inner)
         self.test_command, self.test_timeout = test_command, test_timeout
+        self.change_id = change_id  # when set, the handoff must name this change's branch
+
+    @property
+    def runs_agent_code(self) -> bool:
+        """The test gate runs the implementer's commit: its conftest, tests and imports (D3)."""
+        return bool(self.test_command) or super().runs_agent_code
 
     def _gate(self, path: Path, ctx: RunContext) -> tuple[str, str]:
         """Run the test command in the checkout. Returns (pass|fail, report shown to the agent)."""
         assert self.test_command is not None
-        r = run_tree(
-            self.test_command,
-            cwd=str(path),
-            env=child_env(),
-            timeout=self.test_timeout,
-            cancelled=ctx.cancelled,
-            cap=64 * 1024,
-        )
+        with tempfile.TemporaryDirectory(prefix="agentgraph-gate-") as home:
+            r = run_tree(
+                self.test_command,
+                cwd=str(path),
+                env=gate_env(home),
+                timeout=self.test_timeout,
+                cancelled=ctx.cancelled,
+                cap=64 * 1024,
+            )
         code = "timeout" if r.timed_out else r.returncode
         tail = "\n".join((r.stdout + r.stderr).strip().splitlines()[-40:])
         report = f"$ {' '.join(self.test_command)}\nexit {code}\n{redact(tail, os.environ)}"
         return ("pass" if r.returncode == 0 and not r.timed_out else "fail"), report
+
+    def _check_branch_head(self, repo: Worktrees, handoff: Any, sha: str) -> None:
+        """The SHA must be the head of the change's branch (defect 6). Not retried: a stale handoff
+        stays stale, and a forged one names a commit nobody handed off."""
+        branch = handoff.get("branch")
+        if not isinstance(branch, str) or not CHANGE_ID.fullmatch(branch):
+            raise InvalidAction(f"the {HANDOFF!r} artifact names no valid branch (got {str(branch)[:40]!r})")
+        if self.change_id and branch != self.change_id:
+            raise PreconditionMissing(
+                f"the handoff names branch {branch!r}, not this change's branch {self.change_id!r}"
+            )
+        res = subprocess.run(
+            ["git", "-C", str(repo.repo), "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"],
+            capture_output=True,
+            text=True,
+        )
+        head = res.stdout.strip()
+        if res.returncode != 0 or not head:
+            raise PreconditionMissing(f"the handoff names branch {branch!r}, which does not exist")
+        if not head.startswith(sha):
+            raise PreconditionMissing(
+                f"the handoff names {sha[:12]} but the head of branch {branch!r} is {head[:12]}; "
+                "only the branch head is verified"
+            )
 
     def run(self, inp: AgentInput, ctx: RunContext) -> RunResult:
         raw = inp.artifacts.get(HANDOFF)
@@ -122,11 +189,13 @@ class VerifierHandoff(_Wrapper):
         sha = handoff.get("sha") if isinstance(handoff, dict) else None
         if not isinstance(sha, str) or not SHA.fullmatch(sha):
             raise InvalidAction(f"no valid {HANDOFF!r} artifact to verify (got {str(raw)[:80]!r})")
-        path = self._repo(ctx).verifier(sha)
+        repo = self._repo(ctx)
+        self._check_branch_head(repo, handoff, sha)
         gate = None
-        if self.test_command:
-            gate, report = self._gate(path, ctx)
+        if self.test_command:  # in its own checkout: the code it runs can't touch what the agent reviews (7.1)
+            gate, report = self._gate(repo.verifier(sha), ctx)
             inp = dataclasses.replace(inp, artifacts={**inp.artifacts, "gate": report})
+        path = repo.verifier(sha)
         # The prompt inlines only artifacts the inbox names as `key` (C24: run 2's verifier saw one line of it).
         named = f"`{HANDOFF}`" + (" (the test gate's output is in `gate`)" if gate else "")
         note = {"from": "orchestrator", "content": f"Verify the commit in {named}, checked out in your workdir."}
@@ -142,5 +211,6 @@ class VerifierHandoff(_Wrapper):
                 "sha": seen,
                 "verdict": word if word in ("pass", "fail") else "unclear",
                 "gate_result": gate,
+                "stripped": Worktrees.stripped(path),
             },
         )

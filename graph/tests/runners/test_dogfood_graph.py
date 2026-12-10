@@ -49,7 +49,7 @@ def test_rehearsal_of_the_dogfood_run(tmp_path):
     out = tmp_path / "ev.json"
     argv = [
         sys.executable, str(VERIFY), "--graph", "tests.runners.dogfood_rehearsal:rehearsal",
-        "--goal", GOAL, "--entry", "coordinator", "--allow-same-vendor", "--max-calls", "12",
+        "--goal", GOAL, "--entry", "coordinator", "--allow-same-vendor", "--allow-full", "--max-calls", "12",
         "--timeout", "120", "--out", str(out),
     ]  # fmt: skip
     env = {**os.environ, "DOGFOOD_WORKDIR": str(repo)}

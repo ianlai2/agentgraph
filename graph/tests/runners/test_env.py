@@ -74,3 +74,15 @@ def test_redaction_of_token_shapes_and_secret_values():
 
 def test_redaction_truncates():
     assert len(redact("x" * 5000, env={})) <= 520
+
+
+def test_the_console_token_is_redacted(tmp_path, monkeypatch):
+    """Review defect 2 asked for it: the token lives in a file, not the environment, so redacting deny-listed
+    variables never covered it."""
+    from agentgraph.console.server import load_or_create_token
+    from agentgraph.runners.env import redact
+
+    monkeypatch.delenv("MONITOR_TOKEN", raising=False)
+    tok = load_or_create_token(str(tmp_path))
+    assert tok not in redact(f"the agent wrote {tok} into a message", env={})
+    assert load_or_create_token(str(tmp_path)) == tok  # read back from the file: registered again

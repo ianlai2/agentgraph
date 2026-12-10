@@ -76,7 +76,9 @@ get an allowlisted environment). Choose each agent's CLI and model with
 `planner=claude-cli:opus,coder=codex-cli:<model>,researcher=gemini-cli:<model>`.
 A missing CLI fails at start, naming the agent. A verifier on the same vendor as
 the implementer it checks is refused unless you pass `--allow-same-vendor`, and
-the `full` permission (no sandbox) needs `--allow-full`.
+the `full` permission (no sandbox) needs `--allow-full`. So does any agent that runs
+code an agent wrote, as you and with no sandbox: an `edit` agent given a test command,
+or a verifier with a test gate. The example graphs have both, so they need it.
 
 ## Use it from your phone
 

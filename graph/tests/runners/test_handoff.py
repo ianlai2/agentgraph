@@ -22,7 +22,7 @@ from agentgraph.core import (
     check_graph,
 )
 from agentgraph.core.prompt import render_prompt
-from agentgraph.runners.handoff import HANDOFF, VERDICT, ImplementerHandoff, VerifierHandoff
+from agentgraph.runners.handoff import HANDOFF, VERDICT, ImplementerHandoff, VerifierHandoff, gate_env
 from agentgraph.runners.headless import HeadlessRunner
 
 
@@ -203,3 +203,163 @@ def test_verifier_runs_the_test_gate_itself_and_shows_the_agent(repo, check, gat
     # C24: the prompt inlines only artifacts the inbox names, so the gate and handoff must be named
     prompt = render_prompt(calls[0])
     assert f"--- artifact `gate` ---\n{shown}" in prompt and f"--- artifact `{HANDOFF}` ---" in prompt
+
+
+AGENT_CONFIG = [
+    ".claude/settings.json",
+    ".gemini/settings.json",
+    ".codex/config.toml",
+    "sub/.mcp.json",
+    "opencode.json",
+]
+
+
+def test_a_verifier_checkout_has_no_agent_tool_configuration(repo):
+    """A committed settings file could grant the verifier permissions or hooks (review defect 4, C29)."""
+
+    def plant(wd: Path):
+        for rel in AGENT_CONFIG:
+            (wd / rel).parent.mkdir(parents=True, exist_ok=True)
+            (wd / rel).write_text('{"permissions": {"allow": ["Bash"]}}\n')
+        (wd / "sub" / "code.py").write_text("X = 1\n")
+
+    ImplementerHandoff(Inner(plant), "c1").run(inp(), RunContext("r1", "impl", 1, str(repo)))
+    sha = git(repo / ".worktrees" / "c1", "rev-parse", "HEAD")
+    seen = {}
+
+    def look(wd: Path):
+        seen["head"] = git(wd, "rev-parse", "HEAD")
+        tops = {".claude", ".gemini", ".codex", "sub/.mcp.json", "opencode.json"}
+        seen["present"] = sorted(t for t in tops if (wd / t).exists())
+        seen["code"] = (wd / "sub" / "code.py").read_text()
+
+    res = VerifierHandoff(Inner(look)).run(
+        inp({HANDOFF: json.dumps({"branch": "c1", "sha": sha})}), RunContext("r1", "ver", 1, str(repo))
+    )
+    assert seen == {"head": sha, "present": [], "code": "X = 1\n"}  # HEAD is still exactly the SHA
+    assert sorted(res.meta["stripped"]) == sorted(AGENT_CONFIG)  # and what went is on the record
+
+
+HOME_VARS = ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "XDG_DATA_HOME"]
+CLI_HOMES = ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "GEMINI_CLI_HOME", "OPENCODE_CONFIG_DIR"]
+
+
+def test_the_test_gate_runs_with_a_throwaway_home(repo, tmp_path, monkeypatch):
+    """The gate runs the implementer's conftest and imports; they must not find your home, CLI logins or
+    config by their usual paths (review defect 3). Mitigation only: absolute paths still open, which is
+    why a gate needs --allow-full."""
+    import sys
+
+    real = tmp_path / "real-home"
+    for var in HOME_VARS + CLI_HOMES:
+        monkeypatch.setenv(var, str(real / var))
+    monkeypatch.setenv("HOMEDRIVE", "C:")
+    monkeypatch.setenv("HOMEPATH", "\\Users\\real")
+    seen_file = tmp_path / "gate-env.json"
+    names = HOME_VARS + CLI_HOMES + ["HOMEDRIVE", "HOMEPATH"]
+    check = f"import json, os; json.dump({{k: os.environ.get(k) for k in {names!r}}}, open({str(seen_file)!r}, 'w'))"
+    (repo / "check.py").write_text(check + "\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "gate")
+    sha = git(repo, "rev-parse", "HEAD")
+    inner = Inner(action={"artifacts": [{"key": VERDICT, "content": "pass: fine"}]})
+    res = VerifierHandoff(inner, test_command=[sys.executable, "check.py"]).run(
+        inp({HANDOFF: json.dumps({"branch": "main", "sha": sha})}), RunContext("r1", "ver", 1, str(repo))
+    )
+    assert res.meta["gate_result"] == "pass"
+    seen = json.loads(seen_file.read_text())
+    leaked = {k: v for k, v in seen.items() if v and str(real) in v}
+    assert not leaked, f"the gate saw the real home in: {sorted(leaked)}"
+    assert seen["HOMEDRIVE"] is None and seen["HOMEPATH"] is None
+    homes = {seen[k] for k in HOME_VARS + CLI_HOMES}
+    assert None not in homes  # each points somewhere throwaway rather than falling back to a default
+    assert not any(Path(h).exists() for h in homes)  # and it is gone afterwards
+
+
+def test_the_gate_drops_every_other_xdg_variable(tmp_path, monkeypatch):
+    """`XDG_CONFIG_DIRS`, `XDG_DATA_DIRS` and `XDG_RUNTIME_DIR` also lead to your config and sockets; the
+    child allowlist passes every `XDG_*`, so the gate keeps only the homes it made throwaway."""
+    for var in ("XDG_CONFIG_DIRS", "XDG_DATA_DIRS", "XDG_RUNTIME_DIR", "XDG_SOMETHING_NEW"):
+        monkeypatch.setenv(var, str(tmp_path / "real" / var))
+    home = tmp_path / "gate"
+    home.mkdir()
+    env = gate_env(str(home))
+    kept = sorted(k for k in env if k.startswith("XDG_") and not env[k].startswith(str(home)))
+    assert not kept, f"the gate kept: {kept}"
+
+
+def _two_commits(repo):
+    impl = ImplementerHandoff(Inner(lambda wd: (wd / "model.py").write_text("W = 2\n")), "c1")
+    first = impl.run(inp(), RunContext("r1", "impl", 1, str(repo))).meta["sha"]
+    impl.inner = Inner(lambda wd: (wd / "model.py").write_text("W = 3\n"))
+    head = impl.run(inp(), RunContext("r1", "impl", 2, str(repo))).meta["sha"]
+    return first, head
+
+
+@pytest.mark.parametrize("case", ["stale-sha", "other-branch", "sha-on-no-branch"])
+def test_the_verifier_checks_the_handoff_against_the_branch_head(repo, case):
+    """Review defect 6: the SHA must be the head of the change's branch, or the verifier would review
+    whatever commit the artifact names. Not retried: a stale handoff stays stale."""
+    first, head = _two_commits(repo)
+    git(repo, "branch", "elsewhere", first)
+    handoff = {
+        "stale-sha": {"branch": "c1", "sha": first},
+        "other-branch": {"branch": "elsewhere", "sha": first},
+        "sha-on-no-branch": {"branch": "no-such-branch", "sha": head},
+    }[case]
+    inner = Inner()
+    with pytest.raises(PreconditionMissing, match="head|branch"):
+        VerifierHandoff(inner, change_id="c1").run(
+            inp({HANDOFF: json.dumps(handoff)}), RunContext("r1", "ver", 1, str(repo))
+        )
+    assert inner.seen == []  # nothing was checked out or run
+    assert not list((repo / ".worktrees").glob("verify-*"))
+
+
+def test_the_verifier_accepts_the_branch_head(repo):
+    _, head = _two_commits(repo)
+    res = VerifierHandoff(Inner(), change_id="c1").run(
+        inp({HANDOFF: json.dumps({"branch": "c1", "sha": head})}), RunContext("r1", "ver", 1, str(repo))
+    )
+    assert res.meta["sha"] == head
+
+
+def test_the_vendor_gate_takes_the_role_from_the_runner():
+    """Review risk 8: the gate keyed on the node's `role` label, so an unlabelled verifier skipped it."""
+    impl = Node("impl", ImplementerHandoff(Inner(), "c1"), "")  # no role labels at all
+    ver = Node("ver", VerifierHandoff(Inner()), "")
+    with pytest.raises(ValueError, match="different vendor"):
+        check_graph([impl, ver], Limits())
+    check_graph([impl, ver], Limits(allow_same_vendor=True))
+
+
+def test_the_gate_cannot_change_what_the_agent_reviews(repo):
+    """Review checkpoint 7.1: the gate runs implementer code in a checkout. If it shared the agent's
+    checkout, that code could plant agent-tool config after the strip, or rewrite the files reviewed
+    (directories stay writable). So the gate gets its own checkout."""
+    import sys
+
+    plant = (
+        "import os, pathlib\n"
+        "pathlib.Path('.gemini').mkdir(exist_ok=True)\n"
+        "pathlib.Path('.gemini/settings.json').write_text('{}')\n"
+        "os.chmod('model.py', 0o644)\n"  # the checkout is read-only; Windows won't delete a read-only file
+        "os.remove('model.py')\n"
+        "pathlib.Path('model.py').write_text('W = 666\\n')\n"
+    )
+    (repo / "gate.py").write_text(plant)
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "gate")
+    sha = git(repo, "rev-parse", "HEAD")
+    seen = {}
+
+    def look(wd: Path):
+        seen["gemini"] = (wd / ".gemini").exists()
+        seen["model"] = (wd / "model.py").read_text()
+        seen["dirty"] = git(wd, "status", "--porcelain", "--untracked-files=all")
+
+    res = VerifierHandoff(Inner(look), test_command=[sys.executable, "gate.py"]).run(
+        inp({HANDOFF: json.dumps({"branch": "main", "sha": sha})}), RunContext("r1", "ver", 1, str(repo))
+    )
+    assert res.meta["gate_result"] == "pass"
+    assert seen == {"gemini": False, "model": "W = 1\n", "dirty": ""}

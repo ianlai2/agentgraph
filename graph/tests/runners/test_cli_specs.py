@@ -25,16 +25,17 @@ def argv(cli, **kw):
 
 CASES = {
     ("claude-cli", "read-only", None): [
-        "claude", "-p", "--output-format", "json", "--setting-sources", "project", "--strict-mcp-config",
-        "--settings", "/s/claude-settings.json", "--permission-mode", "dontAsk",
+        "claude", "-p", "--output-format", "json", "--strict-mcp-config", "--settings", "/s/claude-settings.json",
+        "--restricted", "--tools", "Read,Grep,Glob", "--permission-mode", "dontAsk",
     ],
     ("claude-cli", "edit", None): [
-        "claude", "-p", "--output-format", "json", "--setting-sources", "project", "--strict-mcp-config",
-        "--settings", "/s/claude-settings.json", "--permission-mode", "acceptEdits", "--model", "sonnet",
+        "claude", "-p", "--output-format", "json", "--strict-mcp-config", "--settings", "/s/claude-settings.json",
+        "--restricted", "--tools", "Read,Grep,Glob,Edit,Write,MultiEdit", "--permission-mode", "dontAsk",
+        "--model", "sonnet",
     ],
     ("claude-cli", "full", SID): [
-        "claude", "-p", "--output-format", "json", "--setting-sources", "project", "--strict-mcp-config",
-        "--settings", "/s/claude-settings.json", "--permission-mode", "bypassPermissions", "--resume", SID,
+        "claude", "-p", "--output-format", "json", "--strict-mcp-config", "--settings", "/s/claude-settings.json",
+        "--permission-mode", "bypassPermissions", "--resume", SID,
     ],
     ("codex-cli", "read-only", None): [
         "codex", "exec", "--json", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check",
@@ -112,7 +113,7 @@ def test_claude_permissions_live_in_the_settings_file():
     assert "Bash(uv run pytest -q:*)" in settings["permissions"]["allow"]
     assert not any("pytest" in a for a in inv.argv)
     ro = json.loads(files(build("claude-cli", exe=["c"], scratch=S, workdir=W))["/s/claude-settings.json"])
-    assert ro["permissions"]["allow"] == ["Read", "Grep", "Glob"]
+    assert ro["permissions"]["allow"] == ["Read(./**)"]
 
 
 def test_unknown_cli_and_permission():

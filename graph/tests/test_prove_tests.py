@@ -56,3 +56,25 @@ def test_every_test_file_has_a_mutant_or_a_reason():
     assert not missing, f"add a named mutant in scripts/prove_tests.py (or an EXEMPT reason) for: {missing}"
     assert all(reason.strip() for reason in prove_tests.EXEMPT.values())
     assert not set(prove_tests.EXEMPT) & covered, "a file with a mutant should not also be exempt"
+
+
+def test_every_mutant_target_occurs_exactly_once():
+    """C33 (twice: Phase 1's never-dead-letter, then verifier-checks-out-head-not-the-sha): an edit that
+    moves code orphans a mutant's anchor, and only the slow mutant run noticed. This checks every
+    anchor in memory, in the ordinary suite, for every platform's mutants."""
+    problems = []
+    for m in prove_tests.MUTANTS:
+        texts: dict[str, str] = {}
+        for rel, target, repl in m.edits:
+            if rel not in texts:
+                path = GRAPH / rel
+                if not path.exists():
+                    problems.append(f"{m.name}: {rel} does not exist")
+                    break
+                texts[rel] = path.read_text(encoding="utf-8")
+            n = texts[rel].count(target)
+            if n != 1:
+                problems.append(f"{m.name}: target occurs {n} times in {rel}: {target[:60]!r}")
+                break
+            texts[rel] = texts[rel].replace(target, repl)
+    assert not problems, "\n".join(problems)
