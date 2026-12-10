@@ -11,7 +11,14 @@ dependencies = []
 graph = "agentgraph.cli:main"
 
 [dependency-groups]
-dev = ["pytest>=8", "pytest-timeout>=2.3", "ruff>=0.6", "pyright>=1.1.380", "import-linter>=2.1"]
+dev = [
+    "pytest>=8",
+    "pytest-timeout>=2.3",
+    "ruff>=0.6",
+    "pyright>=1.1.380",
+    "import-linter>=2.1",
+    "hypothesis>=6.100",
+]
 
 [build-system]
 requires = ["hatchling"]

@@ -78,8 +78,8 @@ MUTANTS = [
         [
             (
                 ORC,
-                "\" (m.status='queued' OR (m.status='leased' AND m.lease_until<?))\"",
-                "\" (m.status='queued' AND m.lease_until<?)\"",
+                "\" (m.status='queued' OR (m.status='leased' AND m.lease_until<?)) AND m.attempts<?\"",
+                "\" (m.status='queued' AND m.lease_until<?) AND m.attempts<?\"",
             ),
         ],
     ),
@@ -162,7 +162,18 @@ MUTANTS = [
     Mutant(
         "cancel-does-not-discard",
         "tests/core/test_cancel.py::test_action_after_cancel_is_discarded",
-        [(ORC, 'return "cancelled", woken, st["hops"]', "pass")],
+        # Three independent guards discard a cancelled run's late action: the heartbeat stops the runner, the
+        # cancel marks its messages so the fence refuses, and `_apply` checks the run. Any one suffices, so
+        # this broken variant removes all three (mailbox review, 2).
+        [
+            (ORC, 'return "cancelled", woken, st["hops"]', "pass"),
+            (ORC, "            if ended:\n", "            if False:\n"),
+            (
+                CONTROL,
+                "\"UPDATE messages SET status='cancelled' WHERE run_id=? AND status IN ('queued','leased')\", (run_id,)",
+                '"SELECT ?", (run_id,)',
+            ),
+        ],
     ),
     Mutant(
         "invalid-output-misclassified",
@@ -639,6 +650,77 @@ MUTANTS += [
                 'COORDINATOR, ["implementer", "verifier"], can_finish=True',
             )
         ],
+    ),
+    # mailbox-invariants: each invariant of the state machine, broken on purpose.
+    Mutant(
+        "mbx-completion-ignores-fencing",
+        "tests/core/test_mailbox_invariants.py::TestMailboxInvariants",
+        [
+            (
+                ORC,
+                "                        raise _LeaseLost()  # rolls the whole transaction back",
+                "                        pass",
+            )
+        ],
+    ),
+    Mutant(
+        "mbx-claim-ignores-run-status",
+        "tests/core/test_mailbox_invariants.py::TestMailboxInvariants",
+        [(ORC, "\" WHERE m.recipient=? AND r.status='running' AND\"", '" WHERE m.recipient=? AND"')],
+    ),
+    Mutant(
+        "mbx-claim-takes-live-leases",
+        "tests/core/test_mailbox_invariants.py::TestMailboxInvariants",
+        [
+            (
+                ORC,
+                "(m.status='queued' OR (m.status='leased' AND m.lease_until<?))",
+                "(m.status IN ('queued','leased') AND ?>0)",
+            ),
+            (
+                ORC,
+                "(status='queued' OR (status='leased' AND lease_until<?))",
+                "(status IN ('queued','leased') AND ?>0)",
+            ),
+        ],
+    ),
+    Mutant(
+        "mbx-stale-failure-dead-letters",
+        "tests/core/test_mailbox_invariants.py::TestMailboxInvariants",
+        [
+            (
+                ORC,
+                "\"UPDATE messages SET status='dead', error=? WHERE id=? AND status='leased' AND attempts=?\"",
+                "\"UPDATE messages SET status='dead', error=? WHERE id=? AND attempts<=?\"",
+            )
+        ],
+    ),
+    Mutant(
+        "mbx-dead-letter-one-attempt-early",
+        "tests/core/test_mailbox_invariants.py::TestMailboxInvariants",
+        [
+            (
+                ORC,
+                "if not retry or token >= self.limits.max_attempts:",
+                "if not retry or token >= self.limits.max_attempts - 1:",
+            )
+        ],
+    ),
+    Mutant(
+        "mbx-cancel-leaves-leased-messages",
+        "tests/core/test_mailbox_invariants.py::TestMailboxInvariants",
+        [
+            (
+                CTL,
+                "WHERE run_id=? AND status IN ('queued','leased')\", (run_id,)",
+                "WHERE run_id=? AND status IN ('queued')\", (run_id,)",
+            )
+        ],
+    ),
+    Mutant(
+        "mbx-duplicate-send-counts-a-hop",
+        "tests/core/test_mailbox_invariants.py::TestMailboxInvariants",
+        [(CTL, "    if cur.rowcount != 1:\n        return False\n", "")],
     ),
 ]
 
@@ -1165,6 +1247,111 @@ MUTANTS += [
                 "agentgraph/runners/headless.py",
                 "return not self.spec.probed or self.cli_version not in self.spec.probed_versions",
                 "return not self.spec.probed",
+            )
+        ],
+    ),
+    Mutant(
+        "mbx-claim-has-no-attempts-cap",
+        "tests/core/test_mailbox_invariants.py::TestMailboxInvariants",
+        [(ORC, "cap = self.limits.max_attempts", "cap = 10**9")],
+    ),
+    Mutant(
+        "claim-cap-not-dead-lettered",
+        "tests/core/test_retry.py::test_an_expired_lease_on_the_last_attempt_is_dead_lettered_not_reclaimed",
+        [
+            (
+                ORC,
+                '" AND lease_until<? AND attempts>=? AND run_id IN',
+                '" AND lease_until<? AND attempts>=? AND 0 AND run_id IN',
+            )
+        ],
+    ),
+    Mutant(
+        "heartbeat-error-swallowed",
+        "tests/core/test_leases.py::test_a_heartbeat_that_fails_cancels_the_runner_as_lease_lost",
+        [
+            (
+                ORC,
+                '                ctx.cancel.set()\n                self._log_quietly(run_id, ctx.agent, "heartbeat_error", repr(e)[:500])\n                return\n',
+                '                self._log_quietly(run_id, ctx.agent, "heartbeat_error", repr(e)[:500])\n                continue\n',
+            )
+        ],
+    ),
+    Mutant(
+        "stopped-runner-result-applied",
+        "tests/core/test_leases.py::test_a_heartbeat_that_fails_cancels_the_runner_as_lease_lost",
+        [
+            (
+                ORC,
+                'if why.get("reason"):  # we stopped this runner',
+                'if why.get("reason") and outcome != "ok":  # we stopped this runner',
+            )
+        ],
+    ),
+    Mutant(
+        "mbx-reclaim-keeps-the-token",
+        "tests/core/test_mailbox_invariants.py::TestMailboxInvariants",
+        [
+            (
+                ORC,
+                "\"UPDATE messages SET status='leased', lease_until=?, attempts=attempts+1\"",
+                "\"UPDATE messages SET status='leased', lease_until=?, attempts=attempts\"",
+            )
+        ],
+    ),
+    Mutant(
+        "mbx-call-budget-not-checked",
+        "tests/core/test_mailbox_invariants.py::test_the_call_budget_stops_the_next_call",
+        [(ORC, 'if run["calls"] >= self.limits.max_calls:', "if False:")],
+    ),
+    Mutant(
+        "mbx-spend-budget-not-checked-before-the-call",
+        "tests/core/test_mailbox_invariants.py::test_a_spending_budget_is_checked_before_the_call",
+        [(ORC, "if over := self._over_budget(run_id):  # before the spend", "if over := None:  # before the spend")],
+    ),
+    Mutant(
+        "dead-letter-touches-a-paused-run",
+        "tests/core/test_retry.py::test_a_paused_runs_expired_last_lease_waits_for_the_resume",
+        [(ORC, " AND run_id IN (SELECT id FROM runs WHERE status='running')\"\n", '"\n')],
+    ),
+    Mutant(
+        "heartbeat-logs-before-it-cancels",
+        "tests/core/test_leases.py::test_a_heartbeat_whose_error_log_also_fails_still_cancels_the_runner",
+        [
+            (
+                ORC,
+                '                why["reason"] = "lease_lost"  # cancel before logging',
+                '                self.store.log(run_id, ctx.agent, "heartbeat_error", repr(e)[:500])\n'
+                '                why["reason"] = "lease_lost"  # cancel before logging',
+            )
+        ],
+    ),
+    Mutant(
+        "heartbeat-cancels-on-one-failure",
+        "tests/core/test_leases.py::test_one_failed_renewal_while_the_lease_is_still_valid_does_not_cancel",
+        [(ORC, "if t + every < valid_until:", "if False:")],
+    ),
+    Mutant(
+        "mbx-restart-gives-back-the-crashed-attempt",
+        "tests/core/test_mailbox_invariants.py::test_a_completion_from_before_a_restart_is_applied_at_most_once",
+        [
+            (
+                ORC,
+                "        self.store = Store(db_path, self.clock)\n",
+                "        self.store = Store(db_path, self.clock)\n"
+                "        self.store.db.execute(\"UPDATE messages SET status='queued', attempts=attempts-1"
+                " WHERE status='leased'\")\n",
+            )
+        ],
+    ),
+    Mutant(
+        "mbx-last-attempt-requeued-not-dead",
+        "tests/core/test_mailbox_invariants.py::test_an_expired_last_attempt_is_dead_after_one_claim_pass",
+        [
+            (
+                ORC,
+                "\"UPDATE messages SET status='dead', error=? WHERE recipient=?",
+                "\"UPDATE messages SET status='queued', error=? WHERE recipient=?",
             )
         ],
     ),

@@ -22,7 +22,17 @@ An agent SHALL only send messages to agents listed as its edges, or to `human` w
 - **THEN** the action is rejected and the run stays running
 
 ### Requirement: Messages are leased, and a lease is renewed while work continues
-A worker SHALL lease every message it takes. While its runner is still working, it SHALL renew the lease before expiry. If the worker stops renewing, the messages SHALL become claimable again once the lease expires. A renewal or completion from a worker whose lease was reclaimed SHALL have no effect.
+A worker SHALL lease every message it takes. While its runner is still working, it SHALL renew the lease before expiry. If the worker stops renewing, the messages SHALL become claimable again once the lease expires. A renewal or completion from a worker whose lease was reclaimed SHALL have no effect. A failed renewal SHALL be retried only while the next try can land before expiry; otherwise the worker SHALL stop its runner as a lost lease, even if logging fails, and SHALL NOT apply its result.
+
+#### Scenario: A renewal that fails stops the runner
+- **GIVEN** a runner is working and every lease renewal raises an error
+- **WHEN** the next renewal is due
+- **THEN** the runner is cancelled, the call is recorded as `lease_lost`, and its result is not applied
+
+#### Scenario: One failed renewal while the lease is valid
+- **GIVEN** a runner is working and one renewal raises, early in the lease
+- **WHEN** the next renewal works
+- **THEN** the runner keeps working, and no attempt is spent
 
 #### Scenario: Long run keeps its lease
 - **GIVEN** a lease of 1 second and a runner that takes 3 seconds
@@ -40,7 +50,7 @@ A worker SHALL lease every message it takes. While its runner is still working, 
 - **THEN** worker A's action is discarded, neither its messages nor its artifacts are written, and only worker B's outcome marks the messages done
 
 ### Requirement: Failed work is retried with backoff and then dead-lettered
-When a runner fails, the messages SHALL be retried after a delay that doubles with each attempt, up to the lease length. After the maximum number of attempts, the messages SHALL be marked dead and kept with the last error. A retry SHALL be shown why the previous attempt at the same messages was rejected.
+When a runner fails, the messages SHALL be retried after a delay that doubles with each attempt, up to the lease length. After the maximum number of attempts, the messages SHALL be marked dead and kept with the last error. No message SHALL be claimed past the maximum: a lease that expires on the last attempt of a running run, because its worker stopped without reporting, SHALL be marked dead, not reclaimed. A retry SHALL be shown why the previous attempt at the same messages was rejected.
 
 #### Scenario: Retry succeeds
 - **GIVEN** a runner that fails once and then succeeds, and a maximum of 3 attempts
@@ -56,6 +66,16 @@ When a runner fails, the messages SHALL be retried after a delay that doubles wi
 - **GIVEN** an agent whose action was rejected because a message it sent lacked a required artifact
 - **WHEN** the same messages are retried
 - **THEN** the agent's input and prompt carry the rejection, naming the missing artifact
+
+#### Scenario: A worker dies on the last attempt
+- **GIVEN** a message whose worker stopped without reporting, on each of its attempts
+- **WHEN** its lease expires on the last attempt
+- **THEN** the message is dead, and no worker claims it again
+
+#### Scenario: A paused run's last lease expires
+- **GIVEN** a paused run whose last attempt's lease has expired
+- **WHEN** another run's message is claimed, and later the run is resumed and claimed
+- **THEN** the message stays leased while the run is paused, is dead after the resume, and the run ends stalled like any run whose messages are dead
 
 ### Requirement: An agent is never woken without the input it needs
 A runner MAY declare the artifacts (and JSON fields) it needs. The orchestrator SHALL reject an action that messages such an agent while they are missing, naming what is missing, and SHALL NOT invoke the agent without them: its messages are dead-lettered at once, spending no call. A runner that finds its input missing SHALL fail as `precondition_missing`, which is never retried.
@@ -260,3 +280,35 @@ Only the verifier handoff SHALL produce `gate`. A verdict from a verifier with n
 - **GIVEN** a verifier with no test command that passes the handoff
 - **WHEN** the coordinator sends `final`
 - **THEN** the run ends, and the log says it ended without a test gate
+
+### Requirement: The mailbox keeps its invariants under any sequence of operations
+Under any sequence of steering, claims, completions, failures and lease expiries, the mailbox SHALL keep its invariants: each message has one known status; done, dead and cancelled messages never change; attempts never decrease; a run's hop count equals its stored messages; a cancelled run holds no queued or leased messages; a claim takes only ready messages of one running run for one agent; and a stale worker's completion or failure changes nothing.
+
+#### Scenario: Stale completion after reclaim
+- **GIVEN** a worker holds a batch, its lease expires, and another worker claims the same messages
+- **WHEN** the first worker completes its batch
+- **THEN** the completion is refused as `lease_lost`, and no message, artifact or status changes
+
+#### Scenario: Failure after the run is cancelled
+- **GIVEN** a worker holds a batch and the run is then cancelled
+- **WHEN** the worker fails its batch without retry
+- **THEN** its messages stay `cancelled`, not `dead`
+
+#### Scenario: Random operation sequences
+- **GIVEN** a two-agent graph and the Hypothesis state machine
+- **WHEN** it runs its derandomized examples
+- **THEN** every invariant holds after every step
+
+#### Scenario: Each invariant is proven
+- **GIVEN** a named mutant that breaks one invariant
+- **WHEN** the state machine runs against it
+- **THEN** it fails
+
+### Requirement: The mailbox stays bounded across crashes and budgets
+Under the same sequences, with crashes and restarts on the same database, no message SHALL be claimed past the maximum attempts or lost, a run that has ended SHALL stay ended, no run SHALL make a call past its call budget, and a call that reaches a spending budget SHALL end the run.
+
+#### Scenario: Crash and restart
+- **GIVEN** the state machine with a rule that closes the orchestrator and reopens it on the same files
+- **WHEN** it runs its derandomized examples, with call, token and GPU-hour limits set
+- **THEN** after every step, every message ever stored still exists, attempts never pass the maximum, ended runs keep their status, and calls never pass the call budget
+

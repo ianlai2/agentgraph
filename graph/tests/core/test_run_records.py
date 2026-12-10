@@ -114,7 +114,7 @@ def test_a_stop_during_call_cleanup_still_records_the_call(tmp_path):
     from .conftest import fast_limits
 
     class SlowCleanup(Orchestrator):
-        async def _heartbeat(self, run_id, fence, ctx, why):
+        async def _heartbeat(self, run_id, fence, ctx, why, until):
             try:
                 await asyncio.sleep(3600)
             except asyncio.CancelledError:
