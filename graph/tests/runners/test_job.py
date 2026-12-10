@@ -96,6 +96,20 @@ def test_a_running_job_charges_the_run_once_a_second_not_on_every_poll(tmp_path)
     assert ctx.gpu_charged > 0
 
 
+class SpentContext(RunContext):
+    def charge_gpu(self, hours: float) -> bool:
+        super().charge_gpu(hours)
+        return False  # the run has no GPU-hours left
+
+
+def test_a_job_whose_last_charge_spends_the_budget_is_over_it(tmp_path):
+    """Codex round 7, row 7: the charge when the job ends could say the budget is used up, and the job
+    still returned its result. A job short enough never to charge while running is the case."""
+    job = JobRunner([PY, "-c", "pass"], "analyst", gpus=1, poll=0.01)
+    with pytest.raises(BudgetExceeded):
+        job.run(inp(), SpentContext("r", "trainer", workdir=str(tmp_path), state_dir=str(tmp_path / "state")))
+
+
 def test_gpu_budget_exceeded_outcome_is_recorded(tmp_path, make_orc):
     job = JobRunner([PY, "-c", "import time; time.sleep(30)"], "analyst", gpus=3600, poll=0.05)
     orc = make_orc(

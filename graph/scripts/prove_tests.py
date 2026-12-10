@@ -2598,6 +2598,17 @@ MUTANTS += [
         ],
     ),
     Mutant(
+        "a-jobs-last-charge-is-not-read",
+        "tests/runners/test_job.py::test_a_job_whose_last_charge_spends_the_budget_is_over_it",
+        [
+            (
+                "agentgraph/runners/job.py",
+                "        if self.gpus and not charge(final=True):  #",
+                "        if self.gpus and not charge(final=True) and False:  #",
+            )
+        ],
+    ),
+    Mutant(
         "strict-skips-ignores-a-module-skipped-at-collection",
         "tests/test_guardrails.py::test_a_skip_at_collection_or_an_xfail_is_undeclared_too",
         [("tests/strict_skips.py", "def pytest_collectreport(", "def _collectreport_unused(")],

@@ -425,8 +425,8 @@ class JobRunner:
             )
         finally:
             remove_file(rec_path)
-        if self.gpus:
-            charge(final=True)
+        if self.gpus and not charge(final=True):  # codex round 7, row 7: the last charge can spend the budget
+            over["budget"] = True
         used = charged[0] if self.gpus else 0.0
         meta = {"vendor": self.vendor, "model": None, "gpu_hours": round(used, 6)}
         if over["budget"]:
