@@ -2394,7 +2394,7 @@ MUTANTS += [
         "tests/runners/test_worktree.py::test_a_holder_releases_its_lock_while_another_reads_it",
         [
             (
-                "agentgraph/runners/worktree.py",
+                "agentgraph/runners/procs.py",
                 "            if time.monotonic() > until:\n                raise",
                 "            if True:\n                raise",
             )
@@ -2404,6 +2404,17 @@ MUTANTS += [
         "changed-mutants-ignore-the-test-file",
         "tests/test_prove_tests.py::test_a_change_is_proven_on_every_mutant_of_the_files_it_touches",
         [("scripts/prove_tests.py", "m.edits} | {m.test." + "split(", "m.edits} & {m.test." + "split(")],
+    ),
+    Mutant(
+        "a-job-record-delete-refused-while-read-fails-the-job",
+        "tests/runners/test_job.py::test_a_finished_job_keeps_its_result_while_a_recovery_reads_its_record",
+        [
+            (
+                "agentgraph/runners/job.py",
+                "            remove_file(rec_path)\n        if self.gpus:",
+                "            rec_path.unlink(missing_ok=True)\n        if self.gpus:",
+            )
+        ],
     ),
     Mutant(
         "strict-skips-ignores-a-module-skipped-at-collection",

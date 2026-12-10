@@ -357,3 +357,25 @@ def test_metrics_are_never_read_through_a_hard_link_or_a_link_swapped_in_after_t
 
     monkeypatch.setattr(os, "open", swap_then_open)
     assert job_mod.read_metrics(m) == {"refused": "metrics.json is not a regular file"}, "a swapped link was read"
+
+
+def test_a_finished_job_keeps_its_result_while_a_recovery_reads_its_record(tmp_path, monkeypatch):
+    """The C75 sweep (advisor's read): a recovering process may read a job's orphan record while the job
+    deletes it, and Windows refuses that delete (WinError 32). In the run's `finally` the refusal replaced
+    the finished job's result with an error. The delete is retried until the reader lets go; the refusal is
+    made to happen here, so every system proves it."""
+    from pathlib import Path
+
+    work = workdir(tmp_path)
+    ctx = RunContext("r", "trainer", workdir=str(work), state_dir=str(tmp_path / "state"))
+    real = Path.unlink
+    refusals = iter([True, True])
+
+    def shared(self, missing_ok=False):
+        if self.suffix == ".json" and "state" in self.parts and next(refusals, False):
+            raise PermissionError(32, "The process cannot access the file because it is being used")
+        return real(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", shared)
+    JobRunner([PY, "-c", "pass"], "analyst").run(inp(), ctx)
+    assert next(refusals, None) is None, "the record was never deleted"

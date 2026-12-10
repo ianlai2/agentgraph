@@ -33,7 +33,7 @@ from pathlib import Path
 from agentgraph.core.types import AgentInput, BudgetExceeded, RunContext, RunnerError, RunnerTimeout, RunResult
 
 from .env import child_env, redact
-from .procs import DEFAULT_CAP, ProcessTree, ProcResult, pid_alive, run_tree
+from .procs import DEFAULT_CAP, ProcessTree, ProcResult, pid_alive, remove_file, run_tree
 
 _SAFE = re.compile(r"[^A-Za-z0-9._-]")
 
@@ -404,7 +404,7 @@ class JobRunner:
                 on_start=record,
             )
         finally:
-            rec_path.unlink(missing_ok=True)
+            remove_file(rec_path)
         if self.gpus:
             charge(final=True)
         used = charged[0] if self.gpus else 0.0

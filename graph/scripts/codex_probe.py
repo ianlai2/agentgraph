@@ -468,7 +468,9 @@ def _acl_problems(path: Path) -> list[str]:
         )
         if r.returncode != 0 or not saved.exists():
             return [f"icacls could not read the decoy home's ACLs (exit {r.returncode})"]
-        return acl_problems(saved.read_bytes().decode("utf-16"), me)
+        found = acl_problems(saved.read_bytes().decode("utf-16"), me)
+        # the owner's RID (its SID's last part, not the account) says whether "LA" is the owner (C75)
+        return [*found, f"the owner's RID is {me.rsplit('-', 1)[-1]}"] if found else []
 
 
 def owner_only(path: Path) -> None:

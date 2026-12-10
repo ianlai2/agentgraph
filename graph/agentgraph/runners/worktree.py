@@ -23,7 +23,7 @@ import time
 from pathlib import Path
 
 from .env import redact
-from .procs import pid_alive
+from .procs import pid_alive, remove_file
 
 CHANGE_ID = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 SHA = re.compile(r"^[0-9a-f]{7,40}$")
@@ -109,21 +109,7 @@ def _locked(path: Path, wait: float = 30.0, stale: float = 30.0):
     try:
         yield
     finally:
-        _release(lock)
-
-
-def _release(lock: Path, within: float = 10.0) -> None:
-    """Delete the lock. Windows refuses while a waiter has it open to read the holder's pid (WinError 32),
-    so the delete is retried until that reader lets go; a lock left behind would name a live holder."""
-    until = time.monotonic() + within
-    while True:
-        try:
-            lock.unlink(missing_ok=True)
-            return
-        except PermissionError:
-            if time.monotonic() > until:
-                raise
-            time.sleep(0.01)
+        remove_file(lock)
 
 
 class Worktrees:

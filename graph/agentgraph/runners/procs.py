@@ -23,6 +23,7 @@ import tempfile
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import IO, Any
 
 DEFAULT_CAP = 1024 * 1024  # bytes kept per stream
@@ -311,3 +312,18 @@ def pid_alive(pid: int) -> bool:
             return f.read().split(")")[-1].split()[0] != "Z"
     except OSError:
         return True
+
+
+def remove_file(path: Path, within: float = 10.0) -> None:
+    """Delete a file another process may have open to read: Windows refuses while it does (WinError 32), so
+    the delete is retried until the reader lets go (C75). A registry lock left behind would name a live
+    holder; a job record's refused delete would replace the job's result with an error."""
+    until = time.monotonic() + within
+    while True:
+        try:
+            path.unlink(missing_ok=True)
+            return
+        except PermissionError:
+            if time.monotonic() > until:
+                raise
+            time.sleep(0.01)
