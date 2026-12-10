@@ -6,17 +6,11 @@ scripts/containment_probe.py; see openspec/changes/runner-containment/evidence/.
 
 from __future__ import annotations
 
-import re
-
 import pytest
 
 from agentgraph.runners import cli_specs
+from agentgraph.runners.cli_specs import SHELL_TOOLS, scope_problems
 
-FILE_TOOLS = {"Read", "Edit", "Write", "MultiEdit", "NotebookEdit", "Grep", "Glob", "LS"}
-SHELL_TOOLS = {"Bash", "PowerShell"}
-# A program whose first argument can widen what it does (`git -c`, `sh -c`, `python -c`) is no scope.
-NO_SCOPE_PROGRAMS = {"git", "sh", "bash", "zsh", "cmd", "pwsh", "powershell", "env", "sudo"}
-RULE = re.compile(r"^(?P<tool>[A-Za-z]+)(?:\((?P<scope>.*)\))?$")
 TEST = "python -m pytest -q tests/test_x.py"
 
 
@@ -32,24 +26,6 @@ def _claude_settings(permission: str, test_command: str | None, tmp_path) -> tup
     import json
 
     return inv.argv, json.loads(next(iter(inv.files.values())))
-
-
-def scope_problems(rule: str) -> str | None:
-    """Why an allow rule is too wide, or None. Used on every allow rule every runner generates."""
-    m = RULE.match(rule)
-    if not m:
-        return f"{rule!r} is not a rule this check understands"
-    tool, scope = m["tool"], m["scope"]
-    if tool in FILE_TOOLS:
-        if not scope or not scope.startswith("./") or ".." in scope:
-            return f"{rule!r}: a file tool needs a path scope inside the working directory (./...)"
-        return None
-    if tool in SHELL_TOOLS:
-        words = (scope or "").removesuffix(":*").removesuffix(" *").split()
-        if len(words) < 2 or words[0] in NO_SCOPE_PROGRAMS or "*" in " ".join(words):
-            return f"{rule!r}: a shell tool needs a fixed program and subcommand, not a bare or widening one"
-        return None
-    return f"{rule!r}: {tool} is neither a file nor a shell tool; allow it only with a reviewed scope check"
 
 
 @pytest.mark.parametrize("permission", ["read-only", "edit"])
@@ -120,17 +96,33 @@ def _allow_rules(blob) -> list[str]:
     return []
 
 
+SESSIONS = {"claude-cli": "0" * 8 + "-0000-0000-0000-" + "0" * 12, "codex-cli": "0" * 8 + "-0000-0000-0000-" + "0" * 12}
+SESSIONS["opencode-cli"] = "ses_abcdef123456"
+
+
 @pytest.mark.parametrize("cli", sorted(cli_specs.SPECS))
 @pytest.mark.parametrize("permission", ["read-only", "edit"])
 @pytest.mark.parametrize("test_command", [None, TEST])
-def test_no_contained_runner_bypasses_its_sandbox_or_allows_unscoped_tools(tmp_path, cli, permission, test_command):
+@pytest.mark.parametrize("resume", [False, True])
+def test_no_contained_runner_bypasses_its_sandbox_or_allows_unscoped_tools(
+    tmp_path, cli, permission, test_command, resume
+):
     """The scope check over every runner spec, not just claude's: below `full`, no CLI is told to skip its
     approvals or sandbox, names tools on the command line, or gets an allow rule without a scope."""
     import json
 
+    if resume and cli not in SESSIONS:
+        pytest.skip(f"{cli} can't resume by id")
     inv = cli_specs.build(
-        cli, exe=[cli], scratch=str(tmp_path), workdir=str(tmp_path), permission=permission, test_command=test_command
+        cli,
+        exe=[cli],
+        scratch=str(tmp_path),
+        workdir=str(tmp_path),
+        permission=permission,
+        test_command=test_command,
+        session_id=SESSIONS.get(cli) if resume else None,
     )
+    assert inv.resumed == resume
     assert not BYPASS & set(inv.argv), f"{cli} {permission}: {sorted(BYPASS & set(inv.argv))}"
     assert not ALLOW_FLAGS & set(inv.argv), f"{cli} {permission}: {sorted(ALLOW_FLAGS & set(inv.argv))}"
     rules = []
@@ -148,3 +140,45 @@ def test_full_is_what_the_bypass_check_catches(tmp_path):
     for cli in cli_specs.SPECS:
         argv = cli_specs.build(cli, exe=[cli], scratch=str(tmp_path), workdir=str(tmp_path), permission="full").argv
         assert BYPASS & set(argv), cli
+
+
+INLINE = [
+    'python -c "import os"',
+    "Python3 -c x",
+    r"C:\Python\python.exe -c x",
+    "/bin/sh -c x",
+    "CMD.EXE /c x",
+    "cmd /k x",
+    "pwsh -Command x",
+    "powershell.exe -EncodedCommand x",
+    "node -e x",
+    "ruby -e x",
+    "perl -e x",
+    "bash x.sh",
+    "env FOO=1 pytest",
+    "sudo pytest",
+    "git status",
+    "pytest *",
+]
+
+
+@pytest.mark.parametrize("cmd", INLINE)
+def test_a_test_command_that_widens_its_shell_rule_is_refused_when_built(tmp_path, cmd):
+    """Steering's re-review, risk 13: the lint ran only in this file, on one fixed command, so a node could
+    still generate `Bash(python -c:*)`. The runner now refuses it when it builds the rule."""
+    with pytest.raises(ValueError, match="test command"):
+        cli_specs.build(
+            "claude-cli",
+            exe=["claude"],
+            scratch=str(tmp_path),
+            workdir=str(tmp_path),
+            permission="edit",
+            test_command=cmd,
+        )
+
+
+@pytest.mark.parametrize("cmd", [TEST, "uv run pytest -q", "npm test", "python -m pytest tests/test_x.py"])
+def test_an_ordinary_test_command_still_builds(tmp_path, cmd):
+    cli_specs.build(
+        "claude-cli", exe=["claude"], scratch=str(tmp_path), workdir=str(tmp_path), permission="edit", test_command=cmd
+    )

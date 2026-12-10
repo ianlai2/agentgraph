@@ -85,7 +85,11 @@ def load_graph(spec: str) -> list[Node]:
 
 def limits_from(args) -> Limits:
     allow_sv = bool(getattr(args, "allow_same_vendor", False)) or os.environ.get("AGENTGRAPH_ALLOW_SAME_VENDOR") == "1"
-    return Limits(allow_same_vendor=allow_sv, allow_full=bool(getattr(args, "allow_full", False)))
+    return Limits(
+        allow_same_vendor=allow_sv,
+        allow_full=bool(getattr(args, "allow_full", False)),
+        allow_unprobed=bool(getattr(args, "allow_unprobed", False)),
+    )
 
 
 def validated(args) -> tuple[list[Node], Limits]:
@@ -359,6 +363,9 @@ def parser() -> argparse.ArgumentParser:
         )
         p.add_argument("--allow-same-vendor", action="store_true", help="let a verifier share its implementer's vendor")
         p.add_argument("--allow-full", action="store_true", help="permit agents with full permission")
+        p.add_argument(
+            "--allow-unprobed", action="store_true", help="permit edit/full on a CLI whose flags have no probe evidence"
+        )
         p.add_argument("--json", action="store_true", help="with --dry-run: print the plan as JSON")
 
     p = sub.add_parser("start", help="start a run", parents=[common])

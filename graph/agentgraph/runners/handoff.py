@@ -5,7 +5,7 @@ Wrap any runner:
     ImplementerHandoff(inner, change_id)  runs `inner` in the change's worktree (under the node's
         workdir, a git repo), commits whatever it changed as `agentgraph`, and adds a `handoff`
         artifact {"branch", "sha"} to its action.
-    VerifierHandoff(inner, test_command)  declares that it needs the `handoff` artifact (`requires`, so
+    VerifierHandoff(inner, test_command, change_id=...)  declares that it needs the `handoff` artifact (`requires`, so
         the orchestrator refuses to message or call it without one), reads it, checks the SHA, makes a fresh
         read-only checkout of exactly that commit, runs the test command there itself (the objective
         gate, recorded as `gate_result` and shown to the agent as a `gate` artifact), then runs `inner`
@@ -32,17 +32,18 @@ from agentgraph.core.types import AgentInput, InvalidAction, PreconditionMissing
 
 from .env import child_env, redact
 from .procs import run_tree
-from .worktree import CHANGE_ID, SHA, Worktrees
+from .worktree import CHANGE_ID, NO_REPO_CODE, SHA, Worktrees
 
 HANDOFF = "handoff"
 VERDICT = "verdict"
+GATE = "gate"  # the test gate's report, shown to the verifier; reserved like the others (followup 4.2)
 IDENTITY = ["-c", "user.name=agentgraph", "-c", "user.email=agentgraph@localhost"]
 # Variables that would override the identity above; dropped for the commit only.
 _GIT_IDENTITY_ENV = ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL")
 
 
 def _git(cwd: Path, *args: str, env: dict[str, str] | None = None) -> str:
-    res = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, env=env)
+    res = subprocess.run(["git", *NO_REPO_CODE, "-C", str(cwd), *args], capture_output=True, text=True, env=env)
     if res.returncode != 0:
         raise RunnerError(f"git {' '.join(args)} failed: {res.stderr.strip()[:300]}")
     return res.stdout.strip()
@@ -80,13 +81,26 @@ class _Wrapper:
 
     @property
     def runs_agent_code(self) -> bool:
-        return bool(getattr(self.inner, "runs_agent_code", False))
+        return bool(getattr(self.inner, "runs_agent_code", True))  # undeclared: unsafe
+
+    @property
+    def unprobed_why(self) -> str:
+        return str(getattr(self.inner, "unprobed_why", "it does not declare `unprobed`"))
+
+    @property
+    def unprobed(self) -> bool:
+        return bool(getattr(self.inner, "unprobed", True))  # undeclared: unsafe
 
     @staticmethod
     def _repo(ctx: RunContext) -> Worktrees:
         if not ctx.workdir:
             raise RunnerError(f"agent {ctx.agent!r} needs a workdir inside a git repository for handoff")
         return Worktrees(ctx.workdir)
+
+
+def _check_pointer(repo: Worktrees, path: Path) -> None:
+    if why := repo.pointer_problem(path):
+        raise RunnerError(f"refusing to run git in the implementer's worktree: {why}")
 
 
 class ImplementerHandoff(_Wrapper):
@@ -98,10 +112,13 @@ class ImplementerHandoff(_Wrapper):
         self.change_id = change_id
 
     def run(self, inp: AgentInput, ctx: RunContext) -> RunResult:
-        path = self._repo(ctx).implementer(self.change_id)
+        repo = self._repo(ctx)
+        path = repo.implementer(self.change_id)
+        _check_pointer(repo, path)
         res = self.inner.run(inp, dataclasses.replace(ctx, workdir=str(path)))
         if ctx.cancelled():
             return res
+        _check_pointer(repo, path)  # before any host git call on what the agent left
         _git(path, "add", "-A")
         if _git(path, "status", "--porcelain"):
             env = {k: v for k, v in os.environ.items() if k not in _GIT_IDENTITY_ENV}
@@ -118,7 +135,7 @@ class ImplementerHandoff(_Wrapper):
 class VerifierHandoff(_Wrapper):
     # Read by the orchestrator: no send to this agent, and no call of it, without a handoff (C23).
     requires: dict[str, list[str]] = {HANDOFF: ["branch", "sha"]}  # noqa: RUF012 - read-only class data
-    produces: frozenset[str] = frozenset({VERDICT})
+    produces: frozenset[str] = frozenset({VERDICT, GATE})
     role = "verifier"
 
     def __init__(
@@ -126,11 +143,14 @@ class VerifierHandoff(_Wrapper):
         inner: Any,
         test_command: list[str] | None = None,
         test_timeout: float = 300.0,
-        change_id: str | None = None,
+        *,
+        change_id: str,
     ):
         super().__init__(inner)
+        if not CHANGE_ID.fullmatch(change_id or ""):
+            raise ValueError(f"a verifier must name the change it verifies; {change_id!r} is not a change id")
         self.test_command, self.test_timeout = test_command, test_timeout
-        self.change_id = change_id  # when set, the handoff must name this change's branch
+        self.change_id = change_id  # the handoff must name this change's branch (followup 5.2)
 
     @property
     def runs_agent_code(self) -> bool:
@@ -160,7 +180,7 @@ class VerifierHandoff(_Wrapper):
         branch = handoff.get("branch")
         if not isinstance(branch, str) or not CHANGE_ID.fullmatch(branch):
             raise InvalidAction(f"the {HANDOFF!r} artifact names no valid branch (got {str(branch)[:40]!r})")
-        if self.change_id and branch != self.change_id:
+        if branch != self.change_id:
             raise PreconditionMissing(
                 f"the handoff names branch {branch!r}, not this change's branch {self.change_id!r}"
             )
@@ -191,13 +211,15 @@ class VerifierHandoff(_Wrapper):
             raise InvalidAction(f"no valid {HANDOFF!r} artifact to verify (got {str(raw)[:80]!r})")
         repo = self._repo(ctx)
         self._check_branch_head(repo, handoff, sha)
-        gate = None
+        gate = "none"  # stated, not left NULL: `final` accepts a verdict with no gate only when it says so
+        shown = {k: v for k, v in inp.artifacts.items() if k != GATE}  # only this run's gate is ever shown
         if self.test_command:  # in its own checkout: the code it runs can't touch what the agent reviews (7.1)
-            gate, report = self._gate(repo.verifier(sha), ctx)
-            inp = dataclasses.replace(inp, artifacts={**inp.artifacts, "gate": report})
+            gate, report = self._gate(repo.verifier(sha, strip=False), ctx)
+            shown[GATE] = report
+        inp = dataclasses.replace(inp, artifacts=shown)
         path = repo.verifier(sha)
         # The prompt inlines only artifacts the inbox names as `key` (C24: run 2's verifier saw one line of it).
-        named = f"`{HANDOFF}`" + (" (the test gate's output is in `gate`)" if gate else "")
+        named = f"`{HANDOFF}`" + (f" (the test gate's output is in `{GATE}`)" if GATE in shown else "")
         note = {"from": "orchestrator", "content": f"Verify the commit in {named}, checked out in your workdir."}
         inp = dataclasses.replace(inp, inbox=[note, *inp.inbox])
         res = self.inner.run(inp, dataclasses.replace(ctx, workdir=str(path)))

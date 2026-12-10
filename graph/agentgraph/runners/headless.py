@@ -207,6 +207,20 @@ class HeadlessRunner:
         """An edit agent that may run a test command can edit a test and run it: code as the user (D3)."""
         return self.permission == "edit" and bool(self.test_command)  # `full` has its own check
 
+    @property
+    def unprobed_why(self) -> str:
+        if not self.spec.probed:
+            return "that CLI's permission flags have no probe evidence (only claude does)"
+        probed = ", ".join(sorted(self.spec.probed_versions))
+        return f"its version {self.cli_version or '(unknown)'} is not one the probe covered ({probed})"
+
+    @property
+    def unprobed(self) -> bool:
+        """It may edit or run code through flags nobody has checked against the real CLI."""
+        if self.permission == "read-only":
+            return False
+        return not self.spec.probed or self.cli_version not in self.spec.probed_versions
+
     def command(self, ctx: RunContext, scratch: str = "<scratch>"):
         """The invocation this runner would make now; used by the worker and by --dry-run alike."""
         with self._lock:

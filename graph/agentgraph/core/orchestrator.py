@@ -30,6 +30,9 @@ class _LeaseLost(Exception):
     """Raised inside the apply transaction when the fencing token no longer matches."""
 
 
+NO_GATE = "_ended_without_a_test_gate"  # set by _validate on an accepted `final`; read when it is applied
+
+
 def check_graph(nodes: list[Node], limits: Limits) -> None:
     """Load-time validation: unique names, known edges, and the vendor gate (design D9)."""
     names = [n.name for n in nodes]
@@ -42,16 +45,23 @@ def check_graph(nodes: list[Node], limits: Limits) -> None:
         if bad:
             raise ValueError(f"{n.name} has edges to unknown nodes {bad}")
     for n in nodes:
+        # A runner that does not declare these gets the unsafe answer (verification of 67c5697, item 2).
+        if getattr(n.runner, "unprobed", True) and not limits.allow_unprobed:
+            raise ValueError(
+                f"agent {n.name!r} runs {n.runner.name} above read-only, and "
+                f"{getattr(n.runner, 'unprobed_why', 'it does not declare `unprobed`')}; enable it explicitly with --allow-unprobed "
+                "(Limits.allow_unprobed=True)"
+            )
         levels = {n.permission, getattr(n.runner, "permission", None)}
         if "full" in levels and not limits.allow_full:
             raise ValueError(
                 f"agent {n.name!r} asks for full permission (no sandbox, no approvals); "
                 "enable it explicitly with --allow-full (Limits.allow_full=True)"
             )
-        if getattr(n.runner, "runs_agent_code", False) and not limits.allow_full:
+        if getattr(n.runner, "runs_agent_code", True) and not limits.allow_full:
             raise ValueError(
                 f"agent {n.name!r} runs code an agent wrote (a test command or test gate), as you and with "
-                "no sandbox, so it counts as full permission; enable it explicitly with --allow-full "
+                "no sandbox, or it does not declare `runs_agent_code`, so it counts as full permission; enable it explicitly with --allow-full "
                 "(Limits.allow_full=True)"
             )
     if limits.allow_same_vendor:
@@ -121,6 +131,7 @@ class Orchestrator:
         self.clock = limits.clock
         runs_db = runs_db or os.path.join(os.path.dirname(os.path.abspath(db_path)), "runs.db")
         _check_data_outside_workdirs(nodes, [db_path, runs_db])
+        self.state_dir = os.path.join(os.path.dirname(os.path.abspath(db_path)), "state")
         self.store = Store(db_path, self.clock)
         self.records = RunRecords(runs_db, self.clock)
         self.control = Control(self.store)
@@ -263,7 +274,7 @@ class Orchestrator:
             "\n".join(dict.fromkeys(m["error"] for m in batch if m["error"])),
         )
         gpu_left = None if self.limits.max_gpu_hours is None else self.limits.max_gpu_hours - (run["gpu_hours"] or 0)
-        ctx = RunContext(run_id, node.name, max(t for _, t in fence), node.workdir, gpu_left)
+        ctx = RunContext(run_id, node.name, max(t for _, t in fence), node.workdir, gpu_left, state_dir=self.state_dir)
         self.store.log(run_id, node.name, "invoke", json.dumps([m["sender"] for m in batch]))
 
         why: dict[str, str] = {}
@@ -343,6 +354,10 @@ class Orchestrator:
             ),
         )
         if action.get("final"):
+            if action.get(NO_GATE):
+                self.store.log(
+                    run_id, "orchestrator", "note", "final accepted without a test gate (verifier had no test command)"
+                )
             return self._finish(run_id, "done", action["final"])
         if over := self._over_budget(run_id):
             return self._finish(run_id, "failed", over)
@@ -409,12 +424,13 @@ class Orchestrator:
         rows = self.store.db.execute("SELECT key, content FROM artifacts WHERE run_id=?", (run_id,))
         return {r["key"]: r["content"] for r in rows}
 
-    def _unverified(self, node: Node, run_id: str, meta: dict) -> str:
+    def _unverified(self, node: Node, run_id: str, meta: dict) -> tuple[str, str | None]:
         """Why a `final` must wait (review risk 7), or "" when it may go: in a graph with a verifier,
-        the latest verdict must be `pass`, its gate not failed, and its SHA the current handoff's."""
+        the latest verdict must be `pass`, its gate `pass` or `none`, and its SHA the current handoff's.
+        Also returns that verdict's gate, so a run that ends without one can say so."""
         verifiers = [n for n in self.nodes.values() if _role(n) == "verifier"]
         if not verifiers:
-            return ""
+            return "", None
         if node in verifiers and meta.get("verdict"):  # a verifier finishing on its own verdict
             got = {k: meta.get(k) for k in ("verdict", "gate_result", "sha")}
         else:
@@ -425,12 +441,12 @@ class Orchestrator:
                 (run_id, *names),
             ).fetchone()
             if row is None:
-                return "no verifier verdict yet"
+                return "no verifier verdict yet", None
             got = dict(row)
         if got["verdict"] != "pass":
-            return f"the latest verdict is {got['verdict']!r}, not 'pass'"
-        if got["gate_result"] not in (None, "pass"):
-            return f"the latest verdict's test gate is {got['gate_result']!r}"
+            return f"the latest verdict is {got['verdict']!r}, not 'pass'", None
+        if got["gate_result"] not in ("pass", "none"):  # NULL: the verifier never said whether a gate ran
+            return f"the latest verdict's test gate is {got['gate_result']!r}, not 'pass' or 'none'", None
         board = self._artifacts(run_id)
         for v in verifiers:
             for key in _requires(v):
@@ -440,8 +456,11 @@ class Orchestrator:
                     want = None
                 have = got["sha"] or ""
                 if want and not (have and (have.startswith(want) or want.startswith(have))):
-                    return f"the latest verdict is for {have[:12] or 'no commit'}, but {key!r} now names {want[:12]}"
-        return ""
+                    return (
+                        f"the latest verdict is for {have[:12] or 'no commit'}, but {key!r} now names {want[:12]}",
+                        None,
+                    )
+        return "", got["gate_result"]
 
     def _validate(self, node: Node, action, run_id: str, meta: dict | None = None) -> dict:
         if not isinstance(action, dict):
@@ -462,8 +481,12 @@ class Orchestrator:
                 raise EdgeViolation(f"{node.name} may not message {s['to']!r}; allowed: {node.can_message}")
         if action.get("final") and not node.can_finish:
             raise EdgeViolation(f"{node.name} is not allowed to finish the run")
-        if action.get("final") and (why := self._unverified(node, run_id, meta or {})):
-            raise InvalidAction(f"{node.name} may not finish the run yet: {why}")
+        if action.get("final"):
+            why, gate = self._unverified(node, run_id, meta or {})
+            if why:
+                raise InvalidAction(f"{node.name} may not finish the run yet: {why}")
+            if gate == "none":
+                action = {**action, NO_GATE: True}
         for a in action.get("artifacts", []):
             owners = self.producers.get(a["key"])
             if owners and node.name not in owners:

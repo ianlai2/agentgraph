@@ -290,7 +290,7 @@ MUTANTS += [
     Mutant(
         "orphans-left-running",
         "tests/runners/test_job.py::test_orphan_is_killed_before_the_retry_starts",
-        [(JOB, "if kill_orphan(ctx.workdir):", "if False:")],
+        [(JOB, "if kill_orphan(rec_path):", "if False:")],
     ),
     Mutant(
         "verifier-checkout-writable",
@@ -712,7 +712,7 @@ MUTANTS += [
     Mutant(
         "scope-check-accepts-bare-tools",
         f"{CONTAIN}::test_the_scope_check_catches_the_phase_1_rules",
-        [(CONTAIN, 'if not scope or not scope.startswith("./") or ".." in scope:', "if False:")],
+        [(SPECS_, 'if not scope or not scope.startswith("./") or ".." in scope:', "if False:")],
     ),
     Mutant(
         "full-is-restricted-too",
@@ -755,7 +755,7 @@ MUTANTS += [
     Mutant(
         "agent-code-needs-no-opt-in",
         "tests/runners/test_permissions.py::test_running_agent_written_code_needs_the_opt_in",
-        [(ORC, 'if getattr(n.runner, "runs_agent_code", False) and not limits.allow_full:', "if False:")],
+        [(ORC, 'if getattr(n.runner, "runs_agent_code", True) and not limits.allow_full:', "if False:")],
     ),
     Mutant(
         "edit-with-tests-is-not-agent-code",
@@ -834,7 +834,7 @@ MUTANTS += [
     Mutant(
         "verifier-accepts-any-branch",
         "tests/runners/test_handoff.py::test_the_verifier_checks_the_handoff_against_the_branch_head",
-        [("agentgraph/runners/handoff.py", "if self.change_id and branch != self.change_id:", "if False:")],
+        [("agentgraph/runners/handoff.py", "if branch != self.change_id:", "if False:")],
     ),
     Mutant(
         "verifier-accepts-a-stale-sha",
@@ -880,7 +880,13 @@ MUTANTS += [
     Mutant(
         "final-needs-no-verdict",
         "tests/core/test_final_gate.py::test_final_before_any_verdict_is_rejected",
-        [(ORC, 'if action.get("final") and (why := self._unverified(node, run_id, meta or {})):', "if False:")],
+        [
+            (
+                ORC,
+                '            if why:\n                raise InvalidAction(f"{node.name} may not finish the run yet: {why}")',
+                "            if False:\n                pass",
+            )
+        ],
     ),
     Mutant(
         "a-fail-verdict-may-finish",
@@ -890,7 +896,7 @@ MUTANTS += [
     Mutant(
         "a-failed-gate-may-finish",
         "tests/core/test_final_gate.py::test_a_failing_verdict_or_gate_blocks_final",
-        [(ORC, """if got["gate_result"] not in (None, "pass"):""", "if False:")],
+        [(ORC, """if got["gate_result"] not in ("pass", "none"):""", "if False:")],
     ),
     Mutant(
         "an-old-verdict-counts",
@@ -905,7 +911,7 @@ MUTANTS += [
     Mutant(
         "every-graph-needs-a-verdict",
         "tests/core/test_final_gate.py::test_a_graph_without_a_verifier_finishes_freely",
-        [(ORC, """        if not verifiers:\n            return ""\n""", "")],
+        [(ORC, """        if not verifiers:\n            return "", None\n""", "")],
     ),
     Mutant(
         "budget-checked-only-after-success",
@@ -924,18 +930,18 @@ MUTANTS += [
         [
             (
                 "agentgraph/runners/handoff.py",
-                "        gate = None\n        if self.test_command:",
-                "        gate = None\n        path = repo.verifier(sha)\n        if self.test_command:",
+                "        if self.test_command:  # in its own checkout",
+                "        path = repo.verifier(sha)\n        if self.test_command:  # in its own checkout",
             ),
             (
                 "agentgraph/runners/handoff.py",
-                "gate, report = self._gate(repo.verifier(sha), ctx)",
+                "gate, report = self._gate(repo.verifier(sha, strip=False), ctx)",
                 "gate, report = self._gate(path, ctx)",
             ),
             (
                 "agentgraph/runners/handoff.py",
-                '            inp = dataclasses.replace(inp, artifacts={**inp.artifacts, "gate": report})\n        path = repo.verifier(sha)\n',
-                '            inp = dataclasses.replace(inp, artifacts={**inp.artifacts, "gate": report})\n',
+                "        inp = dataclasses.replace(inp, artifacts=shown)\n        path = repo.verifier(sha)\n",
+                "        inp = dataclasses.replace(inp, artifacts=shown)\n",
             ),
         ],
     ),
@@ -972,6 +978,193 @@ MUTANTS += [
                 SPECS_,
                 '"-s", "read-only" if permission == "read-only" else "workspace-write"',
                 '"-s", "read-only" if permission == "read-only" else "danger-full-access"',
+            )
+        ],
+    ),
+    Mutant(
+        "unprobed-cli-may-edit",
+        "tests/runners/test_permissions.py::test_an_unprobed_cli_is_refused_above_read_only",
+        [(ORC, 'if getattr(n.runner, "unprobed", True) and not limits.allow_unprobed:', "if False:")],
+    ),
+    Mutant(
+        "a-wrapper-hides-an-unprobed-cli",
+        "tests/runners/test_permissions.py::test_an_unprobed_cli_is_refused_above_read_only",
+        [(HANDOFF_, 'return bool(getattr(self.inner, "unprobed", True))', "return False")],
+    ),
+    Mutant(
+        "unprobed-cli-may-not-read",
+        "tests/runners/test_permissions.py::test_an_unprobed_cli_may_read",
+        [
+            (
+                "agentgraph/runners/headless.py",
+                '        if self.permission == "read-only":\n            return False\n        return not self.spec.probed or',
+                "        return not self.spec.probed or",
+            )
+        ],
+    ),
+    Mutant(
+        "build-accepts-any-test-command",
+        "tests/runners/test_containment.py::test_a_test_command_that_widens_its_shell_rule_is_refused_when_built",
+        [(SPECS_, 'if test_command and (why := scope_problems(f"Bash({test_command}:*)")):', "if False:")],
+    ),
+    Mutant(
+        "inline-interpreter-code-allowed",
+        "tests/runners/test_containment.py::test_a_test_command_that_widens_its_shell_rule_is_refused_when_built",
+        [(SPECS_, "and words[1].casefold() in INLINE_FLAGS:", "and False:")],
+    ),
+    Mutant(
+        "program-name-not-normalised",
+        "tests/runners/test_containment.py::test_a_test_command_that_widens_its_shell_rule_is_refused_when_built",
+        [(SPECS_, 'name = re.split(r"[\\\\/]", word)[-1].casefold()', "name = word")],
+    ),
+    Mutant(
+        "inline-check-refuses-python-m",
+        "tests/runners/test_containment.py::test_an_ordinary_test_command_still_builds",
+        [(SPECS_, "and words[1].casefold() in INLINE_FLAGS:", ":")],
+    ),
+    Mutant(
+        "codex-resume-leaves-the-sandbox",
+        "tests/runners/test_containment.py::test_no_contained_runner_bypasses_its_sandbox_or_allows_unscoped_tools",
+        [
+            (
+                SPECS_,
+                """sandbox = ["-c", f"sandbox_mode={'read-only' if permission == 'read-only' else 'workspace-write'}"]""",
+                """sandbox = ["-c", f"sandbox_mode={'read-only' if permission == 'read-only' else 'danger-full-access'}"]""",
+            )
+        ],
+    ),
+    Mutant(
+        "handoff-git-runs-repo-hooks",
+        "tests/runners/test_handoff.py::test_the_handoff_commit_runs_no_repo_hook_or_fsmonitor",
+        [(HANDOFF_, '["git", *NO_REPO_CODE, "-C", str(cwd), *args]', '["git", "-C", str(cwd), *args]')],
+    ),
+    Mutant(
+        "worktree-git-runs-repo-hooks",
+        "tests/runners/test_handoff.py::test_the_handoff_commit_runs_no_repo_hook_or_fsmonitor",
+        [(WT, '["git", *NO_REPO_CODE, "-C", str(repo), *args]', '["git", "-C", str(repo), *args]')],
+    ),
+    Mutant(
+        "instructions-reach-the-verifier",
+        "tests/runners/test_handoff.py::test_instruction_files_are_stripped_for_the_agent_but_not_the_gate",
+        [(WT, "_STRIP = AGENT_CONFIG | AGENT_INSTRUCTIONS", "_STRIP = AGENT_CONFIG")],
+    ),
+    Mutant(
+        "strip-is-case-sensitive",
+        "tests/runners/test_handoff.py::test_instruction_files_are_stripped_for_the_agent_but_not_the_gate",
+        [(WT, "if name.casefold() in _STRIP:", "if name in _STRIP:")],
+    ),
+    Mutant(
+        "strip-dirs-case-sensitive",
+        "tests/runners/test_handoff.py::test_instruction_files_are_stripped_for_the_agent_but_not_the_gate",
+        [(WT, "if d.casefold() in _STRIP]", "if d in _STRIP]")],
+    ),
+    Mutant(
+        "the-gate-loses-agents-md",
+        "tests/runners/test_handoff.py::test_instruction_files_are_stripped_for_the_agent_but_not_the_gate",
+        [(HANDOFF_, "self._gate(repo.verifier(sha, strip=False), ctx)", "self._gate(repo.verifier(sha), ctx)")],
+    ),
+    Mutant(
+        "a-null-gate-may-finish",
+        "tests/core/test_final_gate.py::test_a_verdict_that_does_not_say_whether_a_gate_ran_blocks_final",
+        [
+            (
+                ORC,
+                """if got["gate_result"] not in ("pass", "none"):""",
+                """if got["gate_result"] not in ("pass", "none", None):""",
+            )
+        ],
+    ),
+    Mutant(
+        "no-gate-finish-not-logged",
+        "tests/core/test_final_gate.py::test_a_run_may_end_without_a_test_gate_and_says_so",
+        [(ORC, "            if action.get(NO_GATE):\n", "            if False:\n")],
+    ),
+    Mutant(
+        "verifier-shown-a-forged-gate",
+        "tests/runners/test_handoff.py::test_without_a_test_command_the_verifier_sees_no_gate_and_records_none",
+        [(HANDOFF_, "shown = {k: v for k, v in inp.artifacts.items() if k != GATE}", "shown = dict(inp.artifacts)")],
+    ),
+    Mutant(
+        "no-gate-left-null",
+        "tests/runners/test_handoff.py::test_without_a_test_command_the_verifier_sees_no_gate_and_records_none",
+        [(HANDOFF_, '        gate = "none"  # stated', "        gate = None  # stated")],
+    ),
+    Mutant(
+        "gate-not-reserved",
+        "tests/runners/test_handoff.py::test_without_a_test_command_the_verifier_sees_no_gate_and_records_none",
+        [(HANDOFF_, "frozenset({VERDICT, GATE})", "frozenset({VERDICT})")],
+    ),
+    Mutant(
+        "job-record-back-in-the-workdir",
+        "tests/runners/test_job.py::test_the_orphan_record_is_kept_out_of_the_jobs_working_directory",
+        [
+            (
+                "agentgraph/runners/job.py",
+                'return Path(ctx.state_dir, "jobs", name)',
+                "return Path(ctx.workdir or ctx.state_dir, name)",
+            )
+        ],
+    ),
+    Mutant(
+        "job-runs-without-a-state-dir",
+        "tests/runners/test_job.py::test_the_orphan_record_is_kept_out_of_the_jobs_working_directory",
+        [
+            (
+                "agentgraph/runners/job.py",
+                "    if not ctx.state_dir:\n        raise RunnerError(",
+                "    if False:\n        raise RunnerError(",
+            )
+        ],
+    ),
+    Mutant(
+        "orchestrator-gives-jobs-no-state-dir",
+        "tests/runners/test_job.py::test_successful_job_reports_metrics",
+        [(ORC, ", gpu_left, state_dir=self.state_dir)", ", gpu_left)")],
+    ),
+    Mutant(
+        "verifier-change-id-optional",
+        "tests/runners/test_handoff.py::test_a_verifier_must_name_the_change_it_verifies",
+        [(HANDOFF_, 'if not CHANGE_ID.fullmatch(change_id or ""):', "if False:")],
+    ),
+    Mutant(
+        "handoff-trusts-the-git-pointer",
+        "tests/runners/test_handoff.py::test_the_handoff_refuses_a_repointed_git_file",
+        [(HANDOFF_, "        _check_pointer(repo, path)  # before any host git call on what the agent left\n", "")],
+    ),
+    Mutant(
+        "pointer-check-accepts-any-target",
+        "tests/runners/test_handoff.py::test_the_handoff_refuses_a_repointed_git_file",
+        [(WT, "return None if target == d.resolve() else", "return None if True else")],
+    ),
+    Mutant(
+        "undeclared-runner-is-probed",
+        "tests/runners/test_permissions.py::test_a_runner_that_declares_nothing_gets_the_unsafe_answer",
+        [(ORC, 'getattr(n.runner, "unprobed", True)', 'getattr(n.runner, "unprobed", False)')],
+    ),
+    Mutant(
+        "undeclared-runner-runs-no-agent-code",
+        "tests/runners/test_permissions.py::test_a_runner_that_declares_nothing_gets_the_unsafe_answer",
+        [(ORC, 'getattr(n.runner, "runs_agent_code", True)', 'getattr(n.runner, "runs_agent_code", False)')],
+    ),
+    Mutant(
+        "wrapper-trusts-an-undeclared-inner",
+        "tests/runners/test_permissions.py::test_a_runner_that_declares_nothing_gets_the_unsafe_answer",
+        [
+            (
+                HANDOFF_,
+                'return bool(getattr(self.inner, "runs_agent_code", True))',
+                'return bool(getattr(self.inner, "runs_agent_code", False))',
+            )
+        ],
+    ),
+    Mutant(
+        "any-claude-version-counts-as-probed",
+        "tests/runners/test_permissions.py::test_a_claude_version_nobody_probed_is_refused_above_read_only",
+        [
+            (
+                "agentgraph/runners/headless.py",
+                "return not self.spec.probed or self.cli_version not in self.spec.probed_versions",
+                "return not self.spec.probed",
             )
         ],
     ),

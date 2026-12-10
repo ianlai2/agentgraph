@@ -7,3 +7,6 @@ __pycache__/
 
 # Superpowers git worktrees
 .worktrees/
+
+# Agent tool worktrees (subagents)
+.claude/worktrees/

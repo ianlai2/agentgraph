@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 from agentgraph.core import AgentInput, RunContext
+from agentgraph.runners.cli_specs import SPECS
 from agentgraph.runners.headless import HeadlessRunner
 
 TESTS = Path(__file__).resolve().parents[1]
@@ -25,6 +26,7 @@ def scenario(tmp_path: Path, name: str = "sc", **sc) -> Path:
 
 def fake_runner(tmp_path: Path, cli: str, sc: Path, **kw) -> tuple[HeadlessRunner, Path]:
     log = tmp_path / "calls.jsonl"
+    kw.setdefault("cli_version", SPECS[cli].pin)  # the replays stand in for the pinned release
     return HeadlessRunner(cli, exe=[sys.executable, str(REPLAY), str(sc), str(log)], **kw), log
 
 

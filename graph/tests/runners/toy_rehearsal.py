@@ -105,7 +105,9 @@ def replayed(script: dict, d: Path, test_command: str):
         sc = d / f"{agent}.json"
         sc.write_text(json.dumps({"seq": seq}), encoding="utf-8")
         exe = [sys.executable, str(REPLAY), str(sc), str(d / f"{agent}.calls.jsonl")]
-        return HeadlessRunner("claude-cli", "sonnet", permission, exe=exe, test_command=test_command)
+        return HeadlessRunner(
+            "claude-cli", "sonnet", permission, exe=exe, test_command=test_command, cli_version="2.1.340"
+        )
 
     return make
 

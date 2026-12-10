@@ -112,3 +112,20 @@ def test_a_verdict_from_a_rejected_call_does_not_count(make_orc):
     outcomes = [(r["agent"], r["verdict"], r["outcome"]) for r in records(orc, row["id"])]
     assert ("v", "pass", "edge_violation") in outcomes  # the scenario happened
     assert row["status"] != "done"
+
+
+def test_a_verdict_that_does_not_say_whether_a_gate_ran_blocks_final(make_orc):
+    """Steering's re-review, risk 6: a NULL gate let `final` through. A verifier states `pass`, `fail` or
+    `none` (no test command); saying nothing is not a gate that passed."""
+    orc = graph(make_orc, verifier("pass", gate=None), finish_when_told)
+    row = drive(orc, "g", "c", timeout=3.0)
+    assert row["status"] != "done"
+    assert any("gate" in (r["detail"] or "") for r in records(orc, row["id"]) if r["outcome"] == "invalid_action")
+
+
+def test_a_run_may_end_without_a_test_gate_and_says_so(make_orc):
+    orc = graph(make_orc, verifier("pass", gate="none"), finish_when_told)
+    row = drive(orc, "g", "c")
+    assert (row["status"], row["result"]) == ("done", "shipped")
+    events = [dict(e) for e in orc.store.db.execute("SELECT kind, detail FROM events WHERE run_id=?", (row["id"],))]
+    assert any("without a test gate" in e["detail"] for e in events), events

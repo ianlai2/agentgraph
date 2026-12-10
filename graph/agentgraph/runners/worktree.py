@@ -23,10 +23,19 @@ SHA = re.compile(r"^[0-9a-f]{7,40}$")
 # Agent-tool configuration a CLI may load from its working directory: permission grants, hooks, MCP
 # servers. A verifier's checkout is a commit an agent wrote, so these are removed before it runs (C29).
 AGENT_CONFIG = frozenset({".claude", ".gemini", ".codex", ".opencode", ".mcp.json", "opencode.json", "opencode.jsonc"})
+# Instructions a CLI reads from any directory it works in. Written by the implementer, they would steer
+# the verifier (followup 4.1). Names are matched case-insensitively: Windows and macOS load `.Gemini/`.
+AGENT_INSTRUCTIONS = frozenset({"agents.md", "agents.override.md", "claude.md", "claude.local.md", "gemini.md"})
+_STRIP = AGENT_CONFIG | AGENT_INSTRUCTIONS
+
+
+# Every git call agentgraph makes in a repo an agent can write to runs no hook and no fsmonitor command,
+# whatever the repo's config says: those run as the user (followup 3.1).
+NO_REPO_CODE = ("-c", f"core.hooksPath={os.devnull}", "-c", "core.fsmonitor=false")
 
 
 def _git(repo: Path, *args: str) -> str:
-    res = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+    res = subprocess.run(["git", *NO_REPO_CODE, "-C", str(repo), *args], capture_output=True, text=True)
     if res.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)} failed: {res.stderr.strip()}")
     return res.stdout.strip()
@@ -44,11 +53,11 @@ def _set_writable(root: Path, writable: bool) -> None:
 def _strip_agent_config(root: Path) -> None:
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [d for d in dirnames if d != ".git"]
-        for name in [d for d in dirnames if d in AGENT_CONFIG]:
+        for name in [d for d in dirnames if d.casefold() in _STRIP]:
             shutil.rmtree(Path(dirpath, name))
             dirnames.remove(name)
         for name in filenames:
-            if name in AGENT_CONFIG:
+            if name.casefold() in _STRIP:
                 Path(dirpath, name).unlink()
 
 
@@ -89,14 +98,39 @@ class Worktrees:
         self._remember(path)
         return path
 
+    def pointer_problem(self, worktree: str | Path) -> str | None:
+        """Why the worktree's `.git` is not git's own pointer to this repo's admin directory for it, or None.
+
+        An agent can edit `.git` (it is a file in its workdir). Repointed at another repository, a host
+        git call there would run that repository's filters as the user (steering, verification of
+        `67c5697`, item 1). Checked by reading files, so no git runs on an unchecked pointer."""
+        wt = Path(worktree)
+        dotgit = wt / ".git"
+        if dotgit.is_symlink() or not dotgit.is_file():
+            return f"{dotgit} is not git's pointer file"
+        m = re.fullmatch(r"gitdir: (.+?)\r?\n?", dotgit.read_text(errors="replace"))
+        if not m:
+            return f"{dotgit} does not hold a gitdir line"
+        target = Path(m.group(1))
+        target = (target if target.is_absolute() else wt / target).resolve()
+        common = Path(_git(self.repo, "rev-parse", "--git-common-dir"))
+        admin = (common if common.is_absolute() else self.repo / common).resolve() / "worktrees"
+        mine = dotgit.resolve()
+        for d in admin.iterdir() if admin.is_dir() else []:
+            back = d / "gitdir"
+            if back.is_file() and Path(back.read_text().strip()).resolve() == mine:
+                return None if target == d.resolve() else f"{dotgit} points at {target}, not {d}"
+        return f"{wt} is not a registered worktree of {self.repo}"
+
     @staticmethod
     def handoff(worktree: str | Path) -> tuple[str, str]:
         """(branch, head SHA) of a worktree: what one agent passes to the next."""
         wt = Path(worktree)
         return _git(wt, "rev-parse", "--abbrev-ref", "HEAD"), _git(wt, "rev-parse", "HEAD")
 
-    def verifier(self, sha: str) -> Path:
-        """A fresh, detached, read-only checkout of exactly `sha`."""
+    def verifier(self, sha: str, strip: bool = True) -> Path:
+        """A fresh, detached, read-only checkout of exactly `sha`; with `strip`, minus agent configuration
+        and instructions. The test gate's checkout keeps them: it runs the project's own tests."""
         if not SHA.fullmatch(sha):
             raise ValueError(f"bad sha {sha!r}")
         full = _git(self.repo, "rev-parse", "--verify", f"{sha}^{{commit}}")
@@ -104,7 +138,8 @@ class Worktrees:
         self.base.mkdir(exist_ok=True)
         _git(self.repo, "worktree", "add", "--detach", str(path), full)
         self._remember(path)
-        _strip_agent_config(path)
+        if strip:
+            _strip_agent_config(path)
         _set_writable(path, False)
         return path
 
