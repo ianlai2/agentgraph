@@ -10,7 +10,8 @@ per-phase metric with no value under `## Per-phase metrics`.
     (CI) python scripts/check_pr_body.py --base BASE --head HEAD   # reads PR_BODY, in the report workflow
 
 With --base and --head, a PR whose diff changes the banned-pattern log (docs/banned-patterns.md) also needs a
-`## Gardener` section saying what it linted and cleaned up; a diff that cannot be read fails.
+`## Gardener` section saying what it linted and cleaned up, and one that changes a script or workflow that
+judges it (JUDGES) names each under `## Changes to what judges this PR` (F53); a diff that cannot be read fails.
 
 What it cannot observe: whether an answer is true; it reads the evidence as text and follows no link.
 """
@@ -29,6 +30,17 @@ ANSWERS = ("pass", "fail", "inconclusive", "n/a")
 METRICS = ("Review comments", "CI failures by class", "Gate rejections", "Reverts", "Time and tokens per task")
 SEP = " | Answer:"
 LOG = "docs/banned-patterns.md"
+# F53: what judges a PR, run by report.yml from the PR's own checkout. A PR that changes one names it here.
+JUDGES = frozenset(
+    {
+        ".github/workflows/report.yml",
+        "scripts/check_report.py",
+        "scripts/check_pr_body.py",
+        "scripts/check_public_text.py",
+        "scripts/check_claims.py",
+    }
+)
+JUDGES_HEADING = "Changes to what judges this PR"
 
 
 def items(template: Path = TEMPLATE) -> list[str]:
@@ -42,7 +54,9 @@ def _section(body: str, title: str) -> str | None:
     return None if m is None else re.sub(r"<!--.*?-->", "", m.group(1), flags=re.S)
 
 
-def problems(body: str, template: Path = TEMPLATE, log_changed: bool = False) -> list[str]:
+def problems(
+    body: str, template: Path = TEMPLATE, log_changed: bool = False, judges_changed: list[str] | None = None
+) -> list[str]:
     out = []
     lines = [line.strip() for line in body.splitlines()]
     for n, item in enumerate(items(template), 1):
@@ -70,6 +84,10 @@ def problems(body: str, template: Path = TEMPLATE, log_changed: bool = False) ->
     gardener = _section(body, "Gardener")
     if log_changed and (gardener is None or not gardener.strip()):
         out.append(f"the PR changes {LOG}, so its body needs a `## Gardener` section: what was linted and cleaned up")
+    named = _section(body, JUDGES_HEADING) or ""
+    for path in judges_changed or []:
+        if f"`{path}`" not in named:
+            out.append(f"the PR changes {path}, which judges it; name it as `{path}` under `## {JUDGES_HEADING}`")
     return out
 
 
@@ -91,11 +109,11 @@ def main(argv: list[str]) -> int:
             del args[i : i + 2]
     body = Path(args[0]).read_text(encoding="utf-8") if args else os.environ.get("PR_BODY", "")
     try:
-        log_changed = bool(base or head) and LOG in changed(base or "", head or "")
+        files = changed(base or "", head or "") if base or head else []
     except (OSError, subprocess.CalledProcessError) as e:
         print(f"pr body: cannot read what the PR changes ({type(e).__name__})", file=sys.stderr)
         return 1
-    found = problems(body, log_changed=log_changed)
+    found = problems(body, log_changed=LOG in files, judges_changed=sorted(JUDGES & set(files)))
     for p in found:
         print(f"pr body: {p}", file=sys.stderr)
     print("pr body: ok" if not found else f"pr body: {len(found)} problem(s)", file=sys.stderr)

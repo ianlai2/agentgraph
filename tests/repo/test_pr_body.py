@@ -105,3 +105,20 @@ def test_the_report_workflow_tells_the_body_check_what_the_pr_changed():
     wf = yaml.safe_load((ROOT / ".github" / "workflows" / "report.yml").read_text(encoding="utf-8"))
     runs = [str(st.get("run", "")) for st in wf["jobs"]["report"]["steps"]]
     assert any("scripts/check_pr_body.py --base" in r and "--head" in r for r in runs)
+
+
+def test_a_pr_that_changes_what_judges_it_names_each_change_under_its_heading():
+    """F53: report.yml runs on `pull_request` from the PR's own checkout, so a PR can change the scripts and
+    the workflow that judge it. Until the judges run from the base, each such change must be named in the body
+    under `## Changes to what judges this PR`. Cannot observe: a PR that also removes this check, since the
+    check itself runs from the PR (listed under "Spec gaps not closed")."""
+    body = _body()
+    judge = "scripts/check_report.py"
+    assert cpb.JUDGES >= {".github/workflows/report.yml", judge, "scripts/check_pr_body.py"}
+    assert cpb.problems(body, judges_changed=[]) == []  # the control
+    assert any(judge in p for p in cpb.problems(body, judges_changed=[judge]))
+    named = body + f"\n\n## Changes to what judges this PR\n\n- `{judge}`: the verdict line is required.\n"
+    assert cpb.problems(named, judges_changed=[judge]) == []
+    assert any("report.yml" in p for p in cpb.problems(named, judges_changed=[judge, ".github/workflows/report.yml"]))
+    elsewhere = body + f"\n\n## Summary\n\n`{judge}` changed.\n"  # named, but not under the heading
+    assert cpb.problems(elsewhere, judges_changed=[judge])
