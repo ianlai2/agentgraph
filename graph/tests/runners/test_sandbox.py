@@ -295,7 +295,10 @@ def test_the_identity_pins_the_command_line_and_a_substituted_engine_never_match
     assert a.flags != PodmanSandbox(call=fake, memory="64g").identity().flags
     assert a.flags != PodmanSandbox(call=fake).identity().flags, "a gate with a cache runs another command line"
     assert a.substituted and a.key().endswith(" | substituted")
-    assert not PodmanSandbox()._substituted() and PodmanSandbox(run=lambda *a, **k: None)._substituted()
+    assert (
+        not PodmanSandbox()._substituted()
+        and PodmanSandbox(run=lambda *a, **k: ProcResult(0, "", "", 0.0))._substituted()
+    )
 
 
 def test_a_cache_counts_only_if_it_holds_the_bases_requirements(tmp_path):
