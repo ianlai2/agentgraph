@@ -123,10 +123,11 @@ def test_a_job_whose_backend_fails_still_charges_what_it_used(tmp_path):
     """Codex round 8, row 7: the last charge came after the `try/finally` around the backend, so a backend
     that raised skipped it and the run kept GPU-hours the job had used."""
     job = JobRunner([PY, "-c", "pass"], "analyst", gpus=3600, poll=0.01, backend=_FailingBackend())
-    ctx = RunContext("r", "trainer", workdir=str(tmp_path), state_dir=str(tmp_path / "state"))
+    ctx = CountingContext("r", "trainer", workdir=str(tmp_path), state_dir=str(tmp_path / "state"))
     with pytest.raises(RuntimeError, match="the backend failed"):
         job.run(inp(), ctx)
-    assert ctx.gpu_charged > 0, "the job's GPU-hours were not charged"
+    # the charge is counted, not its size: on Windows the clock can read no time passed (C84)
+    assert ctx.charges == 1, "the job's GPU-hours were not charged"
 
 
 def test_gpu_budget_exceeded_outcome_is_recorded(tmp_path, make_orc):
