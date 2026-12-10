@@ -19,6 +19,7 @@ import secrets
 import shutil
 import stat
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -85,6 +86,9 @@ def _holder_gone(lock: Path, stale: float) -> bool:
     return age > stale
 
 
+DELETE_PENDING_REFUSES = sys.platform == "win32"  # creating a file still being deleted fails with EACCES
+
+
 @contextlib.contextmanager
 def _locked(path: Path, wait: float = 30.0, stale: float = 30.0):
     """A lock file next to `path`, taken with O_EXCL, so threads and processes take turns. It holds the
@@ -94,6 +98,15 @@ def _locked(path: Path, wait: float = 30.0, stale: float = 30.0):
     while True:
         try:
             fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except PermissionError:
+            if not DELETE_PENDING_REFUSES:
+                raise
+            # Windows: the holder deleted the lock while a waiter still had it open, so it is "delete
+            # pending" and creating it is refused with EACCES: it is still taken (C75)
+            if time.monotonic() > deadline:
+                raise TimeoutError(f"{lock} is held by another agentgraph process") from None
+            time.sleep(0.01)
+            continue
         except FileExistsError:
             if _holder_gone(lock, stale):
                 with contextlib.suppress(OSError):

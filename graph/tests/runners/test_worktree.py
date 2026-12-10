@@ -213,3 +213,25 @@ def test_a_holder_releases_its_lock_while_another_reads_it(tmp_path, monkeypatch
     with worktree._locked(tmp_path / "registry.json", wait=0.0):
         pass
     assert not lock.exists(), "the lock outlived its holder"
+
+
+def test_a_lock_still_being_deleted_is_waited_for_not_an_error(tmp_path, monkeypatch):
+    """CI run 48530300697 on b12df82 (Windows): a lock deleted while a waiter has it open stays "delete
+    pending", and creating it again is refused with EACCES, not EEXIST; the taker raised and its registry
+    entry was lost. On Windows that refusal means the lock is still taken, so the taker waits. The refusal
+    is made to happen here, so every system proves it."""
+    from agentgraph.runners import worktree
+
+    lock = tmp_path / "registry.json.lock"
+    real = os.open
+    refusals = iter([True, True])
+
+    def pending(path, flags, mode=0o777):
+        if str(path) == str(lock) and next(refusals, False):
+            raise PermissionError(13, "Permission denied")
+        return real(path, flags, mode)
+
+    monkeypatch.setattr(worktree, "DELETE_PENDING_REFUSES", True)
+    monkeypatch.setattr(worktree.os, "open", pending)
+    with worktree._locked(tmp_path / "registry.json", wait=5.0):
+        assert lock.read_text() == str(os.getpid())

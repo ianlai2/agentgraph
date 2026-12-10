@@ -2497,6 +2497,17 @@ MUTANTS += [
         ],
     ),
     Mutant(
+        "a-lock-still-being-deleted-is-an-error",
+        "tests/runners/test_worktree.py::test_a_lock_still_being_deleted_is_waited_for_not_an_error",
+        [
+            (
+                "agentgraph/runners/worktree.py",
+                "            if not DELETE_PENDING_REFUSES:\n                raise",
+                "            if True:\n                raise",
+            )
+        ],
+    ),
+    Mutant(
         "strict-skips-ignores-a-module-skipped-at-collection",
         "tests/test_guardrails.py::test_a_skip_at_collection_or_an_xfail_is_undeclared_too",
         [("tests/strict_skips.py", "def pytest_collectreport(", "def _collectreport_unused(")],
