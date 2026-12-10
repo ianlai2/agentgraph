@@ -4,6 +4,7 @@
 
 | Id | Date | Where | Class | Fix |
 |---|---|---|---|---|
+| G1 | 2026-12-10 | `graph/scripts/prove_tests.py` `podman-gate-gets-the-host-environment` | [stale-anchor]: its anchor, still unique, moved to the cache build's loop, so the mutant no longer broke the gate and survived | re-targeted on the gate's `env = dict(FIXED_ENV)`; the build got its own mutant; caught by `prove_tests.py --changed` before the push, which is the existing prevention |
 
 ## 2026-12-10, task 2.1, the cloud container half (measured)
 
