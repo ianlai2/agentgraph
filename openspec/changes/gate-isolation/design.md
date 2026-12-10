@@ -12,7 +12,7 @@
 
 ### D1. The container
 
-The first backend is a rootless OCI container on Linux, started per gate run:
+The first backend is an OCI container on Linux, started per gate run. Whether the engine runs rootless or rootful is measured on the CI runner (task 2.1), not assumed:
 
 - `--network none`; no published ports; no host IPC, PID or UTS namespace.
 - A read-only root from a toolchain image pinned by digest (the digest is part of the backend identity).
@@ -22,7 +22,9 @@ The first backend is a rootless OCI container on Linux, started per gate run:
 - A fixed environment: `PATH`, `LANG`, `HOME`, `CI=1`, `TMPDIR`. Nothing from the host environment passes, so no credential can.
 - Teardown removes the container and its copy whatever the outcome; a process left running fails the probe.
 
-Why a container rather than bubblewrap: hosted Linux CI runners restrict unprivileged user namespaces, and a container engine is present there, so the probe can run in CI where the evidence must come from. A bubblewrap backend can be added later as a second entry with its own probe; the interface does not change.
+Why a container: the probe's evidence must come from CI, and a container engine ships on the hosted Linux runners. Rootless engines and bubblewrap both need unprivileged user namespaces, which hosted runners may restrict; task 2.1 measures that before the engine mode is chosen. A bubblewrap backend can be added later as a second entry with its own probe; the interface does not change.
+
+The full opt-in stays: a node with a gate needs it whether or not the gate is isolated, unchanged. The existing throwaway-home requirement still governs the gate that is not isolated; an isolated gate meets it by having no host home at all (its only home variable is `HOME=/tmp/home`, and no other home or CLI config variable is set).
 
 ### D2. What the gate may read and write
 
@@ -70,9 +72,10 @@ A change to the backend, the image or the probe needs a new probe run and a new 
 - A container escape in the engine or kernel is outside what a probe can show; the probe proves the configuration, not the engine. Recorded as a residual risk.
 - The dependency rule makes gates on lockfile changes inconclusive. That is the conservative side; the human gate decides them as today.
 - One container start per gate adds seconds; measured before the entry is proposed.
+- A rootful engine gives the orchestrator a socket that is root-equivalent on the host. The gate never sees it (the probe checks), but a compromised orchestrator could use it. If task 2.1 finds only rootful available, this risk goes to the owner before the backend is built.
 - Windows gates stay inconclusive until a Windows backend is proposed and probed.
 
 ## Open questions (conservative choice logged)
 
-- Engine: docker or podman on the CI runner. Logged choice: whichever the runner ships, named in the identity, so the entry pins it.
+- Engine and mode: docker or podman, rootless or rootful, on the CI runner. Measured in task 2.1. Logged choice: rootless if the runner allows it, named in the identity so the entry pins it.
 - Whether the probe should also run on the developer's machine before a local gate counts. Logged choice: no; a local gate is not isolated unless its identity matches a CI-proven entry.
