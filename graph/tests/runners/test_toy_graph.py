@@ -33,7 +33,7 @@ def test_prepare_makes_a_fresh_repo_and_refuses_an_existing_dir(tmp_path):
         prepare(repo)
 
 
-SAME_VENDOR_FAILS = {"run_done", "verdict_recorded", "verdict_agrees_with_test_gate"}
+SAME_VENDOR_FAILS = {"verdict_recorded", "verdict_agrees_with_test_gate"}
 
 
 @pytest.mark.parametrize(
@@ -46,7 +46,8 @@ SAME_VENDOR_FAILS = {"run_done", "verdict_recorded", "verdict_agrees_with_test_g
 )
 def test_rehearsal_of_the_real_run(tmp_path, graph, outcomes, same_vendor):
     """The real runs pinned every agent to one vendor's model: replayed today, the verifier's pass is capped
-    and the run ends inconclusive, never done. With the verifier on another vendor's model it ends done."""
+    and the run ends inconclusive, never done. With the verifier on another vendor's model its gate still is
+    not isolated (F2), so the run waits for the human gate, which verify-graph never answers (item E)."""
     repo = prepare(tmp_path / "toy")
     base = git(repo, "rev-parse", "main")
     out, raw = tmp_path / "ev.json", tmp_path / "raw"
@@ -56,14 +57,14 @@ def test_rehearsal_of_the_real_run(tmp_path, graph, outcomes, same_vendor):
         "--max-calls", "8", "--timeout", "90", "--raw-dir", str(raw), "--out", str(out),
     ] + (["--allow-same-vendor"] if same_vendor else [])  # fmt: skip
     p = subprocess.run(argv, cwd=tmp_path, capture_output=True, text=True, timeout=150)
-    assert (p.returncode == 0) is not same_vendor, p.stdout + p.stderr
+    assert p.returncode == 1, p.stdout + p.stderr  # never `done` until a gate is isolated
     ev = json.loads(out.read_text(encoding="utf-8"))
     checks = {c["name"]: c["ok"] for c in ev["checks"]}
     names = [
         "run_done", "one_record_per_call", "nobody_answered_for_the_human", "tests_pass",
         "verifier_saw_the_handoff_sha", "verdict_recorded", "verdict_agrees_with_test_gate",
     ]  # fmt: skip
-    assert checks == {n: not (same_vendor and n in SAME_VENDOR_FAILS) for n in names}
+    assert checks == {n: n != "run_done" and not (same_vendor and n in SAME_VENDOR_FAILS) for n in names}
     run = ev["run"]
     agents = ["coordinator", "implementer", "verifier", "coordinator"]
     assert [r["agent"] for r in run["records"]] == ["coordinator"] * (len(outcomes) - 4) + agents
@@ -74,8 +75,12 @@ def test_rehearsal_of_the_real_run(tmp_path, graph, outcomes, same_vendor):
     assert handoff["branch"] == "toy-change"
     ver = run["records"][-2]
     verdict = "inconclusive (same vendor)" if same_vendor else "pass"
-    assert (ver["sha"], ver["gate_result"], ver["verdict"]) == (handoff["sha"], "pass", verdict)
-    assert run["outcome"] == ("inconclusive" if same_vendor else "done")
+    assert (ver["sha"], ver["gate_result"], ver["verdict"]) == (
+        handoff["sha"],
+        "inconclusive (gate not isolated)",
+        verdict,
+    )
+    assert run["outcome"] == ("inconclusive" if same_vendor else "awaiting_acceptance")
     assert run["artifacts"]["verdict"]["content"].startswith(verdict)
     assert "def r2_score" in git(repo, "show", f"{handoff['sha']}:model.py")
     assert git(repo, "rev-parse", "main") == base, "the main checkout is untouched"

@@ -23,6 +23,15 @@ def handoff(sha: str) -> str:
 class Verifier(FnRunner):
     role: str = "verifier"
     requires: dict[str, list[str]] = field(default_factory=lambda: {"handoff": ["branch", "sha"]})
+    gate_isolation: str = "test-proof"  # counts only where a test records it (here; see test_gate_isolation)
+
+
+@pytest.fixture(autouse=True)
+def isolated_gates(monkeypatch):
+    """These tests are about when a final may go, not about isolation: their gate is taken as proven."""
+    from agentgraph.core import orchestrator
+
+    monkeypatch.setattr(orchestrator, "ISOLATED_GATES", frozenset({"test-proof"}))
 
 
 def verifier(verdict: str, gate: str | None = "pass", sha: str | None = None):
@@ -127,9 +136,10 @@ def test_a_verdict_that_does_not_say_whether_a_gate_ran_blocks_final(make_orc):
 @pytest.mark.parametrize("gate", ["inconclusive", "none"])  # `none`: what records said before runner hardening
 def test_a_run_may_end_without_a_test_gate_and_says_so(make_orc, gate):
     """Steering's addendum, point 1: a run that ends without a test gate is inconclusive, not a pass. It may still
-    end (D-away-19, the user's call), but its result says so, wherever it is read."""
+    end (D-away-19, the user's call), but its result says so, wherever it is read, and (item E) it ends with
+    its own status, `ungated`, never `done`."""
     orc = graph(make_orc, verifier("pass", gate=gate), finish_when_told)
     row = drive(orc, "g", "c")
-    assert (row["status"], row["result"]) == ("done", "[inconclusive: no test gate ran] shipped")
+    assert (row["status"], row["result"]) == ("ungated", "[inconclusive: no test gate ran] shipped")
     events = [dict(e) for e in orc.store.db.execute("SELECT kind, detail FROM events WHERE run_id=?", (row["id"],))]
     assert any("without a test gate" in e["detail"] for e in events), events

@@ -266,7 +266,7 @@ MUTANTS = [
     Mutant(
         "a-same-vendor-run-ends-like-any-other",
         "tests/core/test_vendor_gate.py::test_override_allowed_and_recorded",
-        [(ORC, "if action.get(NO_GATE) == SAME_VENDOR_END:", "if False:")],
+        [(ORC, "if mark == SAME_VENDOR_END:", "if False:")],
     ),
     Mutant(
         "notify-misses-an-inconclusive-run",
@@ -284,8 +284,8 @@ MUTANTS = [
         [
             (
                 ORC,
-                'RUN_ENDS = ("done", "failed", "stalled", "inconclusive")',
-                'RUN_ENDS = ("done", "failed", "inconclusive")',
+                'RUN_ENDS = ("done", "failed", "stalled", "inconclusive", "ungated", ACCEPTED)',
+                'RUN_ENDS = ("done", "failed", "inconclusive", "ungated", ACCEPTED)',
             )
         ],
     ),
@@ -1058,7 +1058,7 @@ MUTANTS += [
     Mutant(
         "a-failed-gate-may-finish",
         "tests/core/test_final_gate.py::test_a_failing_verdict_or_gate_blocks_final",
-        [(ORC, """if got["gate_result"] not in ("pass", *NO_GATE_RAN):""", "if False:")],
+        [(ORC, """if got["gate_result"] not in PASSABLE:""", "if False:")],
     ),
     Mutant(
         "an-old-verdict-counts",
@@ -1236,15 +1236,15 @@ MUTANTS += [
         [
             (
                 ORC,
-                """if got["gate_result"] not in ("pass", *NO_GATE_RAN):""",
-                """if got["gate_result"] not in ("pass", *NO_GATE_RAN, None):""",
+                """if got["gate_result"] not in PASSABLE:""",
+                """if got["gate_result"] not in (*PASSABLE, None):""",
             )
         ],
     ),
     Mutant(
         "no-gate-finish-not-logged",
         "tests/core/test_final_gate.py::test_a_run_may_end_without_a_test_gate_and_says_so",
-        [(ORC, "            if action.get(NO_GATE):\n", "            if False:\n")],
+        [(ORC, "            if mark == INCONCLUSIVE:\n", "            if False:\n")],
     ),
     Mutant(
         "verifier-shown-a-forged-gate",
@@ -1753,7 +1753,7 @@ MUTANTS += [
         [
             (
                 ORC,
-                """return self._finish(run_id, "done", f"{INCONCLUSIVE} {action['final']}")""",
+                """return self._finish(run_id, "ungated", f"{INCONCLUSIVE} {action['final']}")""",
                 """return self._finish(run_id, "done", action["final"])""",
             )
         ],
@@ -2413,6 +2413,86 @@ MUTANTS += [
                 "agentgraph/runners/job.py",
                 "            remove_file(rec_path)\n        if self.gpus:",
                 "            rec_path.unlink(missing_ok=True)\n        if self.gpus:",
+            )
+        ],
+    ),
+    Mutant(
+        "a-gate-not-isolated-counts-as-a-pass",
+        "tests/core/test_gate_isolation.py::test_a_passing_gate_that_is_not_isolated_waits_for_the_human",
+        [(ORC, 'if meta.get("gate_result") == "pass":  # what it counts as', "if False:  # what it counts as")],
+    ),
+    Mutant(
+        "a-named-isolation-proof-counts-unrecorded",
+        "tests/core/test_gate_isolation.py::test_only_a_gate_proven_isolated_passes",
+        [
+            (
+                ORC,
+                'if getattr(node.runner, "gate_isolation", None) in ISOLATED_GATES:',
+                'if getattr(node.runner, "gate_isolation", None):',
+            )
+        ],
+    ),
+    Mutant(
+        "a-plain-pass-record-reads-as-isolated",
+        "tests/core/test_gate_isolation.py::test_a_plain_pass_in_the_record_counts_as_not_isolated",
+        [
+            (
+                ORC,
+                "        if gate == GATE_ISOLATED_PASS:\n            return None",
+                '        if gate in (GATE_ISOLATED_PASS, "pass"):\n            return None',
+            )
+        ],
+    ),
+    Mutant(
+        "acceptance-ignores-a-moved-handoff",
+        "tests/core/test_gate_isolation.py::test_acceptance_is_refused_unless_the_run_waits_for_it_and_the_handoff_is_unchanged",
+        [("agentgraph/core/control.py", "        if check_unchanged:", "        if False:")],
+    ),
+    Mutant(
+        "acceptance-of-a-run-not-waiting",
+        "tests/core/test_gate_isolation.py::test_acceptance_is_refused_unless_the_run_waits_for_it_and_the_handoff_is_unchanged",
+        [("agentgraph/core/control.py", 'if not cur or cur["status"] != AWAITING:', "if not cur:")],
+    ),
+    Mutant(
+        "a-waiting-run-keeps-its-queue",
+        "tests/core/test_gate_isolation.py::test_a_waiting_run_takes_no_more_actions_and_can_still_be_cancelled",
+        [
+            (
+                ORC,
+                '            db.execute("UPDATE runs SET status=?, updated=? WHERE id=?", (AWAITING, self.clock(), run_id))',
+                "            pass",
+            )
+        ],
+    ),
+    Mutant(
+        "a-waiting-run-cannot-be-cancelled",
+        "tests/core/test_gate_isolation.py::test_a_waiting_run_takes_no_more_actions_and_can_still_be_cancelled",
+        [
+            (
+                "agentgraph/core/control.py",
+                '"cancelled": ("running", "paused", "stalled", AWAITING),',
+                '"cancelled": ("running", "paused", "stalled"),',
+            )
+        ],
+    ),
+    Mutant(
+        "a-gate-not-isolated-is-not-offered-to-the-human",
+        "tests/core/test_gate_isolation.py::test_a_passing_gate_that_is_not_isolated_waits_for_the_human",
+        [(ORC, "            if mark == AWAITING:\n", "            if False:\n")],
+    ),
+    Mutant(
+        "dogfood-without-allow-full",
+        "tests/core/test_gate_isolation.py::test_dogfood_is_an_operator_opt_in_behind_allow_full_and_is_never_a_pass",
+        [(ORC, "if limits.dogfood and not limits.allow_full:", "if False:")],
+    ),
+    Mutant(
+        "a-dogfood-gate-reads-as-a-pass",
+        "tests/core/test_gate_isolation.py::test_dogfood_is_an_operator_opt_in_behind_allow_full_and_is_never_a_pass",
+        [
+            (
+                ORC,
+                "return GATE_DOGFOOD if self.limits.dogfood else GATE_NOT_ISOLATED",
+                "return GATE_ISOLATED_PASS if self.limits.dogfood else GATE_NOT_ISOLATED",
             )
         ],
     ),

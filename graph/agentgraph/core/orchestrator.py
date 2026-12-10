@@ -9,7 +9,7 @@ import sys
 import time
 from pathlib import Path
 
-from .control import HUMAN, Control, _enqueue, missing_inputs
+from .control import ACCEPTED, AWAITING, HUMAN, Control, _enqueue, missing_inputs
 from .records import RunRecords
 from .redaction import TOKEN_FILE, redact, register_secret_file
 from .store import Store
@@ -30,7 +30,7 @@ from .types import (
 HOP_LIMIT = "hop_limit"  # the action would have passed max_hops, so none of it was applied
 LIVE = ("running", "paused")  # run states in which an in-flight action may still be applied
 # Every status a run can end with. notify and the console read this list, so a new one is never missed (C66).
-RUN_ENDS = ("done", "failed", "stalled", "inconclusive")
+RUN_ENDS = ("done", "failed", "stalled", "inconclusive", "ungated", ACCEPTED)
 
 
 class _LeaseLost(Exception):
@@ -51,10 +51,25 @@ INCONCLUSIVE = "[inconclusive: no test gate ran]"
 CHECKERS = ("verifier", "judge", "auditor")
 SAME_VENDOR_VERDICT = "inconclusive (same vendor)"
 SAME_VENDOR_END = "[inconclusive: same vendor]"
+# Item E, the owner's rule: a test gate gives pass or fail only when it is isolated (it cannot write the
+# trusted tree, registry, evidence or scoring code; no user credentials, no network), proven by a probe with
+# canaries. A runner names its proof as `gate_isolation`; it counts only once recorded here, and none is until
+# F2. Any other passing gate is "inconclusive (gate not isolated)" and the human gate decides, except under
+# the operator's `--dogfood` (behind --allow-full), where it is accepted as such and never called a pass.
+ISOLATED_GATES: frozenset[str] = frozenset()
+GATE_ISOLATED_PASS = "pass (isolated)"
+GATE_NOT_ISOLATED = "inconclusive (gate not isolated)"
+GATE_DOGFOOD = "inconclusive (gate not isolated), accepted for dogfood"
+DOGFOOD_END = f"[{GATE_DOGFOOD}]"
+PASSABLE = ("pass", GATE_ISOLATED_PASS, GATE_NOT_ISOLATED, GATE_DOGFOOD, *NO_GATE_RAN)  # gates a final may follow
 
 
 def check_graph(nodes: list[Node], limits: Limits) -> None:
     """Load-time validation: unique names, known edges, and the vendor gate (design D9)."""
+    if limits.dogfood and not limits.allow_full:
+        raise ValueError(
+            "dogfood (accepting a gate that is not isolated) is only for agentgraph's own dogfood behind --allow-full"
+        )
     names = [n.name for n in nodes]
     if len(set(names)) != len(names):
         raise ValueError(f"duplicate node names in {names}")
@@ -405,6 +420,8 @@ class Orchestrator:
             capped = node.name in self.same_vendor and meta.get("verdict") == "pass"
             if capped:  # at most inconclusive: in the record, the final gate and the verdict artifact
                 meta["verdict"] = SAME_VENDOR_VERDICT
+            if meta.get("gate_result") == "pass":  # what it counts as, in the record and the final gate
+                meta["gate_result"] = self._gate_pass(node)
             action = self._validate(node, res.action, run_id, meta)
             if capped:
                 action = _cap_verdict_artifact(action)
@@ -478,14 +495,20 @@ class Orchestrator:
             ),
         )
         if action.get("final"):
-            if action.get(NO_GATE) == SAME_VENDOR_END:
+            mark = action.get(NO_GATE)
+            if mark == SAME_VENDOR_END:
                 self.store.log(run_id, "orchestrator", "note", "final accepted on a same-vendor checker's verdict")
                 return self._finish(run_id, "inconclusive", f"{SAME_VENDOR_END} {action['final']}")
-            if action.get(NO_GATE):
+            if mark == INCONCLUSIVE:
                 self.store.log(
                     run_id, "orchestrator", "note", "final accepted without a test gate (verifier had no test command)"
                 )
-                return self._finish(run_id, "done", f"{INCONCLUSIVE} {action['final']}")
+                return self._finish(run_id, "ungated", f"{INCONCLUSIVE} {action['final']}")
+            if mark == DOGFOOD_END:
+                self.store.log(run_id, "orchestrator", "note", "final accepted for dogfood on a gate not isolated")
+                return self._finish(run_id, ACCEPTED, f"{DOGFOOD_END} {action['final']}")
+            if mark == AWAITING:
+                return self._await_acceptance(run_id, action["final"])
             return self._finish(run_id, "done", action["final"])
         if over := self._over_budget(run_id):
             return self._finish(run_id, "failed", over)
@@ -593,8 +616,8 @@ class Orchestrator:
             got = dict(row)
         if got["verdict"] not in ("pass", SAME_VENDOR_VERDICT):
             return f"the latest verdict is {got['verdict']!r}, not 'pass'", None
-        if got["gate_result"] not in ("pass", *NO_GATE_RAN):  # NULL: the verifier never said whether a gate ran
-            return f"the latest verdict's test gate is {got['gate_result']!r}, not 'pass' or 'inconclusive'", None
+        if got["gate_result"] not in PASSABLE:  # NULL: the verifier never said whether a gate ran
+            return f"the latest verdict's test gate is {got['gate_result']!r}, not a pass or inconclusive", None
         board = self._artifacts(run_id)
         for v in verifiers:
             for key in _requires(v):
@@ -608,9 +631,55 @@ class Orchestrator:
                         f"the latest verdict is for {have[:12] or 'no commit'}, but {key!r} now names {want[:12]}",
                         None,
                     )
-        if got["verdict"] == SAME_VENDOR_VERDICT:
-            return "", SAME_VENDOR_END
-        return "", INCONCLUSIVE if got["gate_result"] in NO_GATE_RAN else None
+        return "", self._final_gate_mark(got["verdict"], got["gate_result"])
+
+    @staticmethod
+    def _final_gate_mark(verdict: str, gate: str) -> str | None:
+        """How a run whose final passed the gate ends, strongest reason first (a failed gate never gets
+        here): a same-vendor verdict ends inconclusive and is never offered to the human; no test gate ends
+        ungated; a gate proven isolated ends done; a dogfood gate ends accepted for dogfood; anything else,
+        a plain `pass` from a record made before isolation was recorded included, waits for the human."""
+        if verdict == SAME_VENDOR_VERDICT:
+            return SAME_VENDOR_END
+        if gate in NO_GATE_RAN:
+            return INCONCLUSIVE
+        if gate == GATE_ISOLATED_PASS:
+            return None
+        if gate == GATE_DOGFOOD:
+            return DOGFOOD_END
+        return AWAITING
+
+    def _gate_pass(self, node: Node) -> str:
+        """What a passing test gate counts as: a pass only from a gate whose isolation proof is recorded."""
+        if getattr(node.runner, "gate_isolation", None) in ISOLATED_GATES:
+            return GATE_ISOLATED_PASS
+        return GATE_DOGFOOD if self.limits.dogfood else GATE_NOT_ISOLATED
+
+    def _await_acceptance(self, run_id: str, final: str) -> None:
+        """Stop the run and ask the human whether to accept it: nothing is claimed while it waits, and only
+        `Control.accept` or `reject` (the operator, never an action) ends it. The question records what was
+        verified, so an acceptance is void if it changed."""
+        verifiers = [n for n in self.nodes.values() if _role(n) == "verifier"]
+        board = self._artifacts(run_id)
+        asked = {"final": final, "artifacts": {k: board.get(k) for v in verifiers for k in sorted(_requires(v))}}
+        question = (
+            f"The verifier passed this run, but its test gate is not isolated, so the pass counts only as "
+            f"{GATE_NOT_ISOLATED!r}. Accept the run (`graph accept {run_id}`) or reject it "
+            f"(`graph reject {run_id}`). Its final: {final}"
+        )
+        with self.store.tx() as db:
+            if db.execute("SELECT status FROM runs WHERE id=?", (run_id,)).fetchone()["status"] not in LIVE:
+                return
+            db.execute("UPDATE runs SET status=?, updated=? WHERE id=?", (AWAITING, self.clock(), run_id))
+            db.execute(
+                "UPDATE messages SET status='cancelled' WHERE run_id=? AND status IN ('queued','leased')", (run_id,)
+            )
+            _enqueue(db, run_id, "orchestrator", HUMAN, question, now=self.clock())
+            db.execute(
+                "INSERT INTO events(run_id,ts,agent,kind,detail) VALUES(?,?,?,?,?)",
+                (run_id, self.clock(), "orchestrator", AWAITING, json.dumps(asked)),
+            )
+        self._done.setdefault(run_id, asyncio.Event()).set()
 
     def _validate(self, node: Node, action, run_id: str, meta: dict | None = None) -> dict:
         if not isinstance(action, dict):

@@ -1,0 +1,169 @@
+"""Item E, the owner's rule: a test gate gives pass or fail only when it is isolated (it cannot write the
+trusted tree, the registry, evidence or scoring code; no user credentials, no network), proven by a probe
+with canaries. Until F2 proves one, no gate is: a passing gate counts only as "inconclusive (gate not
+isolated)" and the human gate decides. The human's acceptance ends the run "accepted by the human gate
+(test gate inconclusive)", never `done`. The one exception, agentgraph's own dogfood behind `--allow-full`,
+reports "inconclusive (gate not isolated), accepted for dogfood", never a pass. A run whose verifier ran no
+test gate ends `ungated`, never `done`.
+"""
+
+import json
+
+import pytest
+
+from agentgraph.core import Control, Limits, Node
+from agentgraph.core.orchestrator import (
+    GATE_DOGFOOD,
+    GATE_ISOLATED_PASS,
+    GATE_NOT_ISOLATED,
+    check_graph,
+)
+
+from .conftest import FnRunner, act, drive, records
+from .test_final_gate import finish_when_told, graph, handoff, verifier
+
+
+def asks(orc, run_id):
+    return [
+        r["content"]
+        for r in orc.store.db.execute(
+            "SELECT content FROM messages WHERE run_id=? AND recipient='human' AND status='queued'", (run_id,)
+        )
+    ]
+
+
+def test_a_passing_gate_that_is_not_isolated_waits_for_the_human(make_orc):
+    orc = graph(make_orc, verifier("pass", gate="pass"), finish_when_told)
+    row = drive(orc, "g", "c")
+    assert row["status"] == "awaiting_acceptance", dict(row)
+    assert [r["gate_result"] for r in records(orc, row["id"]) if r["agent"] == "v"] == [GATE_NOT_ISOLATED]
+    (ask,) = asks(orc, row["id"])
+    assert "not isolated" in ask and "accept" in ask
+    Control(orc.store).accept(row["id"])
+    end = orc.store.db.execute("SELECT status, result FROM runs WHERE id=?", (row["id"],)).fetchone()
+    assert (end["status"], end["result"]) == (
+        "accepted",
+        "[accepted by the human gate (test gate inconclusive)] shipped",
+    )
+    assert "pass" not in end["result"].replace("passed", "")
+    assert asks(orc, row["id"]) == [], "the question is answered"
+
+
+def test_the_human_may_reject_it(make_orc):
+    orc = graph(make_orc, verifier("pass", gate="pass"), finish_when_told)
+    row = drive(orc, "g", "c")
+    Control(orc.store).reject(row["id"], "the gate wrote outside its checkout")
+    end = orc.store.db.execute("SELECT status, result FROM runs WHERE id=?", (row["id"],)).fetchone()
+    assert end["status"] == "failed" and "rejected by the human gate" in end["result"]
+
+
+def test_acceptance_is_refused_unless_the_run_waits_for_it_and_the_handoff_is_unchanged(make_orc):
+    orc = graph(make_orc, verifier("pass", gate="inconclusive"), finish_when_told)
+    row = drive(orc, "g", "c")
+    with pytest.raises(ValueError, match="awaiting_acceptance"):
+        Control(orc.store).accept(row["id"])  # an ungated run is not waiting for anyone
+    orc = graph(make_orc, verifier("pass", gate="pass"), finish_when_told)
+    row = drive(orc, "g", "c")
+    with orc.store.tx() as db:  # the handoff moved after the question was asked
+        db.execute("UPDATE artifacts SET content=? WHERE run_id=? AND key='handoff'", (handoff("b" * 40), row["id"]))
+    with pytest.raises(ValueError, match="handoff"):
+        Control(orc.store).accept(row["id"])
+    assert orc.store.db.execute("SELECT status FROM runs WHERE id=?", (row["id"],)).fetchone()[0] == (
+        "awaiting_acceptance"
+    )
+
+
+def test_a_waiting_run_takes_no_more_actions_and_can_still_be_cancelled(make_orc):
+    """While the human decides, nothing is claimed: a second `final` ends nothing, the run neither stalls nor
+    spends its budget, and it can be cancelled."""
+    orc = graph(make_orc, verifier("pass", gate="pass"), finish_when_told)
+    row = drive(orc, "g", "c")
+    calls = orc.store.db.execute("SELECT calls FROM runs WHERE id=?", (row["id"],)).fetchone()[0]
+    with pytest.raises(ValueError):
+        orc.ping(row["id"], "c", "finish now")  # a steer cannot restart it either
+    again = drive(orc, "g2", "c")  # workers run again, on another run, long enough to claim anything queued
+    assert again["status"] == "awaiting_acceptance"
+    now = orc.store.db.execute("SELECT status, calls FROM runs WHERE id=?", (row["id"],)).fetchone()
+    assert (now["status"], now["calls"]) == ("awaiting_acceptance", calls)
+    Control(orc.store).set_status(row["id"], "cancelled")
+    assert orc.store.db.execute("SELECT status FROM runs WHERE id=?", (row["id"],)).fetchone()[0] == "cancelled"
+
+
+def test_a_failing_gate_still_blocks_and_a_same_vendor_pass_is_never_offered(make_orc):
+    """Precedence: a failed gate blocks as before (not isolated never makes a result weaker); a same-vendor
+    verdict ends `inconclusive` without asking; no gate ran ends `ungated`."""
+    row = drive(graph(make_orc, verifier("pass", gate="fail"), finish_when_told), "g", "c")
+    assert row["status"] not in ("awaiting_acceptance", "accepted", "done")
+    orc = graph(make_orc, verifier("inconclusive (same vendor)", gate="pass"), finish_when_told)
+    row = drive(orc, "g", "c")
+    assert row["status"] == "inconclusive" and asks(orc, row["id"]) == []
+
+
+@pytest.mark.parametrize("gate", ["inconclusive", "none"])
+def test_a_run_whose_verifier_ran_no_test_gate_ends_ungated_never_done(make_orc, gate):
+    row = drive(graph(make_orc, verifier("pass", gate=gate), finish_when_told), "g", "c")
+    assert (row["status"], row["result"]) == ("ungated", "[inconclusive: no test gate ran] shipped")
+
+
+def test_a_graph_without_a_verifier_still_ends_done(make_orc):
+    orc = make_orc([Node("a", FnRunner(lambda inp, ctx: act(final="ok")), "", can_finish=True)])
+    assert drive(orc, "g", "a")["status"] == "done"
+
+
+def test_only_a_gate_proven_isolated_passes(make_orc, monkeypatch):
+    """A runner that declares nothing is not isolated; one that names a proof is, only once the proof is
+    recorded (none is until F2), and then its pass is recorded as such and the run ends `done`."""
+    from agentgraph.core import orchestrator
+
+    ver = verifier("pass", gate="pass")
+    ver.gate_isolation = "canary-probe-1"  # type: ignore[attr-defined]
+    orc = graph(make_orc, ver, finish_when_told)
+    assert drive(orc, "g", "c")["status"] == "awaiting_acceptance", "a named proof that is not recorded"
+    monkeypatch.setattr(orchestrator, "ISOLATED_GATES", frozenset({"canary-probe-1"}))
+    orc = graph(make_orc, ver, finish_when_told)
+    row = drive(orc, "g2", "c")
+    assert (row["status"], row["result"]) == ("done", "shipped")
+    assert [r["gate_result"] for r in records(orc, row["id"]) if r["agent"] == "v"][-1] == GATE_ISOLATED_PASS
+
+
+def test_a_plain_pass_in_the_record_counts_as_not_isolated(make_orc):
+    """A record written before this change says `pass` without saying whether the gate was isolated; it is
+    read as not isolated, so the human decides (the conservative reading)."""
+    orc = graph(make_orc, verifier("pass", gate="pass"), finish_when_told)
+    assert orc._final_gate_mark("pass", "pass") == orc._final_gate_mark("pass", GATE_NOT_ISOLATED)
+
+
+def test_dogfood_is_an_operator_opt_in_behind_allow_full_and_is_never_a_pass(make_orc):
+    with pytest.raises(ValueError, match="dogfood"):
+        check_graph([Node("a", FnRunner(lambda inp, ctx: act()), "", can_finish=True)], Limits(dogfood=True))
+    impl = FnRunner(lambda inp, ctx: act(send=[("v", "verify")], artifacts={"handoff": handoff("a" * 40)}))
+    orc = make_orc(
+        [
+            Node("c", FnRunner(finish_when_told), "", ["i"], can_finish=True),
+            Node("i", impl, "", ["v"]),
+            Node("v", verifier("pass", gate="pass"), "", ["c"]),
+        ],
+        dogfood=True,
+        allow_full=True,
+    )
+    row = drive(orc, "g", "c")
+    assert (row["status"], row["result"]) == (
+        "accepted",
+        "[inconclusive (gate not isolated), accepted for dogfood] shipped",
+    )
+    assert [r["gate_result"] for r in records(orc, row["id"]) if r["agent"] == "v"] == [GATE_DOGFOOD]
+    assert asks(orc, row["id"]) == []
+
+
+def test_an_action_cannot_claim_acceptance(make_orc):
+    """Only the operator's Control call accepts: an agent's artifact or message naming acceptance is data."""
+    orc = graph(
+        make_orc,
+        verifier("pass", gate="pass"),
+        lambda inp, ctx: (
+            act(final="shipped", artifacts={"acceptance": json.dumps({"accepted": True})})
+            if any(m["from"] == "v" for m in inp.inbox)
+            else act(send=[("i", "build it")])
+        ),
+    )
+    assert drive(orc, "g", "c")["status"] == "awaiting_acceptance"

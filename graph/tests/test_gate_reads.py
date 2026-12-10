@@ -171,7 +171,8 @@ def _handoff_run(repo: Path, tmp_path: Path):
         orc.close()
 
     log = _record(go)
-    assert (row["status"], row["result"]) == ("done", "verified")
+    # the gate is not isolated (F2), so the human decides: the run waits for them (item E)
+    assert (row["status"], row["result"]) == ("awaiting_acceptance", None)
     assert inner.seen, "the implementer never ran"
     return log, inner.seen[0]
 

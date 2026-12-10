@@ -8,6 +8,10 @@ import uuid
 from .store import Store
 
 HUMAN = "human"  # special mailbox: agents may ask the operator; replies come from the console
+AWAITING = "awaiting_acceptance"  # a run whose gate was not isolated, stopped until the human decides
+ACCEPTED = "accepted"  # how such a run ends when the human accepts it: never `done`, never a pass
+ACCEPTED_END = "[accepted by the human gate (test gate inconclusive)]"
+REJECTED_END = "[rejected by the human gate]"
 
 
 def _enqueue(db, run_id, sender, recipient, content, parent=None, now: float | None = None) -> bool:
@@ -101,11 +105,61 @@ class Control:
                 )
         self.store.log(run_id, sender, "steer", f"-> {to}: {content}")
 
+    def accept(self, run_id: str) -> None:
+        """The human gate accepts a run whose test gate was not isolated. It ends `accepted`, its result saying
+        so; refused unless the run waits for exactly this, and void if what was verified changed since."""
+        with self.store.tx() as db:
+            asked = self._asked(db, run_id)
+            db.execute(
+                "UPDATE runs SET status=?, result=?, updated=? WHERE id=?",
+                (ACCEPTED, f"{ACCEPTED_END} {asked['final']}", self.store.clock(), run_id),
+            )
+            self._answered(db, run_id)
+        self.store.log(run_id, HUMAN, ACCEPTED, ACCEPTED_END)
+
+    def reject(self, run_id: str, why: str = "") -> None:
+        """The human gate rejects such a run: it ends failed."""
+        with self.store.tx() as db:
+            self._asked(db, run_id, check_unchanged=False)
+            db.execute(
+                "UPDATE runs SET status='failed', result=?, updated=? WHERE id=?",
+                (f"{REJECTED_END} {why}".strip(), self.store.clock(), run_id),
+            )
+            self._answered(db, run_id)
+        self.store.log(run_id, HUMAN, "failed", f"{REJECTED_END} {why}".strip())
+
+    @staticmethod
+    def _asked(db, run_id: str, check_unchanged: bool = True) -> dict:
+        cur = db.execute("SELECT status FROM runs WHERE id=?", (run_id,)).fetchone()
+        if not cur or cur["status"] != AWAITING:
+            raise ValueError(f"run {run_id} is {cur and cur['status']}, not {AWAITING}")
+        ev = db.execute(
+            "SELECT detail FROM events WHERE run_id=? AND kind=? ORDER BY id DESC LIMIT 1", (run_id, AWAITING)
+        ).fetchone()
+        asked = json.loads(ev["detail"])
+        if check_unchanged:
+            board = {
+                r["key"]: r["content"]
+                for r in db.execute("SELECT key, content FROM artifacts WHERE run_id=?", (run_id,))
+            }
+            if moved := [k for k, v in asked["artifacts"].items() if board.get(k) != v]:
+                raise ValueError(
+                    f"the {', '.join(map(repr, moved))} artifact changed since the question; an acceptance now "
+                    "would not be for what was verified"
+                )
+        return asked
+
+    @staticmethod
+    def _answered(db, run_id: str) -> None:
+        db.execute(
+            "UPDATE messages SET status='done' WHERE run_id=? AND recipient=? AND status='queued'", (run_id, HUMAN)
+        )
+
     def set_status(self, run_id: str, status: str):
         allowed = {
             "paused": ("running",),
             "running": ("paused", "stalled"),
-            "cancelled": ("running", "paused", "stalled"),
+            "cancelled": ("running", "paused", "stalled", AWAITING),
         }
         if status not in allowed:
             raise ValueError(f"bad status {status}")

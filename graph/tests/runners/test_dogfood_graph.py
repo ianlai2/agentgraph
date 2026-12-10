@@ -66,7 +66,7 @@ def test_rehearsal_of_the_dogfood_run(tmp_path):
         ("coordinator", "ok"), ("implementer", "ok"), ("verifier", "ok"), ("coordinator", "ok"),
     ]  # fmt: skip
     ver = run["records"][2]
-    assert (ver["gate_result"], ver["verdict"]) == ("pass", "inconclusive (same vendor)")
+    assert (ver["gate_result"], ver["verdict"]) == ("inconclusive (gate not isolated)", "inconclusive (same vendor)")
     sha = json.loads(run["artifacts"]["handoff"]["content"])["sha"]
     assert "## Writing your own graph" in git(repo, "show", f"{sha}:graph/README.md")
     assert "def test_the_readme_graph_example_runs_to_done" in git(repo, "show", f"{sha}:{TEST}")

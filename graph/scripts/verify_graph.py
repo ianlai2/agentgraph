@@ -38,6 +38,15 @@ sys.path.insert(0, str(GRAPH))
 
 from agentgraph.cli import GRAPHS, load_graph  # noqa: E402
 from agentgraph.core import HUMAN, Limits, Orchestrator, check_graph  # noqa: E402
+from agentgraph.core.control import ACCEPTED  # noqa: E402
+from agentgraph.core.orchestrator import (  # noqa: E402
+    DOGFOOD_END,
+    GATE_DOGFOOD,
+    GATE_ISOLATED_PASS,
+    GATE_NOT_ISOLATED,
+)
+
+GATE_PASSED = ("pass", GATE_ISOLATED_PASS, GATE_NOT_ISOLATED, GATE_DOGFOOD)  # the gate exited 0
 from agentgraph.runners.cli_specs import SPECS  # noqa: E402
 from agentgraph.runners.env import child_env  # noqa: E402
 
@@ -162,8 +171,10 @@ def checks(doc: dict) -> list[dict]:
     """Pass/fail facts a reviewer would otherwise check by hand. The exit status is all of them."""
     run = doc["run"]
     human_spoke = [e for e in run["trace"] if e["agent"] == HUMAN and e["kind"] == "steer"]
+    dogfood = run["outcome"] == ACCEPTED and (run.get("result") or "").startswith(DOGFOOD_END)
     out = [
-        ("run_done", run["outcome"] == "done", run["outcome"]),
+        # done; or, for agentgraph's own dogfood, accepted as such (never called a pass: the detail says so)
+        ("run_done", run["outcome"] == "done" or dogfood, f"{run['outcome']}: {(run.get('result') or '')[:80]}"),
         (
             "one_record_per_call",
             len(run["records"]) == run["calls"],
@@ -186,7 +197,12 @@ def checks(doc: dict) -> list[dict]:
         )
         out.append(("verdict_recorded", last.get("verdict") in ("pass", "fail"), str(last.get("verdict"))))
         if last.get("gate_result"):
-            agree = last.get("verdict") == last.get("gate_result")
+            # a gate that is not isolated passed all the same: the verdict agrees with what it did, and the
+            # detail keeps what it counts as
+            gate = last.get("gate_result")
+            agree = (last.get("verdict") == "pass" and gate in GATE_PASSED) or (
+                last.get("verdict") == "fail" and gate == "fail"
+            )
             out.append(
                 (
                     "verdict_agrees_with_test_gate",
@@ -215,6 +231,9 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="run a CLI whose flags have no probe evidence (codex, gemini, opencode, an unprobed claude version), at any level",
     )
+    ap.add_argument(
+        "--dogfood", action="store_true", help="agentgraph's own dogfood (needs --allow-full): see `graph --help`"
+    )
     ap.add_argument("--max-calls", type=int, default=40, help="call budget for the run (default 40)")
     ap.add_argument("--raw-dir", help="keep each CLI invocation's raw stdout (redacted) here, for fixtures")
     ap.add_argument("--keep", action="store_true", help="keep the temporary mailbox and print its path")
@@ -236,6 +255,7 @@ def main(argv: list[str] | None = None) -> int:
         allow_same_vendor=args.allow_same_vendor,
         allow_full=args.allow_full,
         allow_unprobed=args.allow_unprobed,
+        dogfood=args.dogfood,
         lease_seconds=5 if scripted else 300,
         poll_seconds=0.05 if scripted else 1.0,
         retry_base=0.01 if scripted else 2.0,

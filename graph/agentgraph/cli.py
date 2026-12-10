@@ -92,6 +92,7 @@ def limits_from(args) -> Limits:
         allow_same_vendor=allow_sv,
         allow_full=bool(getattr(args, "allow_full", False)),
         allow_unprobed=bool(getattr(args, "allow_unprobed", False)),
+        dogfood=bool(getattr(args, "dogfood", False)),
     )
 
 
@@ -382,6 +383,12 @@ def parser() -> argparse.ArgumentParser:
         )
         p.add_argument("--allow-full", action="store_true", help="permit agents with full permission")
         p.add_argument(
+            "--dogfood",
+            action="store_true",
+            help="agentgraph's own dogfood only (needs --allow-full): a passing test gate that is not isolated is "
+            "accepted as 'inconclusive (gate not isolated), accepted for dogfood', never as a pass",
+        )
+        p.add_argument(
             "--allow-unprobed",
             action="store_true",
             help="run a CLI whose flags have no probe evidence (codex, gemini, opencode, an unprobed claude version), at any level",
@@ -408,6 +415,16 @@ def parser() -> argparse.ArgumentParser:
         p = sub.add_parser(name, help=f"{verb} a run", parents=[common])
         p.add_argument("run")
         p.set_defaults(fn=cmd_set(status, verb))
+
+    p = sub.add_parser(
+        "accept", help="the human gate: accept a run whose test gate passed but is not isolated", parents=[common]
+    )
+    p.add_argument("run")
+    p.set_defaults(fn=lambda args: _steer(args, "accept", lambda c: c.accept(args.run)))
+    p = sub.add_parser("reject", help="the human gate: reject a run whose test gate is not isolated", parents=[common])
+    p.add_argument("run")
+    p.add_argument("--why", default="")
+    p.set_defaults(fn=lambda args: _steer(args, "reject", lambda c: c.reject(args.run, args.why)))
 
     p = sub.add_parser("status", help="show runs", parents=[common])
     p.add_argument("run", nargs="?")
