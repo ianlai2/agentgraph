@@ -2586,6 +2586,18 @@ MUTANTS += [
         [("scripts/codex_probe.py", "        if not _sddl_parses(sddl):", "        if False:")],
     ),
     Mutant(
+        "a-failing-start-hook-leaves-the-tree-running",
+        "tests/runners/test_procs.py::test_a_failing_start_hook_still_kills_the_tree",
+        [
+            (
+                "agentgraph/runners/procs.py",
+                "        try:\n            if on_start:  # inside: a hook that fails (the job's record write) still kills"
+                " the tree\n                on_start(tree)\n",
+                "        if on_start:\n            on_start(tree)\n        try:\n",
+            )
+        ],
+    ),
+    Mutant(
         "strict-skips-ignores-a-module-skipped-at-collection",
         "tests/test_guardrails.py::test_a_skip_at_collection_or_an_xfail_is_undeclared_too",
         [("tests/strict_skips.py", "def pytest_collectreport(", "def _collectreport_unused(")],

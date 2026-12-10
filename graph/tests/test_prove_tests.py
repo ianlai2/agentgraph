@@ -124,6 +124,10 @@ def test_every_mutant_runs_on_one_snapshot_taken_at_the_start(tmp_path, monkeypa
 # (its ACLs, junctions, process launch) is proven failing on the Windows leg by a win32 mutant, or says here
 # why not. Reviewed reasons, by test:
 WINDOWS_REVIEWED = {
+    "tests/runners/test_codex_probe.py::test_the_acl_check_fails_on_output_it_cannot_read": (
+        "it reads saved ACL text, portable: its mutants (the-acl-check-passes-on-no-output and "
+        "the-acl-check-passes-on-an-acl-it-cannot-parse) run on Linux"
+    ),
     "tests/runners/test_codex_probe.py::test_a_windows_decoy_home_must_grant_only_its_owner_system_and_administrators": (
         "it reads saved ACL text, portable: its mutants run on Linux; the real icacls is proven on the Windows leg "
         "by codex-probe-keeps-the-homes-inherited-access"

@@ -249,9 +249,9 @@ def run_tree(
         tree = ProcessTree(
             argv, cwd=cwd, env=env, stdin=stdin_f if stdin_f else subprocess.DEVNULL, stdout=out, stderr=err
         )
-        if on_start:
-            on_start(tree)
         try:
+            if on_start:  # inside: a hook that fails (the job's record write) still kills the tree
+                on_start(tree)
             while not leader_exited(tree.proc):
                 if timeout is not None and time.monotonic() - t0 > timeout:
                     timed_out = True

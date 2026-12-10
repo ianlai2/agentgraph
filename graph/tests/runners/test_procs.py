@@ -167,3 +167,21 @@ def test_output_over_the_limit_written_between_polls_is_still_caught(monkeypatch
     monkeypatch.setattr(procs, "leader_exited", lambda proc: proc.wait() is not None)  # no poll sees it run
     res = run_tree([sys.executable, "-c", "import sys; sys.stdout.write('x' * 5000)"], max_output=1000)
     assert res.overflowed and res.returncode is None
+
+
+def test_a_failing_start_hook_still_kills_the_tree():
+    """Codex round 7, row 3: `on_start` (the job's orphan-record write) ran before the `try/finally` that
+    kills the tree, so a write that failed left the job running with no record of it."""
+    seen: list[int] = []
+
+    def fail(tree: ProcessTree) -> None:
+        seen.append(tree.proc.pid)
+        raise OSError("the record could not be written")
+
+    try:
+        with pytest.raises(OSError, match="record"):
+            run_tree([sys.executable, "-c", "import time; time.sleep(60)"], on_start=fail)
+        assert seen and not pid_alive(seen[0])
+    finally:
+        if seen and pid_alive(seen[0]):
+            os.kill(seen[0], 9)
