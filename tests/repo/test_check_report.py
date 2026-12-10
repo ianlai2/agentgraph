@@ -71,17 +71,53 @@ def test_a_green_that_needed_a_re_run_backs_ready_only_if_its_line_names_the_fla
     bare = "Full CI: run 123, all five jobs green.\n\nReady to merge: yes."
     named = "Full CI: run 123, attempt 2, green after the flake C85 was re-run.\n\nReady to merge: yes."
     assert "attempt 2" in " ".join(check_report.problems(bare, run, JOBS, HEAD))
-    assert check_report.problems(named, run, JOBS, HEAD) == []
-    assert check_report.problems(named, {**run, "run_attempt": 3}, JOBS, HEAD)  # names another attempt
-    assert check_report.problems(named.replace(" C85", ""), run, JOBS, HEAD)  # names no flake
+    fixed = lambda cid: None  # noqa: E731 - the Corrections log names C85's fix, an ancestor of the head
+    assert check_report.problems(named, run, JOBS, HEAD, fixed) == []
+    assert check_report.problems(named, run, JOBS, HEAD)  # nothing to check the Corrections log with
+    assert "not fixed" in " ".join(check_report.problems(named, run, JOBS, HEAD, lambda cid: "not fixed"))
+    assert check_report.problems(named, {**run, "run_attempt": 3}, JOBS, HEAD, fixed)  # names another attempt
+    assert check_report.problems(named.replace(" C85", ""), run, JOBS, HEAD, fixed)  # names no flake
     assert check_report.problems(bare, {**run, "run_attempt": 1}, JOBS, HEAD) == []
     unknown = {k: v for k, v in run.items() if k != "run_attempt"}
     assert check_report.problems(bare, unknown, JOBS, HEAD)  # fails closed
     for name, value in (("GITHUB_TOKEN", "t"), ("GITHUB_REPOSITORY", "o/r"), ("HEAD_SHA", HEAD), ("PR_BODY", named)):
         monkeypatch.setenv(name, value)
     monkeypatch.setattr(check_report, "_get", lambda url, token: {"jobs": JOBS} if url.endswith("per_page=100") else run)
+    monkeypatch.setattr(check_report, "fixed_at", lambda head, repo=".": lambda cid: None)
     assert check_report.main(["check_report.py", "--online"]) == 0
     assert "full CI run 123: attempt 2" in capsys.readouterr().err
+
+
+def test_a_flake_counts_only_if_its_corrections_row_names_a_fix_in_the_heads_history(tmp_path):
+    """Codex round 9, row 9: any C-number passed. The id must have a row in a Corrections log at the head that
+    names `fixed in <commit>`, and that commit must be an ancestor of the head."""
+    import subprocess
+
+    def git(*a):
+        return subprocess.run(["git", "-C", str(tmp_path), *a], check=True, capture_output=True, text=True).stdout.strip()
+
+    git("init", "-q", "-b", "main")
+    git("config", "user.email", "t@example.invalid")
+    git("config", "user.name", "t")
+    git("commit", "-q", "--allow-empty", "-m", "fix")
+    fix = git("rev-parse", "HEAD")
+    git("checkout", "-q", "-b", "side")
+    git("commit", "-q", "--allow-empty", "-m", "elsewhere")
+    side = git("rev-parse", "HEAD")
+    git("checkout", "-q", "main")
+    notes = tmp_path / "openspec" / "changes" / "x" / "notes.md"
+    notes.parent.mkdir(parents=True)
+    notes.write_text(
+        f"| C85 | d | w | [flaky-test] | fixed in `{fix[:7]}` |\n| C86 | d | w | c | prose only |\n"
+        f"| C87 | d | w | c | fixed in {side[:7]} |\n"
+    )
+    git("add", "-A")
+    git("commit", "-q", "-m", "notes")
+    fixed = check_report.fixed_at("HEAD", str(tmp_path))
+    assert fixed("C85") is None
+    assert "no Corrections row" in fixed("C99")
+    assert "fixed in" in fixed("C86")
+    assert "not an ancestor" in fixed("C87")
 
 
 def test_ci_checks_reports_online():

@@ -14,7 +14,7 @@ import pytest
 from agentgraph.core import BudgetExceeded, Node, RunContext, RunnerError
 from agentgraph.runners import job as job_mod
 from agentgraph.runners.job import JobRunner, LocalBackend, kill_orphan, record_path
-from agentgraph.runners.procs import pid_alive
+from agentgraph.runners.procs import ProcResult, pid_alive
 from agentgraph.runners.scripted import ScriptedRunner
 from tests.core.conftest import drive, records
 
@@ -88,14 +88,36 @@ class CountingContext(RunContext):
         return super().charge_gpu(hours)
 
 
+class _PollingBackend(LocalBackend):
+    """Polls `cancelled` as `run_tree` does, every `step` seconds of a scripted clock, for `seconds`."""
+
+    name = "polling"
+
+    def __init__(self, clock: list[float], seconds: float, step: float):
+        self.clock, self.seconds, self.step = clock, seconds, step
+
+    def run(self, argv, *, cwd, env, timeout, cancelled, cap, on_start):  # pyright: ignore[reportIncompatibleMethodOverride]
+        end = self.clock[0] + self.seconds
+        while self.clock[0] < end:
+            self.clock[0] += self.step
+            if cancelled():
+                return ProcResult(None, "", "", self.seconds, cancelled=True)
+        return ProcResult(0, "", "", self.seconds)
+
+
 def test_a_running_job_charges_the_run_once_a_second_not_on_every_poll(tmp_path):
     """Item E: each charge is a write to the mailbox, shared by every process on it, so a job polling every
-    10 ms must not write 100 times a second. Cannot observe: how long a write takes under contention."""
-    job = JobRunner([PY, "-c", "import time; time.sleep(0.6)"], "analyst", gpus=1, poll=0.01)
+    10 ms must not write 100 times a second. Codex round 9, row 8: it ran a real 0.6 s child and counted
+    charges, so it hung on how fast the machine scheduled; the job now reads a scripted clock and the
+    backend polls it in 16 ms steps. Cannot observe: how long a write takes under contention."""
+    clock = [1024.0]  # binary-exact, as is the step, so the count does not drift
+    job = JobRunner([PY, "-c", "pass"], "analyst", gpus=1, poll=0.01, clock=lambda: clock[0])
+    job.backend = _PollingBackend(clock, seconds=6.5, step=1 / 64)
     ctx = CountingContext("r", "trainer", workdir=str(tmp_path), state_dir=str(tmp_path / "state"))
     job.run(inp(), ctx)
-    assert 1 <= ctx.charges <= 2, f"{ctx.charges} charges in 0.6 s"
-    assert ctx.gpu_charged > 0
+    # one charge a second while it ran (416 polls), and the last one when it ended
+    assert ctx.charges == 7, f"{ctx.charges} charges in 6.5 s of 16 ms polls"
+    assert ctx.gpu_charged == pytest.approx(6.5 / 3600)
 
 
 class SpentContext(RunContext):
@@ -127,6 +149,21 @@ def test_a_job_whose_backend_fails_still_charges_what_it_used(tmp_path):
     with pytest.raises(RuntimeError, match="the backend failed"):
         job.run(inp(), ctx)
     # the charge is counted, not its size: on Windows the clock can read no time passed (C84)
+    assert ctx.charges == 1, "the job's GPU-hours were not charged"
+
+
+def test_a_job_whose_record_cannot_be_deleted_still_charges_what_it_used(tmp_path, monkeypatch):
+    """Codex round 9, row 6: the last charge came after the record's deletion in the same `finally`, so a
+    deletion that raised skipped it. The charge is made whether or not the record is deleted."""
+
+    def refuses(path):
+        raise PermissionError("the record is held open elsewhere")
+
+    monkeypatch.setattr(job_mod, "remove_file", refuses)
+    job = JobRunner([PY, "-c", "pass"], "analyst", gpus=3600, poll=0.01)
+    ctx = CountingContext("r", "trainer", workdir=str(tmp_path), state_dir=str(tmp_path / "state"))
+    with pytest.raises(PermissionError):
+        job.run(inp(), ctx)
     assert ctx.charges == 1, "the job's GPU-hours were not charged"
 
 

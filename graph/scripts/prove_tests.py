@@ -1430,6 +1430,17 @@ MUTANTS += [
             )
         ],
     ),
+    Mutant(  # codex round 9, row 3: a final checked against the board from before its own action
+        "a-final-is-checked-against-the-board-before-its-action",
+        "tests/core/test_final_gate.py::test_a_final_is_checked_against_the_board_its_own_action_leaves",
+        [
+            (
+                ORC,
+                "self._unverified(node, run_id, meta or {}, board)",
+                "self._unverified(node, run_id, meta or {}, self._artifacts(run_id))",
+            )
+        ],
+    ),
     Mutant(
         "heartbeat-cancels-on-one-failure",
         "tests/core/test_leases.py::test_one_failed_renewal_while_the_lease_is_still_valid_does_not_cancel",
@@ -1717,13 +1728,24 @@ MUTANTS += [
         "tests/core/test_budgets.py::test_a_call_killed_by_the_gpu_budget_is_not_retried",
         [(ORC, "        if outcome == BudgetExceeded.outcome:", "        if False:")],
     ),
+    Mutant(  # codex round 9, row 8: the job charges on wall time, not the clock it is given
+        "a-job-charges-on-wall-time",
+        "tests/runners/test_job.py::test_a_running_job_charges_the_run_once_a_second_not_on_every_poll",
+        [
+            (
+                "agentgraph/runners/job.py",
+                "            if not final and self.clock() - last[0][0] < CHARGE_EVERY:",
+                "            if not final and time.monotonic() - last[0][0] < CHARGE_EVERY:",
+            )
+        ],
+    ),
     Mutant(  # item E: a job writes the mailbox on every poll
         "a-job-charges-on-every-poll",
         "tests/runners/test_job.py::test_a_running_job_charges_the_run_once_a_second_not_on_every_poll",
         [
             (
                 "agentgraph/runners/job.py",
-                "            if not final and time.monotonic() - last[0][0] < CHARGE_EVERY:",
+                "            if not final and self.clock() - last[0][0] < CHARGE_EVERY:",
                 "            if False:",
             )
         ],
@@ -2481,13 +2503,24 @@ MUTANTS += [
         [("scripts/prove_tests.py", "m.edits} | {m.test." + "split(", "m.edits} & {m.test." + "split(")],
     ),
     Mutant(
+        "a-job-charges-last-only-if-its-record-is-deleted",
+        "tests/runners/test_job.py::test_a_job_whose_record_cannot_be_deleted_still_charges_what_it_used",
+        [
+            (
+                "agentgraph/runners/job.py",
+                "                remove_file(rec_path)\n            finally:",
+                "                remove_file(rec_path)\n            except BaseException:\n                raise\n            else:",
+            ),
+        ],
+    ),
+    Mutant(
         "a-job-record-delete-refused-while-read-fails-the-job",
         "tests/runners/test_job.py::test_a_finished_job_keeps_its_result_while_a_recovery_reads_its_record",
         [
             (
                 "agentgraph/runners/job.py",
-                "            remove_file(rec_path)\n            # codex round 7, row 7",
-                "            rec_path.unlink(missing_ok=True)\n            # codex round 7, row 7",
+                "                remove_file(rec_path)\n            finally:",
+                "                rec_path.unlink(missing_ok=True)\n            finally:",
             ),
         ],
     ),
@@ -2946,8 +2979,8 @@ MUTANTS += [
         [
             (
                 "agentgraph/runners/job.py",
-                "            remove_file(rec_path)\n            # codex round 7, row 7",
-                "            remove_file(rec_path)\n        if True:\n            # codex round 7, row 7",
+                '                if self.gpus and not charge(final=True):\n                    over["budget"] = True\n        used',
+                '                pass\n        if self.gpus and not charge(final=True):\n            over["budget"] = True\n        used',
             )
         ],
     ),

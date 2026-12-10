@@ -595,10 +595,11 @@ class Orchestrator:
         rows = self.store.db.execute("SELECT key, content FROM artifacts WHERE run_id=?", (run_id,))
         return {r["key"]: r["content"] for r in rows}
 
-    def _unverified(self, node: Node, run_id: str, meta: dict) -> tuple[str, str | None]:
+    def _unverified(self, node: Node, run_id: str, meta: dict, board: dict[str, str]) -> tuple[str, str | None]:
         """Why a `final` must wait (review risk 7), or "" when it may go: in a graph with a verifier,
         the latest verdict must be `pass`, its gate `pass` or `none`, and its SHA the current handoff's.
-        Also returns that verdict's gate, so a run that ends without one can say so."""
+        Also returns that verdict's gate, so a run that ends without one can say so. `board` is the board as
+        the finishing action leaves it, its own artifacts applied (codex round 9, row 3)."""
         verifiers = [n for n in self.nodes.values() if _role(n) == "verifier"]
         if not verifiers:
             return "", None
@@ -618,7 +619,6 @@ class Orchestrator:
             return f"the latest verdict is {got['verdict']!r}, not 'pass'", None
         if got["gate_result"] not in PASSABLE:  # NULL: the verifier never said whether a gate ran
             return f"the latest verdict's test gate is {got['gate_result']!r}, not a pass or inconclusive", None
-        board = self._artifacts(run_id)
         for v in verifiers:
             for key in _requires(v):
                 try:
@@ -706,8 +706,11 @@ class Orchestrator:
                 raise EdgeViolation(f"{node.name} may not message {s['to']!r}; allowed: {node.can_message}")
         if action.get("final") and not node.can_finish:
             raise EdgeViolation(f"{node.name} is not allowed to finish the run")
+        # What the board will hold once this action is applied: every check reads that, never the board
+        # from before the action's own artifacts (codex round 9, row 3)
+        board = {**self._artifacts(run_id), **{a["key"]: a["content"] for a in action.get("artifacts", [])}}
         if action.get("final"):
-            why, mark = self._unverified(node, run_id, meta or {})
+            why, mark = self._unverified(node, run_id, meta or {}, board)
             if why:
                 raise InvalidAction(f"{node.name} may not finish the run yet: {why}")
             if mark:
@@ -716,13 +719,10 @@ class Orchestrator:
             owners = self.producers.get(a["key"])
             if owners and node.name not in owners:
                 raise InvalidAction(f"{node.name} may not write artifact {a['key']!r}: only {owners} produce it")
-        board = None
         for s in action.get("send", []):
             target = self.nodes.get(s["to"])
             if target is None or not _requires(target):
                 continue
-            if board is None:  # what the board will hold once this action is applied
-                board = {**self._artifacts(run_id), **{a["key"]: a["content"] for a in action.get("artifacts", [])}}
             if missing := _missing(target, board):
                 raise InvalidAction(f"message to {s['to']!r} rejected: {missing}")
         return action
