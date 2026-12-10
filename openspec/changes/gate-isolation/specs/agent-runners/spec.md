@@ -8,6 +8,11 @@ When a verifier's runner names an isolation backend, its test gate SHALL run ins
 - **WHEN** the gate runs
 - **THEN** each write fails, and the host's copies are unchanged afterwards
 
+#### Scenario: The gate cannot read the checkout's git credentials
+- **GIVEN** a token planted as a credential in the verifier checkout's `.git/config`
+- **WHEN** the gate searches its file system for it
+- **THEN** the token is found nowhere the gate can read, and nowhere in its output
+
 #### Scenario: A changed lockfile is not isolated
 - **GIVEN** a handoff whose lockfile differs from the base branch's
 - **WHEN** the gate runs

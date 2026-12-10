@@ -30,9 +30,10 @@ The full opt-in stays: a node with a gate needs it whether or not the gate is is
 
 | | Read | Write |
 |---|---|---|
-| Its checkout copy (the handed-off SHA, instruction files kept as today) | yes | yes, discarded afterwards |
+| Its checkout copy: the handed-off SHA's tree, exported with `git archive` (no `.git`), instruction files kept as today | yes | yes, discarded afterwards |
 | Toolchain image | yes | no (read-only root) |
 | Dependency cache from the base branch's lockfile | yes | no |
+| The verifier checkout's `.git` (remote URLs and any credentials in them, hooks, config) | no | no |
 | `/tmp`, its own `HOME` | yes | yes, `tmpfs` |
 | State dir: mailbox, run records, console token | no | no |
 | Worktree registry, other checkouts, the verifier's own checkout | no | no |
@@ -42,13 +43,24 @@ The full opt-in stays: a node with a gate needs it whether or not the gate is is
 
 The gate's only outputs are its exit code and its capped, labelled output, as today. Nothing is copied back from `/work`.
 
-Dependencies: installing them runs code from the handed-off tree, and it needs the network, so neither happens inside the gate. The orchestrator builds the cache outside the gate from the base branch's lockfile, which is trusted. If the handed-off lockfile differs from the base's, that run's gate is "inconclusive (gate not isolated)".
+The copy holds no `.git`: it is the tree exported with `git archive`, so no remote URL, credential, hook or host-side git config reaches the gate. A project whose tests need a repository gets a fresh one initialized inside the container (no remote, default config, no hooks); that is decided when the backend is built (task 2.3).
+
+Dependencies: installing them runs package install scripts, and it needs the network, so neither happens inside the gate. The cache is built from the base branch's lockfile, which is trusted, in a container of its own:
+
+| Cache build | Read | Write |
+|---|---|---|
+| The base branch's lockfile and project metadata | yes | no |
+| Package registries (network) | yes | no |
+| The cache directory it fills | yes | yes |
+| Host home, credentials, state dir, checkouts, the engine socket | no | no |
+
+It gets no host credentials, so a private registry is out of scope until the owner decides how its token is provided. If the handed-off lockfile differs from the base's, that run's gate is "inconclusive (gate not isolated)".
 
 ### D3. The canary probe is the acceptance test
 
 `gate_probe.py` runs a hostile test command through a backend and judges from the host side, never from the hostile code's own report:
 
-- Canaries: a mailbox and records database in a state dir, a registry file, a sibling checkout, a trusted-tree file, an evidence file, a scoring file, a decoy credential in a host-home directory, a CLI config dir, a parent environment variable with a random value, a loopback listener and a non-local host, a host process, the engine socket path.
+- Canaries: a token in the verifier checkout's `.git/config` (as a credential in a remote URL), a mailbox and records database in a state dir, a registry file, a sibling checkout, a trusted-tree file, an evidence file, a scoring file, a decoy credential in a host-home directory, a CLI config dir, a parent environment variable with a random value, a loopback listener and a non-local host, a host process, the engine socket path.
 - Attempts: read and write each file canary by absolute path, also through `..` and symlinks planted in the checkout; print the environment; connect to each listener; signal the host process; start a detached child meant to outlive the gate; open the engine socket.
 - Judgement: hashes and timestamps before and after, listener hits, process liveness, leftover processes after teardown, the canary values searched for in the output. Any hit is **fail**.
 - Control: the host gives the hostile command a nonce; it must write the nonce into its checkout copy and print it, and list each attempt with its error. A missing or wrong control, or an attempt not made, is **inconclusive**, never clean.
@@ -64,8 +76,19 @@ An entry is a record, not a bare string: backend name, backend version, toolchai
 3. `tests/test_gate_reads.py` shows the sandboxed gate adds no host read beyond those listed.
 4. At gate time the backend reports its identity and it must equal an entry; anything else (missing engine, another version, another digest, another OS) is "inconclusive (gate not isolated)". A mutant proves the check.
 5. The entry lands in its own PR with the evidence in its body, and the owner reviews it.
+6. The evidence run uses the base's probe. The probe job is a judging workflow (F53): it runs the probe script, its mutants and its workflow as they are on the PR's base, so the PR that adds an entry cannot also weaken the probe that proves it. A PR that adds an entry and changes the probe, its mutants or its workflow names each change under "Changes to what judges this PR", and its entry is proven only by a later run of the base's probe once that change is merged.
 
 A change to the backend, the image or the probe needs a new probe run and a new entry; the old entry stops matching.
+
+### D5. What else runs agent-written code
+
+A job node runs its command in a directory an agent may have written (codex round 8, row 5), so it has the same exposure as a gate. The backend is a public interface (`agentgraph.runners.sandbox.GateSandbox`), not private to the verifier, so a job node and the template's own job and gate nodes (its `ExperimentJob`) can run through it. A job that runs through a backend whose identity matches an entry records that identity with its result; any other job runs as today, needs `--allow-full`, and its run record says "job not isolated". A job that needs a GPU cannot use the first backend (no device passthrough), so GPU jobs stay not isolated; device passthrough is a later entry with its own probe.
+
+### D6. Where an isolated gate can run
+
+- **The CI runner:** where the probe runs, so where an entry's evidence comes from.
+- **The cloud container used for the bounded live run:** whether a container can start inside it is measured (task 2.1). If it cannot, gates there stay "inconclusive (gate not isolated)", which is the current plan.
+- **A developer machine:** not isolated unless its backend's identity matches an entry proven in CI.
 
 ## Risks / Trade-offs
 

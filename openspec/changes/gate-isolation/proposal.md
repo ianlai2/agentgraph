@@ -9,6 +9,8 @@ A verifier's test gate runs code the implementer wrote. Today it runs as the hos
 - **A canary probe as the acceptance test.** `graph/scripts/gate_probe.py` runs a hostile test command through the backend. It plants canaries in each forbidden place, checks them from the host side before and after, and requires a control showing that the hostile code did run. Any canary touched fails the backend; a missing control is inconclusive, never clean.
 - **The bar for an `ISOLATED_GATES` entry.** An entry names one backend, its version and the OS. It is added only with a clean probe recorded as evidence in CI at a named commit, the probe's own mutants (one hole opened per mutant) all killed, the backend checked at gate time (a mismatch falls back to "not isolated"), and the owner's review of the PR that adds it.
 - **Fail closed.** A gate whose backend is missing, a different version, or whose handed-off lockfile differs from the base's is reported as today: "inconclusive (gate not isolated)".
+- **Jobs too.** The backend is a public interface: a job node (which runs agent-written code, codex round 8, row 5) and the template's own job and gate nodes can run through it. A job outside a proven backend runs as today and is recorded as not isolated.
+- **The base's probe proves an entry.** The probe is a judging workflow: the evidence run uses the probe, mutants and workflow from the PR's base (F53).
 - **Not in scope:** a Windows backend (Windows gates stay inconclusive; proposed separately once Linux is proven), dependency installs with network inside the gate, and any change to how the human gate decides.
 
 ## Capabilities
