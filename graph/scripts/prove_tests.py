@@ -1729,6 +1729,106 @@ MUTANTS += [
         "tests/core/test_budgets.py::test_a_call_killed_by_the_gpu_budget_is_not_retried",
         [(ORC, "        if outcome == BudgetExceeded.outcome:", "        if False:")],
     ),
+    Mutant(  # gate isolation 2.5: the copy is removed before the probe reads its control log
+        "podman-gate-drops-the-copy-before-the-probe-reads-it",
+        "tests/runners/test_gate_probe.py::test_the_probe_reads_a_sandboxed_gates_control_log_before_the_copy_is_removed",
+        [(SANDBOX_, "                if self.keep is not None:\n                    self.keep(copy)\n", "")],
+        platform="posix",
+    ),
+    # gate isolation 2.3: each guarantee of the podman gate's command line
+    Mutant(
+        "podman-gate-has-a-network",
+        "tests/runners/test_sandbox.py::test_the_podman_gate_runs_with_no_network_no_privileges_and_only_its_copy_writable",
+        [(SANDBOX_, '"--network", "none", "--http-proxy=false"', '"--network", "host", "--http-proxy=false"')],
+    ),
+    Mutant(
+        "podman-gate-gets-the-host-proxy",
+        "tests/runners/test_sandbox.py::test_the_podman_gate_runs_with_no_network_no_privileges_and_only_its_copy_writable",
+        [(SANDBOX_, '"--http-proxy=false", "--no-hosts",', '"--no-hosts",')],
+    ),
+    Mutant(
+        "podman-gate-root-is-writable",
+        "tests/runners/test_sandbox.py::test_the_podman_gate_runs_with_no_network_no_privileges_and_only_its_copy_writable",
+        [(SANDBOX_, '            "--read-only", "--cap-drop"', '            "--cap-drop"')],
+    ),
+    Mutant(
+        "podman-gate-keeps-capabilities",
+        "tests/runners/test_sandbox.py::test_the_podman_gate_runs_with_no_network_no_privileges_and_only_its_copy_writable",
+        [(SANDBOX_, '"--cap-drop", "ALL", "--security-opt"', '"--cap-add", "ALL", "--security-opt"')],
+    ),
+    Mutant(
+        "podman-gate-may-gain-privileges",
+        "tests/runners/test_sandbox.py::test_the_podman_gate_runs_with_no_network_no_privileges_and_only_its_copy_writable",
+        [(SANDBOX_, '"--security-opt", "no-new-privileges",', '"--security-opt", "label=disable",')],
+    ),
+    Mutant(
+        "podman-gate-runs-as-root",
+        "tests/runners/test_sandbox.py::test_the_podman_gate_runs_with_no_network_no_privileges_and_only_its_copy_writable",
+        [(SANDBOX_, 'GATE_USER = "65534:65534"', 'GATE_USER = "0:0"')],
+    ),
+    Mutant(
+        "podman-gate-shares-the-host-pids",
+        "tests/runners/test_sandbox.py::test_the_podman_gate_runs_with_no_network_no_privileges_and_only_its_copy_writable",
+        [(SANDBOX_, '"--pid", "private", "--ipc"', '"--pid", "host", "--ipc"')],
+    ),
+    Mutant(
+        "podman-gate-has-no-limits",
+        "tests/runners/test_sandbox.py::test_the_podman_gate_runs_with_no_network_no_privileges_and_only_its_copy_writable",
+        [(SANDBOX_, '            "--pids-limit", str(self.pids), "--memory", self.memory,\n', "")],
+    ),
+    Mutant(
+        "podman-gate-has-a-second-mount",
+        "tests/runners/test_sandbox.py::test_the_podman_gate_runs_with_no_network_no_privileges_and_only_its_copy_writable",
+        [
+            (
+                SANDBOX_,
+                '"--mount", f"type=bind,src={copy},dst=/work",',
+                '"--mount", f"type=bind,src={copy},dst=/work", "--volume", "/:/host:ro",',
+            )
+        ],
+    ),
+    Mutant(
+        "podman-gate-pulls-at-gate-time",
+        "tests/runners/test_sandbox.py::test_the_podman_gate_runs_with_no_network_no_privileges_and_only_its_copy_writable",
+        [(SANDBOX_, '"--pull", "never",', '"--pull", "missing",')],
+    ),
+    Mutant(
+        "podman-gate-gets-the-host-environment",
+        "tests/runners/test_sandbox.py::test_the_podman_gate_passes_only_the_fixed_environment",
+        [(SANDBOX_, "for k, v in FIXED_ENV.items():", "for k, v in {**FIXED_ENV, **os.environ}.items():")],
+    ),
+    Mutant(
+        "podman-gate-sees-the-repos-git-pointer",
+        "tests/runners/test_sandbox.py::test_the_podman_gate_runs_in_a_copy_without_git_and_cleans_up_however_it_ends",
+        [(SANDBOX_, 'ignore=shutil.ignore_patterns(".git")', "ignore=None")],
+    ),
+    Mutant(
+        "podman-gate-cleans-up-only-on-success",
+        "tests/runners/test_sandbox.py::test_the_podman_gate_runs_in_a_copy_without_git_and_cleans_up_however_it_ends",
+        [
+            (
+                SANDBOX_,
+                "            finally:\n                # Killing the client",
+                "            except BaseException:\n                raise\n            else:\n                # Killing the client",
+            )
+        ],
+    ),
+    Mutant(
+        "podman-identity-calls-rootful-rootless",
+        "tests/runners/test_sandbox.py::test_the_podman_identity_names_mode_version_os_and_image",
+        [
+            (
+                SANDBOX_,
+                'mode = "podman-rootless" if rootless.strip() == "true" else "podman-rootful"',
+                'mode = "podman-rootless"',
+            )
+        ],
+    ),
+    Mutant(
+        "podman-identity-names-a-missing-image",
+        "tests/runners/test_sandbox.py::test_the_podman_identity_names_mode_version_os_and_image",
+        [(SANDBOX_, 'self.image if there == 0 else "",', "self.image,")],
+    ),
     Mutant(  # gate isolation 2.2: the verifier runs its gate on the host whatever sandbox it was given
         "the-verifier-bypasses-its-sandbox",
         "tests/runners/test_sandbox.py::test_the_verifier_runs_its_gate_through_its_sandbox",

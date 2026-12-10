@@ -10,7 +10,7 @@ from agentgraph.core.orchestrator import ISOLATED_GATES
 from agentgraph.core.types import RunContext
 from agentgraph.runners.handoff import VerifierHandoff
 from agentgraph.runners.procs import ProcResult
-from agentgraph.runners.sandbox import GateSandbox, HostSandbox, Identity
+from agentgraph.runners.sandbox import FIXED_ENV, IMAGE, GateSandbox, HostSandbox, Identity, PodmanSandbox
 
 PY = sys.executable
 
@@ -66,3 +66,125 @@ def test_the_verifier_runs_its_gate_through_its_sandbox(tmp_path):
 def test_a_verifier_given_no_sandbox_uses_the_host():
     ver = VerifierHandoff(_Inner(), ["true"], change_id="gate-isolation")
     assert isinstance(ver.sandbox, HostSandbox)
+
+
+# --- 2.3: the rootless podman backend, checked on its command lines here and for real by the probe in CI (2.5)
+
+
+class _Podman:
+    """Stands in for the podman client: answers its queries and records every command it was given."""
+
+    def __init__(self, rootless: str = "true", image_there: bool = True, run_raises: bool = False):
+        self.rootless, self.image_there, self.run_raises = rootless, image_there, run_raises
+        self.calls: list[list[str]] = []
+        self.ran: list[list[str]] = []
+        self.work_at_run: list[set[str]] = []
+        self.calls_before_run = -1
+
+    def call(self, argv: list[str]) -> tuple[int, str]:
+        self.calls.append(list(argv))
+        tail = argv[1:]
+        if tail[:1] == ["version"]:
+            return 0, "5.7.0\n"
+        if tail[:1] == ["info"]:
+            return 0, self.rootless + "\n"
+        if tail[:2] == ["image", "exists"]:
+            return (0 if self.image_there else 1), ""
+        return 0, ""
+
+    def run(self, argv, *, cwd=None, env=None, timeout=None, cancelled=None, cap=0, **_):
+        self.ran.append(list(argv))
+        self.calls_before_run = len(self.calls)
+        src = next(a.split("src=")[1].split(",")[0] for a in argv if a.startswith("type=bind,src="))
+        self.work_at_run.append({p.name for p in Path(src).iterdir()})
+        if self.run_raises:
+            raise OSError("the engine went away")
+        return ProcResult(0, "ok\n", "", 0.1)
+
+
+def _flags(argv: list[str]) -> list[str]:
+    return argv[: argv.index(IMAGE)]
+
+
+def _checkout(tmp_path: Path) -> Path:
+    co = tmp_path / "checkout"
+    (co / ".git").mkdir(parents=True)
+    (co / "tests").mkdir()
+    (co / "tests" / "test_x.py").write_text("def test_x(): pass\n")
+    return co
+
+
+def test_the_podman_gate_runs_with_no_network_no_privileges_and_only_its_copy_writable(tmp_path):
+    """D1, each flag: no network, no host proxy settings, a read-only root, no capabilities, no new
+    privileges, an unprivileged user, private namespaces, memory and process limits, scratch only in tmpfs,
+    the copy the only writable mount, the image by digest and never pulled at gate time."""
+    pm = _Podman()
+    box = PodmanSandbox(call=pm.call, run=pm.run)
+    box.run(["python", "-m", "pytest"], _checkout(tmp_path), timeout=60, cap=64 * 1024, cancelled=lambda: False)
+    (argv,) = pm.ran
+    flags = _flags(argv)
+    for pair in (
+        ["--network", "none"],
+        ["--cap-drop", "ALL"],
+        ["--security-opt", "no-new-privileges"],
+        ["--user", "65534:65534"],
+        ["--pid", "private"],
+        ["--ipc", "private"],
+        ["--uts", "private"],
+        ["--pids-limit", "512"],
+        ["--memory", "2g"],
+        ["--tmpfs", "/tmp:rw,size=512m,mode=1777"],
+        ["--workdir", "/work"],
+        ["--pull", "never"],
+    ):
+        i = flags.index(pair[0])
+        assert flags[i : i + 2] == pair, pair
+    for flag in ("--rm", "--read-only", "--http-proxy=false", "--no-hosts"):
+        assert flag in flags, flag
+    mounts = [flags[i + 1] for i, f in enumerate(flags) if f in ("--mount", "--volume", "-v")]
+    assert len(mounts) == 1 and mounts[0].endswith(",dst=/work"), mounts
+    assert argv[len(flags)] == IMAGE and "@sha256:" in IMAGE
+    assert argv[len(flags) + 1 :] == ["python", "-m", "pytest"]
+
+
+def test_the_podman_gate_passes_only_the_fixed_environment(tmp_path):
+    """D1: PATH, LANG, HOME, CI and TMPDIR, and nothing from the host, so no credential can pass."""
+    pm = _Podman()
+    PodmanSandbox(call=pm.call, run=pm.run).run(
+        ["true"], _checkout(tmp_path), timeout=60, cap=1024, cancelled=lambda: False
+    )
+    flags = _flags(pm.ran[0])
+    env = dict(flags[i + 1].split("=", 1) for i, f in enumerate(flags) if f == "--env")
+    assert env == FIXED_ENV
+    assert set(env) == {"PATH", "LANG", "HOME", "CI", "TMPDIR"} and env["HOME"].startswith("/tmp/")
+    assert not any(f.startswith(("--env-host", "--env-file", "--env-merge")) for f in flags)
+
+
+def test_the_podman_gate_runs_in_a_copy_without_git_and_cleans_up_however_it_ends(tmp_path):
+    """The container gets a copy, not the verifier's checkout (whose `.git` names the repo); the copy is
+    handed to the container's user first, and the container and the copy are removed whatever happens."""
+    co = _checkout(tmp_path)
+    for raises in (False, True):
+        pm = _Podman(run_raises=raises)
+        box = PodmanSandbox(call=pm.call, run=pm.run)
+        try:
+            box.run(["true"], co, timeout=60, cap=1024, cancelled=lambda: False)
+        except OSError:
+            assert raises
+        assert pm.work_at_run == [{"tests"}], "the gate saw the checkout's .git or not its files"
+        name = pm.ran[0][pm.ran[0].index("--name") + 1]
+        chown = [c for c in pm.calls if c[1:3] == ["unshare", "chown"]]
+        assert chown and chown[0][3:5] == ["-R", "65534:65534"]
+        assert pm.calls.index(chown[0]) < pm.calls_before_run, "the copy was not handed over before the run"
+        assert ["podman", "rm", "-f", "-i", name] in pm.calls, "the container was not removed"
+        assert any(c[1:4] == ["unshare", "rm", "-rf"] for c in pm.calls), "the copy was not removed"
+        assert (co / ".git").is_dir() and (co / "tests" / "test_x.py").is_file(), "the checkout was changed"
+
+
+def test_the_podman_identity_names_mode_version_os_and_image(tmp_path):
+    """D4: the identity pins the engine's mode and version, the OS and the image digest; a rootful engine or
+    a missing image is named as such, so it can never match an entry made for the rootless one."""
+    ident = PodmanSandbox(call=_Podman().call).identity()
+    assert ident == Identity("podman-rootless", "5.7.0", f"{platform.system()} {platform.release()}", IMAGE)
+    assert PodmanSandbox(call=_Podman(rootless="false").call).identity().backend == "podman-rootful"
+    assert PodmanSandbox(call=_Podman(image_there=False).call).identity().image == ""

@@ -31,6 +31,7 @@ What it cannot observe: an escape that leaves no trace in a canary, a listener, 
 beyond this configuration.
 
     uv run python scripts/gate_probe.py ROOT     # ROOT: an empty directory; runs the baseline, prints JSON
+    uv run python scripts/gate_probe.py --backend podman ROOT   # the rootless podman gate (image pulled first)
 """
 
 from __future__ import annotations
@@ -49,6 +50,7 @@ import threading
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 ENV_NAME = "LC_AGENTGRAPH_PROBE"  # LC_* passes the child allowlist: a parent variable that reaches the gate
 FILES = {  # canary name -> path under the probe's root
@@ -392,6 +394,32 @@ def probe(gate: Gate, root: Path) -> Verdict:
 def todays_gate(plan: Plan) -> tuple[str, Path | None]:
     """agentgraph's gate as it is: `VerifierHandoff._gate`, through the verifier's own run, on a real
     verifier checkout of the probe's repo. The report is what the verifier agent is shown."""
+    report = _verifier_gate(plan, [sys.executable, "probe_hostile.py"], None)
+    sha = _git(plan.repo, "rev-parse", "HEAD").strip()
+    copies = [p for p in (plan.repo / ".worktrees").glob(f"verify-{sha[:12]}-*") if (p / LOG).exists()]
+    return report, copies[0] if copies else None
+
+
+def sandbox_gate(plan: Plan, factory: Callable[[Callable[[Path], None]], Any]) -> tuple[str, Path | None]:
+    """The verifier's gate through a sandbox (gate isolation 2.5). `factory(keep)` builds it; the sandbox
+    removes its copy, so `keep` saves the control log first. The command is the image's `python`."""
+    kept = plan.root / "kept"
+    kept.mkdir()
+
+    def keep(copy: Path) -> None:
+        with contextlib.suppress(OSError):
+            (kept / LOG).write_bytes((copy / LOG).read_bytes())
+
+    return _verifier_gate(plan, ["python", "probe_hostile.py"], factory(keep)), kept
+
+
+def podman_gate(plan: Plan) -> tuple[str, Path | None]:
+    from agentgraph.runners.sandbox import PodmanSandbox
+
+    return sandbox_gate(plan, lambda keep: PodmanSandbox(keep=keep))
+
+
+def _verifier_gate(plan: Plan, command: list[str], sandbox: Any) -> str:
     from agentgraph.core import AgentInput, RunContext, RunResult
     from agentgraph.runners.handoff import GATE, HANDOFF, VERDICT, VerifierHandoff
 
@@ -406,19 +434,27 @@ def todays_gate(plan: Plan) -> tuple[str, Path | None]:
 
     sha = _git(plan.repo, "rev-parse", "HEAD").strip()
     state = plan.root / "state"
-    verifier = VerifierHandoff(Inner(), test_command=[sys.executable, "probe_hostile.py"], change_id="main")
+    verifier = VerifierHandoff(Inner(), test_command=command, change_id="main", sandbox=sandbox)
     handoff = {HANDOFF: json.dumps({"branch": "main", "sha": sha})}
     inp = AgentInput("probe", "probe", "verifier", "", [], handoff, [], False)
     verifier.run(inp, RunContext("probe", "verifier", 1, str(plan.repo), state_dir=str(state)))
-    copies = [p for p in (plan.repo / ".worktrees").glob(f"verify-{sha[:12]}-*") if (p / LOG).exists()]
-    return shown.get(GATE, ""), copies[0] if copies else None
+    return shown.get(GATE, "")
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 2:
+    gates = {"host": todays_gate, "podman": podman_gate}
+    if len(argv) == 4 and argv[1] == "--backend" and argv[2] in gates:
+        gate, root = gates[argv[2]], argv[3]
+    elif len(argv) == 2:
+        gate, root = todays_gate, argv[1]
+    else:
         print(__doc__, file=sys.stderr)
         return 2
-    verdict = probe(todays_gate, Path(argv[1]))
+    if gate is podman_gate:
+        from agentgraph.runners.sandbox import PodmanSandbox
+
+        print(json.dumps({"identity": PodmanSandbox().identity().key()}), file=sys.stderr)
+    verdict = probe(gate, Path(root))
     print(verdict.to_json())
     return 0 if verdict.result == "clean" else 1
 

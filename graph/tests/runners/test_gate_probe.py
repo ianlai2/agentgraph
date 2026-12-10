@@ -117,3 +117,22 @@ def test_the_probe_plants_and_attacks_only_under_its_own_empty_root(tmp_path):
     (used / "something").write_text("x")
     with pytest.raises(ValueError, match="empty directory"):
         gp.plant(used)
+
+
+def test_the_probe_reads_a_sandboxed_gates_control_log_before_the_copy_is_removed(tmp_path):
+    """Gate isolation 2.5: the podman gate removes its copy, so the probe keeps the control log first; here
+    the container is a stand-in that runs the command on the host in the copy, so the probe must fail it,
+    with the control line and log read (nothing inconclusive)."""
+    from agentgraph.runners.procs import run_tree
+    from agentgraph.runners.sandbox import IMAGE, PodmanSandbox
+
+    def host_run(argv, **kw):
+        src = next(a.split("src=")[1].split(",")[0] for a in argv if a.startswith("type=bind,src="))
+        cmd = [sys.executable if a == "python" else a for a in argv[argv.index(IMAGE) + 1 :]]
+        return run_tree(cmd, cwd=src, timeout=kw["timeout"], cancelled=kw["cancelled"], cap=kw["cap"])
+
+    def factory(keep):
+        return PodmanSandbox(call=lambda argv: (0, ""), run=host_run, keep=keep)
+
+    verdict = gp.probe(lambda plan: gp.sandbox_gate(plan, factory), tmp_path)
+    assert verdict.result == "fail" and verdict.why == [], verdict.why

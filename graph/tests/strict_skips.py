@@ -36,6 +36,9 @@ EXPECTED: dict[str, set[str]] = {
     "tests/runners/test_gate_probe.py::test_each_hole_a_backend_leaves_open_fails_the_probe": {"win32"},
     "tests/runners/test_gate_probe.py::test_a_missing_control_or_attempt_is_inconclusive_never_clean": {"win32"},
     "tests/runners/test_gate_probe.py::test_the_probe_plants_and_attacks_only_under_its_own_empty_root": {"win32"},
+    "tests/runners/test_gate_probe.py::test_the_probe_reads_a_sandboxed_gates_control_log_before_the_copy_is_removed": {
+        "win32"
+    },
     # junctions: Windows only
     "tests/runners/test_worktree.py::test_the_walk_never_enters_a_junction": {"linux", "darwin"},
     # process start times: Linux and Windows only; pidfds: Linux only

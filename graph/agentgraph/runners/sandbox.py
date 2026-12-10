@@ -7,7 +7,11 @@ today's gate, is never isolated.
 
 from __future__ import annotations
 
+import os
 import platform
+import secrets
+import shutil
+import subprocess
 import tempfile
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -78,3 +82,99 @@ class HostSandbox:
                 cancelled=cancelled,
                 cap=cap,
             )
+
+
+# Docker Hub's `python:3.12-slim` index on 2026-12-10, read through Google's mirror of Docker Hub (Docker Hub
+# itself refused the read: rate limit). Pinned by digest, so the bytes are the same wherever it is pulled from.
+IMAGE = "mirror.gcr.io/library/python@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016"
+# D1: the gate's whole environment. Nothing from the host passes, so no credential can.
+FIXED_ENV = {
+    "PATH": "/usr/local/bin:/usr/bin:/bin",
+    "LANG": "C.UTF-8",
+    "HOME": "/tmp/home",
+    "CI": "1",
+    "TMPDIR": "/tmp",
+}
+GATE_USER = "65534:65534"  # nobody: owns nothing on the host, and in rootless podman maps to a subordinate id
+# The podman client itself needs these to find its rootless storage; they go to podman, never into the gate.
+_CLIENT_ENV = ("PATH", "HOME", "XDG_RUNTIME_DIR", "USER", "LOGNAME")
+Call = Callable[[list[str]], tuple[int, str]]
+
+
+def _call(argv: list[str]) -> tuple[int, str]:
+    env = {k: v for k in _CLIENT_ENV if (v := os.environ.get(k)) is not None}
+    res = subprocess.run(argv, capture_output=True, text=True, env=env, timeout=120)
+    return res.returncode, res.stdout
+
+
+class PodmanSandbox:
+    """D1's container on rootless podman (task 2.1 measured it on the hosted runner). The gate gets a copy of
+    the checkout without `.git`, owned by the container's user, as its only writable mount; the container and
+    the copy are removed whatever happens. Whether it is isolated is decided only by the probe (2.5, D4)."""
+
+    def __init__(
+        self,
+        image: str = IMAGE,
+        podman: str = "podman",
+        *,
+        memory: str = "2g",
+        pids: int = 512,
+        call: Call = _call,
+        run: Callable[..., ProcResult] = run_tree,
+        keep: Callable[[Path], None] | None = None,
+    ):
+        self.image, self.podman, self.memory, self.pids = image, podman, memory, pids
+        self._call, self._run = call, run
+        self.keep = keep  # the probe's hook: read the copy once the gate ends, before it is removed
+
+    def identity(self) -> Identity:
+        rc, version = self._call([self.podman, "version", "--format", "{{.Client.Version}}"])
+        _, rootless = self._call([self.podman, "info", "--format", "{{.Host.Security.Rootless}}"])
+        there, _ = self._call([self.podman, "image", "exists", self.image])
+        mode = "podman-rootless" if rootless.strip() == "true" else "podman-rootful"
+        return Identity(
+            mode if rc == 0 else "podman-missing",
+            version.strip() if rc == 0 else "",
+            f"{platform.system()} {platform.release()}",
+            self.image if there == 0 else "",
+        )
+
+    def argv(self, command: Sequence[str], copy: Path, name: str) -> list[str]:
+        flags = [
+            self.podman, "run", "--rm", "--name", name,
+            "--network", "none", "--http-proxy=false", "--no-hosts",
+            "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", GATE_USER,
+            "--pid", "private", "--ipc", "private", "--uts", "private",
+            "--pids-limit", str(self.pids), "--memory", self.memory,
+            "--tmpfs", "/tmp:rw,size=512m,mode=1777",
+            "--mount", f"type=bind,src={copy},dst=/work",
+            "--workdir", "/work", "--pull", "never",
+        ]  # fmt: skip
+        for k, v in FIXED_ENV.items():
+            flags += ["--env", f"{k}={v}"]
+        return [*flags, self.image, *command]
+
+    def run(
+        self, command: Sequence[str], checkout_copy: Path, *, timeout: float, cap: int, cancelled: Callable[[], bool]
+    ) -> ProcResult:
+        name = f"agentgraph-gate-{secrets.token_hex(6)}"
+        with tempfile.TemporaryDirectory(prefix="agentgraph-gate-") as scratch:
+            copy = Path(scratch, "work")
+            shutil.copytree(checkout_copy, copy, symlinks=True, ignore=shutil.ignore_patterns(".git"))
+            try:
+                self._call([self.podman, "unshare", "chown", "-R", GATE_USER, str(copy)])
+                res = self._run(
+                    self.argv(command, copy, name),
+                    env={k: v for k in _CLIENT_ENV if (v := os.environ.get(k)) is not None},
+                    timeout=timeout,
+                    cancelled=cancelled,
+                    cap=cap,
+                )
+                if self.keep is not None:
+                    self.keep(copy)
+                return res
+            finally:
+                # Killing the client on a timeout leaves the container to its monitor; remove it by name.
+                self._call([self.podman, "rm", "-f", "-i", name])
+                # The copy now belongs to a subordinate id the host user cannot delete as itself.
+                self._call([self.podman, "unshare", "rm", "-rf", str(copy)])

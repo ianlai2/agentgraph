@@ -4,6 +4,7 @@ name: gate-probe
 # probe's baseline against today's gate (expected: fail, each canary it reached named). Measurement only: no
 # step here decides whether a gate is isolated, and nothing here is an ISOLATED_GATES entry's evidence yet
 # (D4 point 6: that run uses the base's probe). Its own workflow, so ci.yml's full jobs do not change.
+# Task 2.5 adds the probe against the rootless podman gate, expected clean; still measurement, not an entry.
 on:
   pull_request:
     types: [opened, synchronize, reopened]
@@ -56,3 +57,14 @@ jobs:
           rc=0; uv run -q python scripts/gate_probe.py "$root" > verdict.json || rc=$?
           python3 -c "import json; d=json.load(open('verdict.json')); print('baseline:', d['result'], '; reached:', ', '.join(d['reached']), '; inconclusive because:', '; '.join(d['why']) or 'n/a')" | tee -a "$GITHUB_STEP_SUMMARY"
           test "$rc" -eq 1 && test "$(python3 -c "import json; print(json.load(open('verdict.json'))['result'])")" = fail
+      - name: the probe against the rootless podman gate (expected clean)
+        working-directory: graph
+        run: |
+          # Gate isolation 2.5. Measurement, not an ISOLATED_GATES entry: that needs its own PR and the owner.
+          image=$(uv run -q python -c "from agentgraph.runners.sandbox import IMAGE; print(IMAGE)")
+          podman pull -q "$image" > /dev/null
+          root=$(mktemp -d)
+          rc=0; uv run -q python scripts/gate_probe.py --backend podman "$root" > podman.json 2> podman.err || rc=$?
+          echo "- podman gate identity: $(grep -o '"identity": "[^"]*"' podman.err | head -1)" | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 -c "import json; d=json.load(open('podman.json')); print('podman gate:', d['result'], '; reached:', ', '.join(d['reached']) or 'none', '; inconclusive because:', '; '.join(d['why']) or 'n/a')" | tee -a "$GITHUB_STEP_SUMMARY" || tail -20 podman.err
+          test "$rc" -eq 0 && test "$(python3 -c "import json; print(json.load(open('podman.json'))['result'])")" = clean
