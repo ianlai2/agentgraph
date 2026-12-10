@@ -62,3 +62,5 @@
 - 3.3: the gate-reads listing for a sandboxed gate adds no kind of host read; the copy is read from the fresh verifier checkout (mutant `the-sandboxed-gate-copies-nothing`; a first version of the check survived it, since the verifier lists the checkout anyway, and now reads only what `sandbox.py` opened).
 - `base_file(repo, ref, path)` reads the base's lockfile through `git show`, never a working tree (mutant reads the index, test stages the implementer's version).
 - 3.4 is not provable in this PR: `pull_request_target` runs the workflow as the base branch has it, so the probe job only runs from the base once this PR's workflow is merged; it stays open with that reason. 3.5 (jobs) and 3.6 (the first entry, its own PR, the owner's review) are not started.
+
+- 4.2, the follow-up, recorded: a Windows backend is a proposal of its own, measured first, and only after the Linux backend has an entry; until then every Windows gate stays "inconclusive (gate not isolated)" (steering's limit).

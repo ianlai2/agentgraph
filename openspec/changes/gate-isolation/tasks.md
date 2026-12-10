@@ -26,5 +26,5 @@ Nothing here starts before the proposal is reviewed. Each task is test-first wit
 
 ## 4. Docs
 
-- [ ] 4.1 Spec delta, AGENTS.md rows (the probe decides isolation; an entry needs evidence; fail closed), the features map, README gate section.
-- [ ] 4.2 Follow-up recorded: a Windows backend proposal, measured, after Linux is proven.
+- [x] 4.1 Spec delta, AGENTS.md rows (the probe decides isolation; an entry needs evidence; fail closed), the features map, README gate section.
+- [x] 4.2 Follow-up recorded: a Windows backend proposal, measured, after Linux is proven.
