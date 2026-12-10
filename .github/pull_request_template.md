@@ -43,8 +43,8 @@ every job in it run, Windows included (scripts/check_report.py). -->
 <!-- Answer every item after its text: `| Answer: pass | Evidence: <link or test id>`.
 Answers: pass, fail, inconclusive, n/a. An n/a needs the reason as its evidence.
 Keep each item's wording: CI (scripts/check_pr_body.py, in the report workflow) fails on a
-missing, reworded or unanswered item. Items 1-33 are agentic-starter's canonical copy, word for
-word (tests/repo/test_pr_body.py compares them); item 34 awaits its canonical copy. -->
+missing, reworded or unanswered item. Items 1-34 are agentic-starter's canonical copy, word for
+word (tests/repo/test_pr_body.py compares them). -->
 
 - Each test is shown failing on a broken variant. | Answer: | Evidence:
 - CI is green, and a CI rule (not review) blocks API SDK imports. | Answer: | Evidence:

@@ -378,3 +378,4 @@ The isolation bar is a checklist candidate. (An earlier version of this entry qu
   - PR 1 review rows 1 to 9, 11 and 13, and the C57 lines: as listed in PR 1's body; none was reopened by round 6.
   - round 5 rows: `prove_tests.py` with an empty platform selection (codex no longer raises it in round 6) and `cli_specs.py` Gemini trusting checkout settings (a Gemini runner change, no Gemini run is allowed here).
   - F53, a PR can change the script or workflow that judges it: after the candidate.
+- **The checklist pin (at the restack):** agentic-starter's canonical copy now has all 34 items, at 113c9bfbd91df152e9ae6e2943e1e772c7e9a384 (branch embed-graph). Ours matched it word for word, so the pin moved there and no item awaits its pin.

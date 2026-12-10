@@ -1,8 +1,8 @@
 """The PR body answers the merge checklist, has a retro and the per-phase metrics (scripts/check_pr_body.py).
 
-The checklist is .github/pull_request_template.md. Items 1 to 33 are agentic-starter's canonical copy, word for
+The checklist is .github/pull_request_template.md. Items 1 to 34 are agentic-starter's canonical copy, word for
 word, at a pinned commit: the comparison fetches that commit's `scripts/governance.py` and fails on any
-difference, or when it cannot fetch it. Item 34 awaits its canonical copy and is named here (AWAITING_PIN).
+difference, or when it cannot fetch it. A later item awaiting its canonical copy is named here (AWAITING_PIN).
 
 What these tests cannot observe: whether an answer is true (the evidence is read as text, not followed), a body
 GitHub has not delivered to the workflow, and the canonical copy at any commit but the pinned one.
@@ -21,9 +21,9 @@ assert _spec and _spec.loader
 cpb = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(cpb)
 
-CANONICAL_SHA = "5b8afcd955c8755091297ffba8e838dabd7a34b7"  # agentic-starter, branch embed-graph
+CANONICAL_SHA = "113c9bfbd91df152e9ae6e2943e1e772c7e9a384"  # agentic-starter, branch embed-graph
 CANONICAL = f"https://raw.githubusercontent.com/ianlai2/agentic-starter/{CANONICAL_SHA}/scripts/governance.py"
-AWAITING_PIN = (34,)  # items decided by the owner whose canonical copy has not landed yet
+AWAITING_PIN: tuple[int, ...] = ()  # items decided by the owner whose canonical copy has not landed yet
 
 
 def _body(answer: str = "pass", evidence: str = "run 1") -> str:
@@ -43,7 +43,7 @@ def test_the_checklist_is_the_canonical_copy_word_for_word():
     text = max((c.value for c in ast.walk(node) if isinstance(c, ast.Constant) and isinstance(c.value, str)), key=len)
     canonical = [line[2:] for line in text.splitlines() if line.startswith("- ")]
     ours = cpb.items()
-    assert len(canonical) == 33, "the pinned canonical copy has not got the 33 items; check the pin"
+    assert len(canonical) == 34, "the pinned canonical copy has not got the 34 items; check the pin"
     assert ours[: len(canonical)] == canonical
     # every item past the canonical copy is one named as awaiting its pin, and nothing else
     assert tuple(range(len(canonical) + 1, len(ours) + 1)) == AWAITING_PIN
