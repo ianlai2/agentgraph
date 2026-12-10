@@ -1602,10 +1602,56 @@ MUTANTS += [
         [
             (
                 "agentgraph/runners/worktree.py",
+                "                    if stat.S_ISREG(st.st_mode) and st.st_nlink == 1:",
+                "                    if True:",
+            )
+        ],
+    ),
+    Mutant(  # the same check on Windows, which changes modes by name
+        "set-writable-follows-links-on-windows",
+        "tests/runners/test_worktree.py::test_marking_a_checkout_read_only_never_changes_a_file_outside_it",
+        [
+            (
+                "agentgraph/runners/worktree.py",
                 "            if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:  # a link, or a file",
                 "            if False:  # a link, or a file",
             )
         ],
+        platform="win32",
+    ),
+    Mutant(  # codex round 8, row 3: the file is opened through a link
+        "set-writable-opens-through-a-link",
+        "tests/runners/test_worktree.py::test_marking_a_checkout_read_only_never_changes_a_file_outside_it",
+        [
+            (
+                "agentgraph/runners/worktree.py",
+                "os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK",
+                "os.O_RDONLY | os.O_NONBLOCK",
+            )
+        ],
+    ),
+    Mutant(  # codex round 8, row 3: checked through the descriptor, changed by name
+        "set-writable-changes-by-name-after-the-check",
+        "tests/runners/test_worktree.py::test_a_file_swapped_for_a_link_mid_walk_is_never_changed_through_it",
+        [
+            (
+                "agentgraph/runners/worktree.py",
+                "os.fchmod(fd, _mode(st.st_mode, writable))",
+                "Path(_top, name).chmod(_mode(st.st_mode, writable))",
+            )
+        ],
+    ),
+    Mutant(  # codex round 8, row 3: os.walk enters a junction
+        "set-writable-enters-a-junction",
+        "tests/runners/test_worktree.py::test_the_walk_never_enters_a_junction",
+        [
+            (
+                "agentgraph/runners/worktree.py",
+                'd != ".git" and not _link_dir(Path(dirpath, d))]',
+                'd != ".git"]',
+            )
+        ],
+        platform="win32",
     ),
     Mutant(  # item E, the lock age: a slow holder's lock broken by its age
         "a-live-holders-lock-is-broken-by-age",

@@ -2,6 +2,8 @@
 
 import os
 import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -135,6 +137,63 @@ def test_git_stderr_is_redacted_in_errors(repo):
     with pytest.raises(RunnerError) as e2:
         handoff._git(repo, "checkout", key)
     assert key not in str(e2.value) and "[redacted]" in str(e2.value)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="descriptor-based mode change: POSIX")
+def test_a_file_swapped_for_a_link_mid_walk_is_never_changed_through_it(tmp_path, monkeypatch):
+    """Codex round 8, row 3: the walk checked a file with `lstat` and then changed it by its name, so a file
+    replaced by a link between the two had the link's target changed. The swap is made at the check, on
+    either way of checking (`lstat` of the name, or `fstat` of an opened file). POSIX: Windows has no
+    descriptor-based mode change in the standard library (a gap line)."""
+    from agentgraph.runners import worktree
+
+    victim = tmp_path / "outside.txt"
+    victim.write_text("x")
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    own = tree / "own.txt"
+    own.write_text("y")
+    before = victim.stat().st_mode
+    swapped = []
+
+    def swap_after(real):
+        def check(target, *a, **k):
+            st = real(target, *a, **k)
+            if not swapped and (not isinstance(target, (str, os.PathLike)) or Path(target) == own):
+                swapped.append(target)
+                own.unlink()
+                own.symlink_to(victim)
+            return st
+
+        return check
+
+    monkeypatch.setattr(os, "lstat", swap_after(os.lstat))
+    monkeypatch.setattr(os, "fstat", swap_after(os.fstat))
+    worktree._set_writable(tree, False)
+    monkeypatch.undo()
+    assert swapped, "the walk never checked the file"
+    assert victim.stat().st_mode == before, "the link's target outside the checkout changed"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="junctions: Windows only")
+def test_the_walk_never_enters_a_junction(tmp_path):
+    """Codex round 8, row 3: `os.walk` descends into a Windows junction (it is no symlink to `islink`), so
+    marking a checkout read-only changed files in the folder a junction named. Windows only: junctions."""
+    assert sys.platform == "win32"  # for the type checker: the rest is Windows code
+    import _winapi
+
+    from agentgraph.runners import worktree
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    victim = outside / "victim.txt"
+    victim.write_text("x")
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    _winapi.CreateJunction(str(outside), str(tree / "j"))
+    before = victim.stat().st_mode
+    worktree._set_writable(tree, False)
+    assert victim.stat().st_mode == before, "a file behind a junction changed"
 
 
 def test_marking_a_checkout_read_only_never_changes_a_file_outside_it(tmp_path):
