@@ -204,7 +204,7 @@ def test_an_ordinary_test_command_still_builds(tmp_path, cmd):
 def test_an_inline_code_flag_attached_or_bundled_is_still_refused():
     """Item E, attached inline flags (cli_specs._inline_flag): only a flag standing alone was found, so
     `python -cimport os`, `python -Ic code`, `node --eval=code` and `perl -le code` passed as scoped.
-    Cannot observe: an interpreter's own option that takes an argument and is not in the list (-W, -X)."""
+    Cannot observe: an interpreter's own option that takes an argument and is not in the list."""
     for wide in (
         "Bash(python -cprint pytest)",
         "Bash(python3 -Ic x)",
@@ -212,7 +212,14 @@ def test_an_inline_code_flag_attached_or_bundled_is_still_refused():
         "Bash(node --print=x tests)",
         "Bash(perl -le x)",
         "Bash(ruby -rjson x)",
+        "Bash(python -W ignored.py -c x)",  # codex round 6, row 6: -W's own argument taken for the script
+        "Bash(python -X dev.py -c x)",
     ):
         assert scope_problems(wide), wide
-    for fine in ("Bash(python -m pytest)", "Bash(python -Wignore -m pytest)", "Bash(python -B -m pytest)"):
+    for fine in (
+        "Bash(python -m pytest)",
+        "Bash(python -Wignore -m pytest)",
+        "Bash(python -B -m pytest)",
+        "Bash(python -W ignore -m pytest)",
+    ):
         assert scope_problems(fine) is None, fine

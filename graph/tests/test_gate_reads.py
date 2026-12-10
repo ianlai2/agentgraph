@@ -248,6 +248,10 @@ READS = {
     ("subprocess.Popen", "repo", False),
     ("subprocess.Popen", "verifier-checkout", False),
     ("list", "verifier-checkout", False),
+    # The pointer check before that `rev-parse HEAD`: the checkout's `.git` and git's admin entry for it.
+    ("open", "verifier-checkout", False),
+    ("open", "repo", False),
+    ("list", "repo", False),
     # The job: its command and its metrics.json, in the job's own workdir.
     ("subprocess.Popen", "job-workdir", False),
     ("open", "job-workdir", False),

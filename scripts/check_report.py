@@ -42,7 +42,9 @@ CHECK_STEPS = {
 
 
 def problems(body: str, run: dict | None = None, jobs: list[dict] | None = None, head: str | None = None) -> list[str]:
-    """Why `body` may not say it is ready to merge; empty if it may (or doesn't say so)."""
+    """Why `body` may not say it is ready to merge; empty if it may, or if its verdict is no."""
+    if not VERDICT.search(body):
+        return ["the report has no 'Ready to merge: yes' or 'Ready to merge: no' line"]
     if not ready(body):
         return []
     runs = cited_runs(body)

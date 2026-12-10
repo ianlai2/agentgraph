@@ -2539,6 +2539,43 @@ MUTANTS += [
         [("agentgraph/notify.py", "                if kind == ACCEPTED:", "                if False:")],
     ),
     Mutant(
+        "an-options-argument-is-taken-for-the-script",
+        "tests/runners/test_containment.py::test_an_inline_code_flag_attached_or_bundled_is_still_refused",
+        [
+            (
+                "agentgraph/runners/cli_specs.py",
+                "        if taken:\n            taken = False\n            continue",
+                "        if False:\n            continue",
+            )
+        ],
+    ),
+    Mutant(
+        "the-event-wait-floor-misses-a-positional-cap",
+        "tests/test_guardrails.py::test_no_test_caps_a_wait_for_an_event_below_the_floor",
+        [("tests/test_guardrails.py", 'if name in ("wait", "timeout", "join", "acquire") and node.args:', "if False:")],
+    ),
+    Mutant(
+        "an-unwritten-gpu-charge-leaves-with-the-call",
+        "tests/core/test_budgets.py::test_a_charge_no_write_recorded_is_written_when_the_call_ends",
+        [(ORC, "            gpu = ctx.gpu_pool.take_unwritten()  #", "            gpu = 0.0  #")],
+    ),
+    Mutant(
+        "the-console-alone-binds-anywhere-without-a-token",
+        "tests/test_console_api.py::test_the_console_run_alone_refuses_an_outside_address_without_monitor_token",
+        [
+            (
+                "agentgraph/console/server.py",
+                "    if a.host not in LOOPBACK and not os.environ",
+                "    if False and not os.environ",
+            )
+        ],
+    ),
+    Mutant(
+        "the-verifier-reads-its-head-through-a-repointed-git",
+        "tests/runners/test_handoff.py::test_the_verifier_refuses_a_repointed_git_file_before_reading_its_head",
+        [("agentgraph/runners/handoff.py", "        _check_pointer(repo, path)  # the verifier", "        pass  #")],
+    ),
+    Mutant(
         "strict-skips-ignores-a-module-skipped-at-collection",
         "tests/test_guardrails.py::test_a_skip_at_collection_or_an_xfail_is_undeclared_too",
         [("tests/strict_skips.py", "def pytest_collectreport(", "def _collectreport_unused(")],

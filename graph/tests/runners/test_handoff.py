@@ -512,6 +512,27 @@ def test_the_handoff_refuses_a_repointed_git_file(repo, tmp_path):
     assert not canary.exists(), canary.read_text()
 
 
+def test_the_verifier_refuses_a_repointed_git_file_before_reading_its_head(repo, tmp_path):
+    """Review row E (handoff.py:245): the verifier's `rev-parse HEAD` ran with no pointer check, so a verifier
+    that repointed `.git` at another repository named whatever head that repository has."""
+    _, head = _two_commits(repo)
+    evil = tmp_path / "evil"
+    evil.mkdir()
+    git(evil, "init", "-q")
+
+    def repoint(wd: Path):
+        os.chmod(wd / ".git", 0o644)  # the checkout is read-only; an agent can still clear that
+        with open(wd / ".git", "r+b") as f:
+            f.write(f"gitdir: {(evil / '.git').as_posix()}\n".encode())
+            f.truncate()
+
+    with pytest.raises(RunnerError, match=r"\.git"):
+        VerifierHandoff(Inner(repoint), change_id="c1").run(
+            inp({HANDOFF: json.dumps({"branch": "c1", "sha": head})}),
+            RunContext("r1", "ver", 1, str(repo), state_dir=str(repo.parent / "state")),
+        )
+
+
 def test_the_handoff_refuses_a_git_symlink(repo, tmp_path):
     """The same check refuses `.git` replaced by a link or a directory: only git's own pointer file passes."""
     if os.name == "nt":

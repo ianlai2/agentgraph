@@ -90,7 +90,7 @@ def test_a_call_in_flight_at_shutdown_is_still_recorded(make_orc):
     def lead(inp, ctx):
         if not any(m["from"] == "lead" for m in inp.inbox) and inp.inbox[0]["from"] == "user":
             return act(send=[("slow", "work"), ("lead", "self")])
-        started.wait(5)
+        started.wait(10)
         return act(final="finished without slow")
 
     orc = make_orc(

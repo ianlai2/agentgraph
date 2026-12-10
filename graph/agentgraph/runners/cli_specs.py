@@ -173,9 +173,16 @@ SCRIPT = re.compile(r".*\.(py|pyw|js|mjs|cjs|ts|rb|pl|php|lua|r)$", re.IGNORECAS
 def _inline_flag(rest: list[str]) -> str | None:
     """The inline-code flag among an interpreter's own options, or None. Its options end at `-m` (the module
     takes the rest) or at a script file; a flag after either belongs to the module or the script."""
+    taken = False  # the word is the argument of the option before it (`-W ignored.py`: codex round 6, row 6)
     for word in rest:
+        if taken:
+            taken = False
+            continue
         if word.casefold() in INLINE_FLAGS:
             return word
+        if len(word) == 2 and word[0] == "-" and word[1] in ARGUMENT_FLAGS:
+            taken = True
+            continue
         if word == "-m" or SCRIPT.fullmatch(word):
             return None
         if word.startswith("--") and word.split("=", 1)[0].casefold() in INLINE_FLAGS:

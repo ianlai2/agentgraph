@@ -303,12 +303,21 @@ def load_or_create_token(data_dir: str) -> str:
     return tok
 
 
-if __name__ == "__main__":
+LOOPBACK = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--db", default="agentgraph.db")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8765)
-    a = ap.parse_args()
+    a = ap.parse_args(argv)
+    if a.host not in LOOPBACK and not os.environ.get("MONITOR_TOKEN"):  # as `graph serve` (runner hardening 3.5)
+        raise SystemExit(f"serving on {a.host} reaches beyond this machine, so it needs MONITOR_TOKEN set")
     token = load_or_create_token(os.path.dirname(os.path.abspath(a.db)))
     print(f"console: http://{a.host}:{a.port}/  (sign in with MONITOR_TOKEN or the console_token file)")
     Console(a.db, token).serve(a.host, a.port)
+
+
+if __name__ == "__main__":
+    main()

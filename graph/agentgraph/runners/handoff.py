@@ -246,6 +246,7 @@ class VerifierHandoff(_Wrapper):
         }
         inp = dataclasses.replace(inp, inbox=[note, *inp.inbox])
         res = self.inner.run(inp, dataclasses.replace(ctx, workdir=str(path)))
+        _check_pointer(repo, path)  # the verifier can rewrite `.git` too
         seen = _git(path, "rev-parse", "HEAD")  # what the verifier actually looked at
         verdict = next((a["content"] for a in res.action.get("artifacts", []) if a.get("key") == VERDICT), "")
         word = verdict.strip().lower().split(":")[0].split()[0] if verdict.strip() else ""

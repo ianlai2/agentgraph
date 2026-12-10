@@ -576,7 +576,7 @@ class Orchestrator:
         if ctx is not None and ctx.gpu_pool is not None:  # what it charged as it ran is in the run already
             if gpu > ctx.gpu_charged:
                 ctx.gpu_pool.charge(gpu - ctx.gpu_charged)  # reported but not charged while it ran
-            gpu = 0.0
+            gpu = ctx.gpu_pool.take_unwritten()  # a charge no write recorded goes in with the call's tokens
         if tokens or gpu:
             self.store.db.execute(
                 "UPDATE runs SET tokens=tokens+?, gpu_hours=gpu_hours+? WHERE id=?", (tokens, gpu, run_id)

@@ -113,3 +113,21 @@ def test_unknown_run_and_unknown_path(console):
     code, body = call(base, "GET", "/api/runs/nope")
     assert code == 200 and body["run"] is None  # the page shows "no such run"
     assert call(base, "GET", "/api/nope")[0] == 404
+
+
+def test_the_console_run_alone_refuses_an_outside_address_without_monitor_token(tmp_path, monkeypatch):
+    """Review row E: `python -m agentgraph.console.server --host 0.0.0.0` bound all interfaces with a generated
+    token nobody outside the machine knew, the guard `graph serve` has (runner hardening 3.5) skipped."""
+    from agentgraph.console import server
+
+    seen = []
+    monkeypatch.setattr(server.Console, "serve", lambda self, host, port: seen.append(host))
+    monkeypatch.delenv("MONITOR_TOKEN", raising=False)
+    db = str(tmp_path / "c.db")
+    with pytest.raises(SystemExit, match="MONITOR_TOKEN"):
+        server.main(["--db", db, "--host", "0.0.0.0"])
+    assert seen == []
+    server.main(["--db", db, "--host", "127.0.0.1"])
+    monkeypatch.setenv("MONITOR_TOKEN", "t" * 32)
+    server.main(["--db", db, "--host", "0.0.0.0"])
+    assert seen == ["127.0.0.1", "0.0.0.0"]

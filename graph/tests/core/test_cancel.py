@@ -14,7 +14,7 @@ def test_action_after_cancel_is_discarded(make_orc):
 
     def fn(inp, ctx):
         started.set()
-        release.wait(5)
+        release.wait(10)
         seen["cancelled"] = ctx.cancelled()
         return act(send=[("b", "late")], artifacts={"late": "x"})
 

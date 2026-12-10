@@ -121,3 +121,10 @@ def test_the_checking_steps_are_ci_ymls_named_run_steps():
                 want[name] = named
     assert set(want) == set(check_report.FULL_JOBS)
     assert want == check_report.CHECK_STEPS
+
+
+def test_a_report_with_no_verdict_line_is_refused():
+    """Review row E: a body with no "Ready to merge:" line at all passed, so a report could drop its verdict."""
+    assert check_report.problems("Full CI: run 123, all green.")
+    assert check_report.problems("") and check_report.problems("ready to merge soon")
+    assert check_report.problems("Ready to merge: no, Windows has not run.") == []

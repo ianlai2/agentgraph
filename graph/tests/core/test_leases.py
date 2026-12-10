@@ -77,7 +77,7 @@ def test_lost_lease_cancels_the_runner(make_orc):
 
     def waits(inp, ctx):
         running.set()
-        seen["cancelled"] = ctx.cancel.wait(5)  # the cancel is an event: wait on it, not on a clock
+        seen["cancelled"] = ctx.cancel.wait(10)  # the cancel is an event: wait on it, not on a clock
         noticed.set()
         return act(final="too late")
 

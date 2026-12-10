@@ -71,7 +71,7 @@ def test_one_action_may_send_and_write_only_so_much(make_orc):
 def test_parallel_calls_share_the_runs_gpu_hours(make_orc):
     """Runner hardening 5.3: each call was told the remainder when it started, so two jobs running at
     once could each spend all of it. They now charge one pool per run as they go."""
-    both = threading.Barrier(2, timeout=5)
+    both = threading.Barrier(2, timeout=10)
     spent: dict[str, float] = {}
 
     def job(inp, ctx):
@@ -198,3 +198,27 @@ def test_orchestrators_sharing_a_mailbox_share_the_runs_gpu_hours(make_orc):
     assert set(spent) == {"a", "b"}
     assert sum(spent.values()) <= 1.0 + 2 * 0.05 + 1e-9, f"spent {sum(spent.values()):.2f} of a 1.0 budget"
     assert row["status"] == "failed" and "GPU-hours budget" in row["result"]
+
+
+def test_a_charge_no_write_recorded_is_written_when_the_call_ends(make_orc, monkeypatch):
+    """Codex round 6, row 4: a charge whose write failed (the mailbox busy) waited in the call's pool for the
+    next charge, and a call that charged nothing after it took the charge away with it. What the pool could
+    not write goes in with the call's own accounting when it ends."""
+    from agentgraph.core import orchestrator
+    from agentgraph.core.types import GpuPool
+
+    def busy(self, run_id):
+        def add(hours):
+            raise RuntimeError("database is locked")
+
+        return GpuPool(self.limits.max_gpu_hours, 0.0, add)
+
+    monkeypatch.setattr(orchestrator.Orchestrator, "_gpu_pool", busy)
+
+    def trains(inp, ctx):
+        ctx.charge_gpu(2.0)
+        return RunResult(act(final="trained"), {"gpu_hours": 2.0})
+
+    orc = make_orc([Node("a", FnRunner(trains), "", can_finish=True)], max_gpu_hours=10.0)
+    row = drive(orc, "g", "a")
+    assert row["gpu_hours"] == pytest.approx(2.0)

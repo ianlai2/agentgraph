@@ -153,6 +153,12 @@ class GpuPool:
                 pass
             return self._limit is None or self._used + self._unwritten < self._limit
 
+    def take_unwritten(self) -> float:
+        """The charges no write has recorded yet, handed over to be written another way (codex round 6, row 4)."""
+        with self._lock:
+            hours, self._unwritten = self._unwritten, 0.0
+            return hours
+
     @property
     def left(self) -> float | None:
         with self._lock:
