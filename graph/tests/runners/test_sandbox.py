@@ -21,6 +21,7 @@ from agentgraph.runners.sandbox import (
     HostSandbox,
     Identity,
     PodmanSandbox,
+    base_file,
     build_cache,
 )
 
@@ -39,6 +40,9 @@ class _Recording:
 
     def identity(self) -> Identity:
         return Identity("recording", "1", "test")
+
+    def covers(self, checkout) -> bool:
+        return True
 
     def run(self, command, checkout_copy, *, timeout, cap, cancelled):
         self.calls.append((list(command), Path(checkout_copy), timeout, cap))
@@ -70,9 +74,10 @@ def test_the_verifier_runs_its_gate_through_its_sandbox(tmp_path):
     box = _Recording(ProcResult(0, "all passed\n", "", 0.1))
     ver = VerifierHandoff(_Inner(), [PY, "-m", "pytest"], 120.0, change_id="gate-isolation", sandbox=box)
     ctx = RunContext("r", "verifier", 1, str(tmp_path), state_dir=str(tmp_path / "state"))
-    verdict, code, report = ver._gate(tmp_path, ctx)
+    verdict, code, report, isolation = ver._gate(tmp_path, ctx)
     assert box.calls == [([PY, "-m", "pytest"], tmp_path, 120.0, 64 * 1024)]
     assert (verdict, code) == ("pass", "0") and "all passed" in report
+    assert isolation == Identity("recording", "1", "test").key()
 
 
 def test_a_verifier_given_no_sandbox_uses_the_host():
@@ -315,3 +320,20 @@ def test_a_cache_counts_only_if_it_holds_the_bases_requirements(tmp_path):
     pm = _Podman()
     build_cache(b"", tmp_path / "c2", call=pm.call, run=pm.run)
     assert "cp /in/requirements.txt /deps/requirements.txt" in pm.ran[0][-1]
+
+
+def test_the_bases_files_are_read_from_the_ref_never_from_a_working_tree(tmp_path):
+    """D2 and the advisor's point 5: the lockfile the cache is built from, and the one a checkout is matched
+    against, come from the base branch's commit through git, never from a tree an implementer can write."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for args in (["init", "-q", "-b", "main"], ["config", "user.email", "t@localhost"], ["config", "user.name", "t"]):
+        subprocess.run(["git", "-C", str(repo), *args], check=True)
+    (repo / "uv.lock").write_bytes(b"base\n")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-qm", "base"], check=True)
+    (repo / "uv.lock").write_bytes(b"written by an implementer\n")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)  # staged, so the index differs too
+    assert base_file(repo, "main", "uv.lock") == b"base\n"
+    with pytest.raises(RunnerError):
+        base_file(repo, "main", "missing.lock")

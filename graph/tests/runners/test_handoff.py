@@ -616,3 +616,38 @@ def test_an_implementer_and_verifier_graph_with_a_python_gate_runs_end_to_end(re
         assert tuple(rec) == ("inconclusive (gate not isolated)", "pass")
     finally:
         orc.close()
+
+
+class _Box:
+    """A sandbox that runs nothing: it names an identity and says whether it covers the checkout."""
+
+    def __init__(self, covers: bool):
+        self._covers = covers
+
+    def identity(self):
+        from agentgraph.runners.sandbox import Identity
+
+        return Identity("box", "1", "test", "image", "flags")
+
+    def covers(self, checkout):
+        return self._covers
+
+    def run(self, command, checkout_copy, *, timeout, cap, cancelled):
+        from agentgraph.runners.procs import ProcResult
+
+        return ProcResult(0, "ok\n", "", 0.1)
+
+
+def test_the_verifier_reports_its_gates_identity_for_this_run_and_nothing_else_can(repo):
+    """Gate isolation 3.1 and 3.2: isolation is a fact of one run (the identity read at gate time, and
+    whether the cache covers this checkout), reported by the verifier after its inner runner's meta, so
+    the agent's runner cannot claim it; a run the sandbox does not cover reports none."""
+    sha = git(repo, "rev-parse", "HEAD")
+    for covers, expected in ((True, "box | 1 | test | image | flags"), (False, None)):
+        inner = Inner(action={"artifacts": [{"key": VERDICT, "content": "pass: fine"}]})
+        inner.run = lambda inp, ctx, _r=inner.run: RunResult(_r(inp, ctx).action, {"gate_isolation": "forged"})
+        res = VerifierHandoff(inner, ["true"], change_id="main", sandbox=_Box(covers)).run(
+            inp({HANDOFF: json.dumps({"branch": "main", "sha": sha})}),
+            RunContext("r1", "ver", 1, str(repo), state_dir=str(repo.parent / "state")),
+        )
+        assert res.meta["gate_result"] == "pass" and res.meta["gate_isolation"] == expected, res.meta

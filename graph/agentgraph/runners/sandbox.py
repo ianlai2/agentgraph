@@ -23,6 +23,7 @@ from agentgraph.core.types import RunnerError
 
 from .env import child_env
 from .procs import ProcResult, run_tree
+from .worktree import NO_REPO_CODE
 
 # Where a process finds your home, logins and config by default. The gate points each at a throwaway
 # directory (D3). Mitigation, not containment: absolute paths still open; hence the --allow-full gate.
@@ -64,6 +65,8 @@ class Identity:
 class GateSandbox(Protocol):
     def identity(self) -> Identity: ...
 
+    def covers(self, checkout: Path) -> bool: ...
+
     def run(
         self, command: Sequence[str], checkout_copy: Path, *, timeout: float, cap: int, cancelled: Callable[[], bool]
     ) -> ProcResult: ...
@@ -75,6 +78,9 @@ class HostSandbox:
 
     def identity(self) -> Identity:
         return Identity("host", "", f"{platform.system()} {platform.release()}")
+
+    def covers(self, checkout: Path) -> bool:
+        return True  # nothing to cover; its identity is never an entry
 
     def run(
         self, command: Sequence[str], checkout_copy: Path, *, timeout: float, cap: int, cancelled: Callable[[], bool]
@@ -286,3 +292,14 @@ def build_cache(
         finally:
             gone, _ = call([podman, "rm", "-f", "-i", name])
             _removed(name, gone, 0)
+
+
+def base_file(repo: Path, ref: str, path: str) -> bytes:
+    """A file as the base branch's commit has it (`git show ref:path`, running no repo hook or fsmonitor),
+    never as a working tree has it: what the cache is built from and a checkout is matched against (D2)."""
+    res = subprocess.run(
+        ["git", *NO_REPO_CODE, "-C", str(repo), "show", f"{ref}:{path}"], capture_output=True, timeout=60
+    )
+    if res.returncode != 0:
+        raise RunnerError(f"{path} is not in {ref}: {res.stderr.decode(errors='replace').strip()[:200]}")
+    return res.stdout

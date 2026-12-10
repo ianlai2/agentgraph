@@ -53,10 +53,34 @@ SAME_VENDOR_VERDICT = "inconclusive (same vendor)"
 SAME_VENDOR_END = "[inconclusive: same vendor]"
 # Item E, the owner's rule: a test gate gives pass or fail only when it is isolated (it cannot write the
 # trusted tree, registry, evidence or scoring code; no user credentials, no network), proven by a probe with
-# canaries. A runner names its proof as `gate_isolation`; it counts only once recorded here, and none is until
-# F2. Any other passing gate is "inconclusive (gate not isolated)" and the human gate decides, except under
-# the operator's `--dogfood` (behind --allow-full), where it is accepted as such and never called a pass.
-ISOLATED_GATES: frozenset[str] = frozenset()
+# canaries. A verifier reports, for each run, the identity its gate ran under (`gate_isolation` in its
+# result); it counts only when that identity is an entry recorded here (gate isolation D4, 3.2), and none is
+# until an entry lands in its own PR with the probe's evidence and the owner's review. Any other passing
+# gate is "inconclusive (gate not isolated)" and the human gate decides, except under the operator's
+# `--dogfood` (behind --allow-full), where it is accepted as such and never called a pass.
+
+
+@dataclasses.dataclass(frozen=True)
+class GateEntry:
+    """D4: the backend's identity (as `agentgraph.runners.sandbox.Identity` names it, one format: core
+    cannot import the runners) and the evidence the entry rests on: the probe's version, the CI run and
+    the commit it ran at."""
+
+    backend: str
+    version: str
+    os: str
+    image: str
+    flags: str
+    probe: str
+    ci_run: str
+    commit: str
+
+    @property
+    def key(self) -> str:
+        return " | ".join((self.backend, self.version, self.os, self.image, self.flags))
+
+
+ISOLATED_GATES: frozenset[GateEntry] = frozenset()
 GATE_ISOLATED_PASS = "pass (isolated)"
 GATE_NOT_ISOLATED = "inconclusive (gate not isolated)"
 GATE_DOGFOOD = "inconclusive (gate not isolated), accepted for dogfood"
@@ -421,7 +445,7 @@ class Orchestrator:
             if capped:  # at most inconclusive: in the record, the final gate and the verdict artifact
                 meta["verdict"] = SAME_VENDOR_VERDICT
             if meta.get("gate_result") == "pass":  # what it counts as, in the record and the final gate
-                meta["gate_result"] = self._gate_pass(node)
+                meta["gate_result"] = self._gate_pass(meta)
             action = self._validate(node, res.action, run_id, meta)
             if capped:
                 action = _cap_verdict_artifact(action)
@@ -649,9 +673,10 @@ class Orchestrator:
             return DOGFOOD_END
         return AWAITING
 
-    def _gate_pass(self, node: Node) -> str:
-        """What a passing test gate counts as: a pass only from a gate whose isolation proof is recorded."""
-        if getattr(node.runner, "gate_isolation", None) in ISOLATED_GATES:
+    def _gate_pass(self, meta: dict) -> str:
+        """What a passing test gate counts as: a pass only when the identity this run's gate ran under is
+        a recorded entry's (a substituted engine's key never is: it carries a suffix no entry has)."""
+        if meta.get("gate_isolation") in {e.key for e in ISOLATED_GATES}:
             return GATE_ISOLATED_PASS
         return GATE_DOGFOOD if self.limits.dogfood else GATE_NOT_ISOLATED
 

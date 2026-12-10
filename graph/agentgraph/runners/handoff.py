@@ -149,8 +149,11 @@ class VerifierHandoff(_Wrapper):
         """The test gate runs the implementer's commit: its conftest, tests and imports (D3)."""
         return bool(self.test_command) or super().runs_agent_code
 
-    def _gate(self, path: Path, ctx: RunContext) -> tuple[str, str, str]:
-        """Run the test command in the checkout. Returns (pass|fail, exit code, report shown to the agent)."""
+    def _gate(self, path: Path, ctx: RunContext) -> tuple[str, str, str, str | None]:
+        """Run the test command in the checkout. Returns (pass|fail, exit code, report shown to the agent, and
+        the identity it ran under if its sandbox covers this checkout; gate isolation 3.1 and 3.2)."""
+        ident = self.sandbox.identity()  # read at gate time: an entry must match what this run ran on (D4)
+        isolation = ident.key() if self.sandbox.covers(path) else None
         assert self.test_command is not None
         r = self.sandbox.run(self.test_command, path, timeout=self.test_timeout, cap=64 * 1024, cancelled=ctx.cancelled)
         code = "timeout" if r.timed_out else "output over the limit" if r.overflowed else r.returncode
@@ -158,7 +161,7 @@ class VerifierHandoff(_Wrapper):
         # The output is written by the code under test: it can forge an exit line or address the verifier, so
         # it is labelled as data, after the lines agentgraph wrote itself (runner hardening 1.2).
         report = f"$ {' '.join(self.test_command)}\nexit {code}\n{GATE_OUTPUT_LABEL}\n{redact(tail, os.environ)}"
-        return ("pass" if r.returncode == 0 and not r.timed_out else "fail"), str(code), report
+        return ("pass" if r.returncode == 0 and not r.timed_out else "fail"), str(code), report, isolation
 
     def _check_branch_head(self, repo: Worktrees, handoff: Any, sha: str) -> None:
         """The SHA must be the head of the change's branch (defect 6). Not retried: a stale handoff
@@ -199,11 +202,11 @@ class VerifierHandoff(_Wrapper):
         self._check_branch_head(repo, handoff, sha)
         # Stated, not left NULL; and `inconclusive`, not `none`, so nothing reads a gate that never ran as a
         # pass (steering's addendum, point 1). `final` still accepts it: that policy is the user's (D-away-19).
-        gate = "inconclusive"
+        gate, isolation = "inconclusive", None
         shown = {k: v for k, v in inp.artifacts.items() if k != GATE}  # only this run's gate is ever shown
         said = ""
         if self.test_command:  # in its own checkout: the code it runs can't touch what the agent reviews (7.1)
-            gate, code, report = self._gate(repo.verifier(sha, strip=False), ctx)
+            gate, code, report, isolation = self._gate(repo.verifier(sha, strip=False), ctx)
             shown[GATE] = report
             said = (
                 f" agentgraph ran the test gate `{' '.join(self.test_command)}` itself: it exited {code}, so the gate"
@@ -230,6 +233,7 @@ class VerifierHandoff(_Wrapper):
                 "sha": seen,
                 "verdict": word if word in ("pass", "fail") else "unclear",
                 "gate_result": gate,
+                "gate_isolation": isolation,  # after the inner runner's meta, so its agent cannot claim it
                 "stripped": Worktrees.stripped(path),
             },
         )

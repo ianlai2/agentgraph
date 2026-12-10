@@ -12,14 +12,14 @@ Nothing here starts before the proposal is reviewed. Each task is test-first wit
 - [x] 2.1 Measure on the hosted Linux runner, and in the cloud container used for the bounded live run (whether a container can start there at all): which engine ships, whether rootless works (unprivileged user namespaces), and the seconds one container start costs. Rootful only goes to the owner first (design, Risks).
 - [x] 2.2 `GateSandbox` interface: `run(command, checkout_copy, timeout, cap, cancelled) -> result`, plus `identity()` (backend name, version, OS).
 - [x] 2.3 The container backend: no network, read-only root, an unprivileged user, all capabilities dropped, no new privileges, its own process namespace, memory and process limits, the checkout copy as the only writable mount, `tmpfs` scratch, a fixed environment with no credentials, the toolchain image pinned by digest. Teardown removes the container whatever happens.
-- [ ] 2.4 The dependency cache: built from the base branch's lockfile in a container of its own (registries only, no host credentials, no host mounts but its output), mounted read-only in the gate. A handed-off lockfile that differs from the base's makes the gate not isolated for that run.
-- [ ] 2.5 The probe is clean on the backend in CI, and the probe's mutants are killed.
+- [x] 2.4 The dependency cache: built from the base branch's lockfile in a container of its own (registries only, no host credentials, no host mounts but its output), mounted read-only in the gate. A handed-off lockfile that differs from the base's makes the gate not isolated for that run.
+- [x] 2.5 The probe is clean on the backend in CI, and the probe's mutants are killed.
 
 ## 3. Wiring and the entry
 
-- [ ] 3.1 `_gate` runs through the backend when the runner names one; the timeout, output cap, cancellation and output labelling stay as today.
-- [ ] 3.2 `ISOLATED_GATES` entries become records naming the backend identity, the probe version, the CI run and the commit. At gate time the backend's `identity()` must match an entry or the gate is "inconclusive (gate not isolated)".
-- [ ] 3.3 `tests/test_gate_reads.py`: the sandboxed gate adds no host read beyond the listed ones.
+- [x] 3.1 `_gate` runs through the backend when the runner names one; the timeout, output cap, cancellation and output labelling stay as today.
+- [x] 3.2 `ISOLATED_GATES` entries become records naming the backend identity, the probe version, the CI run and the commit. At gate time the backend's `identity()` must match an entry or the gate is "inconclusive (gate not isolated)".
+- [x] 3.3 `tests/test_gate_reads.py`: the sandboxed gate adds no host read beyond the listed ones.
 - [ ] 3.4 The probe job runs the base's probe, mutants and workflow; a PR that adds an entry and changes any of them names each change under its heading, and its entry waits for a run of the base's probe.
 - [ ] 3.5 A job node runs through a named backend; a job outside a proven backend is recorded as "job not isolated". The template's `ExperimentJob` can use the same interface.
 - [ ] 3.6 The first entry lands in its own PR with the probe evidence in its body; the owner reviews it. Nothing here answers a human gate.

@@ -1099,8 +1099,8 @@ MUTANTS += [
             ),
             (
                 "agentgraph/runners/handoff.py",
-                "gate, code, report = self._gate(repo.verifier(sha, strip=False), ctx)",
-                "gate, code, report = self._gate(path, ctx)",
+                "gate, code, report, isolation = self._gate(repo.verifier(sha, strip=False), ctx)",
+                "gate, code, report, isolation = self._gate(path, ctx)",
             ),
             (
                 "agentgraph/runners/handoff.py",
@@ -1268,7 +1268,7 @@ MUTANTS += [
     Mutant(
         "no-gate-left-null",
         "tests/runners/test_handoff.py::test_without_a_test_command_the_verifier_sees_no_gate_and_records_inconclusive",
-        [(HANDOFF_, '        gate = "inconclusive"\n', "        gate = None\n")],
+        [(HANDOFF_, '        gate, isolation = "inconclusive", None\n', "        gate, isolation = None, None\n")],
     ),
     Mutant(
         "gate-not-reserved",
@@ -1799,6 +1799,43 @@ MUTANTS += [
         "a-failed-cache-container-removal-is-silent",
         "tests/runners/test_sandbox.py::test_a_container_that_is_not_removed_is_an_error_and_the_copy_is_still_removed",
         [(SANDBOX_, "            _removed(name, gone, 0)\n", "            pass\n")],
+    ),
+    Mutant(  # gate isolation 3.2: the inner runner's meta can claim an isolated gate
+        "the-agents-runner-can-claim-isolation",
+        "tests/runners/test_handoff.py::test_the_verifier_reports_its_gates_identity_for_this_run_and_nothing_else_can",
+        [
+            (
+                HANDOFF_,
+                '                **(res.meta or {}),\n                "sha": seen,',
+                '                "sha": seen,',
+            ),
+            (
+                HANDOFF_,
+                '"stripped": Worktrees.stripped(path),\n',
+                '"stripped": Worktrees.stripped(path),\n                **(res.meta or {}),\n',
+            ),
+        ],
+    ),
+    Mutant(  # gate isolation 3.2: a run the cache does not cover still reports the identity
+        "an-uncovered-run-reports-isolation",
+        "tests/runners/test_handoff.py::test_the_verifier_reports_its_gates_identity_for_this_run_and_nothing_else_can",
+        [(HANDOFF_, "isolation = ident.key() if self.sandbox.covers(path) else None", "isolation = ident.key()")],
+    ),
+    Mutant(  # gate isolation 3.3: the sandboxed gate's copy is not taken from the fresh checkout
+        "the-sandboxed-gate-copies-nothing",
+        "tests/test_gate_reads.py::test_the_sandboxed_gate_adds_no_host_read_beyond_the_listed_ones",
+        [
+            (
+                SANDBOX_,
+                'shutil.copytree(checkout_copy, copy, symlinks=True, ignore=shutil.ignore_patterns(".git"))',
+                "copy.mkdir()",
+            )
+        ],
+    ),
+    Mutant(  # advisor point 5: the base's lockfile is read from the working tree
+        "the-base-lockfile-comes-from-the-working-tree",
+        "tests/runners/test_sandbox.py::test_the_bases_files_are_read_from_the_ref_never_from_a_working_tree",
+        [(SANDBOX_, '"show", f"{ref}:{path}"', '"show", f":{path}"')],
     ),
     # gate isolation 2.4: the dependency cache's build, its mount and the lockfile it covers
     Mutant(
@@ -2776,8 +2813,8 @@ MUTANTS += [
         [
             (
                 ORC,
-                'if getattr(node.runner, "gate_isolation", None) in ISOLATED_GATES:',
-                'if getattr(node.runner, "gate_isolation", None):',
+                'if meta.get("gate_isolation") in {e.key for e in ISOLATED_GATES}:',
+                'if meta.get("gate_isolation"):',
             )
         ],
     ),
@@ -3122,8 +3159,8 @@ MUTANTS += [
             ),
             (
                 "agentgraph/runners/handoff.py",
-                "gate, code, report = self._gate(repo.verifier(sha, strip=False), ctx)",
-                "gate, code, report = self._gate(path, ctx)",
+                "gate, code, report, isolation = self._gate(repo.verifier(sha, strip=False), ctx)",
+                "gate, code, report, isolation = self._gate(path, ctx)",
             ),
             (
                 "agentgraph/runners/handoff.py",

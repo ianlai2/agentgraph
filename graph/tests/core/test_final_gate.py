@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 import pytest
 
 from agentgraph.core import Node, RunResult
+from agentgraph.core.orchestrator import GateEntry
 
 from .conftest import FnRunner, act, drive, records
 
@@ -23,7 +24,6 @@ def handoff(sha: str) -> str:
 class Verifier(FnRunner):
     role: str = "verifier"
     requires: dict[str, list[str]] = field(default_factory=lambda: {"handoff": ["branch", "sha"]})
-    gate_isolation: str = "test-proof"  # counts only where a test records it (here; see test_gate_isolation)
 
 
 @pytest.fixture(autouse=True)
@@ -31,13 +31,18 @@ def isolated_gates(monkeypatch):
     """These tests are about when a final may go, not about isolation: their gate is taken as proven."""
     from agentgraph.core import orchestrator
 
-    monkeypatch.setattr(orchestrator, "ISOLATED_GATES", frozenset({"test-proof"}))
+    monkeypatch.setattr(orchestrator, "ISOLATED_GATES", frozenset({PROOF}))
 
 
-def verifier(verdict: str, gate: str | None = "pass", sha: str | None = None):
+# A recorded entry for these tests only; the verifier below reports its key unless told otherwise.
+PROOF = GateEntry("test", "1", "test", "image", "flags", probe="test", ci_run="0", commit="0" * 40)
+
+
+def verifier(verdict: str, gate: str | None = "pass", sha: str | None = None, isolation: str | None = PROOF.key):
     def run(inp, ctx):
         seen = json.loads(inp.artifacts["handoff"])["sha"]
-        return RunResult(act(send=[("c", verdict)]), {"verdict": verdict, "gate_result": gate, "sha": sha or seen})
+        meta = {"verdict": verdict, "gate_result": gate, "sha": sha or seen, "gate_isolation": isolation}
+        return RunResult(act(send=[("c", verdict)]), meta)
 
     return Verifier(run)
 

@@ -16,6 +16,7 @@ from agentgraph.core.orchestrator import (
     GATE_DOGFOOD,
     GATE_ISOLATED_PASS,
     GATE_NOT_ISOLATED,
+    GateEntry,
     check_graph,
 )
 
@@ -111,19 +112,38 @@ def test_a_graph_without_a_verifier_still_ends_done(make_orc):
 
 
 def test_only_a_gate_proven_isolated_passes(make_orc, monkeypatch):
-    """A runner that declares nothing is not isolated; one that names a proof is, only once the proof is
-    recorded (none is until F2), and then its pass is recorded as such and the run ends `done`."""
+    """Gate isolation 3.2: a gate counts as isolated only when the identity its verifier reported for this
+    run is a recorded entry's; a key reported but not recorded, a substituted engine's, or none, waits for
+    the human. Its pass is then recorded as such and the run ends `done`."""
     from agentgraph.core import orchestrator
 
-    ver = verifier("pass", gate="pass")
-    ver.gate_isolation = "canary-probe-1"  # type: ignore[attr-defined]
-    orc = graph(make_orc, ver, finish_when_told)
-    assert drive(orc, "g", "c")["status"] == "awaiting_acceptance", "a named proof that is not recorded"
-    monkeypatch.setattr(orchestrator, "ISOLATED_GATES", frozenset({"canary-probe-1"}))
-    orc = graph(make_orc, ver, finish_when_told)
+    entry = GateEntry("podman-rootless", "5.7.0", "Linux x", "image@sha256:0", "f" * 16, "p", "1", "0" * 40)
+    for reported in (entry.key, entry.key + " | substituted", None):
+        orc = graph(make_orc, verifier("pass", gate="pass", isolation=reported), finish_when_told)
+        assert drive(orc, f"g-{reported}", "c")["status"] == "awaiting_acceptance", f"nothing recorded: {reported}"
+    monkeypatch.setattr(orchestrator, "ISOLATED_GATES", frozenset({entry}))
+    for reported in (entry.key + " | substituted", None):
+        orc = graph(make_orc, verifier("pass", gate="pass", isolation=reported), finish_when_told)
+        assert drive(orc, f"h-{reported}", "c")["status"] == "awaiting_acceptance", f"not the entry: {reported}"
+    orc = graph(make_orc, verifier("pass", gate="pass", isolation=entry.key), finish_when_told)
     row = drive(orc, "g2", "c")
     assert (row["status"], row["result"]) == ("done", "shipped")
     assert [r["gate_result"] for r in records(orc, row["id"]) if r["agent"] == "v"][-1] == GATE_ISOLATED_PASS
+
+
+def test_no_gate_is_recorded_isolated_on_this_branch():
+    """Steering's limit: an entry comes only in its own PR, with the probe's evidence and the owner's review."""
+    from agentgraph.core import orchestrator
+
+    assert frozenset() == orchestrator.ISOLATED_GATES
+
+
+def test_an_entry_names_the_identity_the_way_the_backend_does():
+    """Core cannot import the runners, so the entry's key and the backend's identity key are one format."""
+    from agentgraph.runners.sandbox import Identity
+
+    fields = ("podman-rootless", "5.7.0", "Linux x", "image@sha256:0", "f" * 16)
+    assert GateEntry(*fields, probe="p", ci_run="1", commit="0" * 40).key == Identity(*fields).key()
 
 
 def test_a_plain_pass_in_the_record_counts_as_not_isolated(make_orc):
