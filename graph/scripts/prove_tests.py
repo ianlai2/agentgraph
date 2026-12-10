@@ -128,7 +128,7 @@ MUTANTS = [
     ),
     Mutant(
         "no-stall-detection",
-        "tests/core/test_stall.py::test_run_stalls_after_dead_lettering",
+        "tests/core/test_stall.py::test_a_run_that_went_quiet_after_dead_lettering_ends_dead_lettered",
         [(ORC, 'if not live and now - run["updated"] > self.limits.stall_seconds:', "if False:")],
     ),
     Mutant(
@@ -154,8 +154,8 @@ MUTANTS = [
     ),
     Mutant(
         "stalled-run-not-revived",
-        "tests/core/test_control.py::test_instruction_revives_a_stalled_run",
-        [(CTL, 'if st["status"] == "stalled":', "if False:")],
+        "tests/core/test_control.py::test_instruction_revives_a_run_that_went_quiet",
+        [(CTL, 'if st["status"] in QUIET:', "if False:")],
     ),
     Mutant(
         "answer-leaves-question-open",
@@ -276,7 +276,7 @@ MUTANTS = [
     Mutant(
         "the-console-has-no-inconclusive-style",
         "tests/test_notify.py::test_every_way_a_run_ends_is_published",
-        [(CONSOLE, ".inconclusive{background:#a3a3a333}", "")],
+        [(CONSOLE, ".inconclusive,.ungated,.accepted{background:#a3a3a333}", "")],
     ),
     Mutant(
         "a-run-end-left-off-the-list",
@@ -284,8 +284,8 @@ MUTANTS = [
         [
             (
                 ORC,
-                'RUN_ENDS = ("done", "failed", "stalled", "inconclusive", "ungated", ACCEPTED, "timed_out")',
-                'RUN_ENDS = ("done", "failed", "inconclusive", "ungated", ACCEPTED, "timed_out")',
+                'RUN_ENDS = ("done", "failed", "stalled", "inconclusive", "ungated", ACCEPTED, "timed_out", "dead_lettered")',
+                'RUN_ENDS = ("done", "failed", "inconclusive", "ungated", ACCEPTED, "timed_out", "dead_lettered")',
             )
         ],
     ),
@@ -1727,6 +1727,44 @@ MUTANTS += [
         "tests/core/test_budgets.py::test_a_call_killed_by_the_gpu_budget_is_not_retried",
         [(ORC, "        if outcome == BudgetExceeded.outcome:", "        if False:")],
     ),
+    # run-ends 2.1: a run that went quiet because a node was dead-lettered says so
+    Mutant(
+        "a-dead-lettered-run-ends-stalled",
+        "tests/core/test_run_ends.py::test_a_run_that_went_quiet_with_a_node_dead_lettered_ends_saying_which_and_why",
+        [(ORC, '                        "dead_lettered",\n', '                        "stalled",\n')],
+    ),
+    Mutant(
+        "a-dead-lettered-run-names-no-node-nor-error",
+        "tests/core/test_run_ends.py::test_a_run_that_went_quiet_with_a_node_dead_lettered_ends_saying_which_and_why",
+        [
+            (
+                ORC,
+                """f"{len(dead)} message(s) dead-lettered, at {nodes}; last error ({last['recipient']}): "
+                        f"{(last['error'] or '')[:300]}; no pending""",
+                """f"{len(dead)} message(s) dead-lettered; no pending""",
+            )
+        ],
+    ),
+    Mutant(
+        "a-quiet-run-with-nothing-dead-ends-dead-lettered",
+        "tests/core/test_run_ends.py::test_a_quiet_run_with_nothing_dead_still_ends_stalled",
+        [(ORC, "                if dead:  # run-ends 2.1", "                if True:  # run-ends 2.1")],
+    ),
+    Mutant(
+        "a-dead-lettered-run-cannot-be-revived",
+        "tests/core/test_run_ends.py::test_a_dead_lettered_run_revives_and_ends_like_a_stalled_one",
+        [(CTL, 'QUIET = ("stalled", DEAD_LETTERED)', 'QUIET = ("stalled",)')],
+    ),
+    Mutant(
+        "the-console-does-not-style-a-new-end",
+        "tests/test_notify.py::test_every_way_a_run_ends_is_published",
+        [(CONSOLE, ".cancelled,.timed_out,.dead_lettered{", ".cancelled{")],
+    ),
+    Mutant(
+        "the-console-does-not-style-an-ungated-or-accepted-end",
+        "tests/test_notify.py::test_every_way_a_run_ends_is_published",
+        [(CONSOLE, ".inconclusive,.ungated,.accepted{", ".inconclusive{")],
+    ),
     # steering, after the template's first live run: the whole run's wall clock
     Mutant(
         "the-run-wall-clock-is-checked-only-before-a-call",
@@ -1825,16 +1863,16 @@ MUTANTS += [
     Mutant(  # re-verification of 9c7b703, item 3: the machine itself flags an over-permissive table
         "mbx-machine-takes-an-over-permissive-table",
         "tests/core/test_mailbox_invariants.py::TestMailboxInvariants",
-        [(CONTROL, '"running": ("paused", "stalled"),', '"running": ("paused", "stalled", "running"),')],
+        [(CONTROL, '"running": ("paused", *QUIET),', '"running": ("paused", *QUIET, "running"),')],
     ),
-    Mutant(  # re-verification of 9c7b703, item 4: a run dead-lettered on the claim path ends stalled
-        "a-claim-dead-lettered-run-does-not-end-stalled",
-        "tests/core/test_retry.py::test_a_run_dead_lettered_on_the_claim_path_ends_stalled",
+    Mutant(  # re-verification of 9c7b703, item 4, and run-ends 2.1: a run dead-lettered on the claim path says so
+        "a-claim-dead-lettered-run-does-not-end-dead-lettered",
+        "tests/core/test_retry.py::test_a_run_dead_lettered_on_the_claim_path_ends_dead_lettered",
         [
             (
                 ORC,
-                '"stalled",\n                    f"no pending messages',
-                '"failed",\n                    f"no pending messages',
+                '                        "dead_lettered",\n',
+                '                        "failed",\n',
             )
         ],
     ),
@@ -2650,8 +2688,8 @@ MUTANTS += [
         [
             (
                 "agentgraph/core/control.py",
-                '"cancelled": ("running", "paused", "stalled", AWAITING),',
-                '"cancelled": ("running", "paused", "stalled"),',
+                '"cancelled": ("running", "paused", *QUIET, AWAITING),',
+                '"cancelled": ("running", "paused", *QUIET),',
             )
         ],
     ),
@@ -3016,13 +3054,13 @@ MUTANTS += [
         platform="win32",
     ),
     Mutant(
-        "a-claim-dead-lettered-run-does-not-end-stalled-on-windows",
-        "tests/core/test_retry.py::test_a_run_dead_lettered_on_the_claim_path_ends_stalled",
+        "a-claim-dead-lettered-run-does-not-end-dead-lettered-on-windows",
+        "tests/core/test_retry.py::test_a_run_dead_lettered_on_the_claim_path_ends_dead_lettered",
         [
             (
                 ORC,
-                '"stalled",\n                    f"no pending messages',
-                '"failed",\n                    f"no pending messages',
+                '                        "dead_lettered",\n',
+                '                        "failed",\n',
             )
         ],
         platform="win32",

@@ -8,7 +8,7 @@ from agentgraph.core import Node
 from agentgraph.core.store import SCHEMA_SQL
 from agentgraph.core.types import RunnerError
 
-from .conftest import FnRunner, StepClock, act
+from .conftest import FnRunner, StepClock, act, drive
 from .test_leases import _until  # its one capped event wait; none of these tests times anything
 
 
@@ -96,3 +96,46 @@ def test_a_mailbox_from_before_runs_had_a_start_time_gains_it(make_orc, tmp_path
     clock.advance(61)
     orc._watch_once()
     assert _row(orc, run_id)["status"] == "timed_out"
+
+
+# --- a run that went quiet because a node was dead-lettered
+
+
+def _always_fails(inp, ctx):
+    raise RunnerError("worktree could not be created: E-REG-01")
+
+
+def test_a_run_that_went_quiet_with_a_node_dead_lettered_ends_saying_which_and_why(make_orc):
+    """The template's first live run: an implementer whose worktree could not be created was dead-lettered
+    after its attempts, and the run ended `stalled`, like a run with nothing to do. It ends `dead_lettered`
+    now, its result naming the node and its last error, so a driver does not infer it from artifacts."""
+    orc = make_orc(
+        [Node("planner", FnRunner(lambda i, c: act(send=[("impl", "build it")])), "", ["impl"]),
+         Node("impl", FnRunner(_always_fails), "", can_finish=True)],
+        max_attempts=2,
+    )  # fmt: skip
+    row = drive(orc, "g", "planner")
+    assert row["status"] == "dead_lettered", dict(row)
+    assert "impl" in row["result"] and "worktree could not be created: E-REG-01" in row["result"], row["result"]
+    assert "planner" not in row["result"].split("last error")[0], row["result"]
+
+
+def test_a_quiet_run_with_nothing_dead_still_ends_stalled(make_orc):
+    """`stalled` keeps its meaning: nothing pending, nothing dead, and no final answer."""
+    orc = make_orc([Node("a", FnRunner(lambda i, c: act()), "", can_finish=True)])
+    row = drive(orc, "g", "a")
+    assert row["status"] == "stalled" and "0 dead-lettered" in row["result"], dict(row)
+
+
+def test_a_dead_lettered_run_revives_and_ends_like_a_stalled_one(make_orc):
+    """An operator's instruction revives it, it can be resumed or cancelled, as a stalled run can."""
+    orc = make_orc([Node("a", FnRunner(_always_fails), "", can_finish=True)], max_attempts=1)
+    row = drive(orc, "g", "a")
+    assert row["status"] == "dead_lettered"
+    orc.ping(row["id"], "a", "try again")
+    assert _row(orc, row["id"])["status"] == "running"
+    for to in ("running", "cancelled"):
+        rid = drive(orc, "g", "a")["id"]
+        assert _row(orc, rid)["status"] == "dead_lettered"
+        orc.control.set_status(rid, to)
+        assert _row(orc, rid)["status"] == to

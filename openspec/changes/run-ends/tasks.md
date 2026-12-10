@@ -8,7 +8,7 @@ Each: a test seen failing first, the smallest change that passes, and a named mu
 
 ## 2. A dead-lettered run says so
 
-- [ ] 2.1 A run that goes quiet with a dead-lettered message ends `dead_lettered`, its result naming the node and its last error; `stalled` stays for nothing pending and nothing dead; both revive as before.
+- [x] 2.1 A run that goes quiet with a dead-lettered message ends `dead_lettered`, its result naming the node and its last error; `stalled` stays for nothing pending and nothing dead; both revive as before.
 
 ## 3. CI time
 

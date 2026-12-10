@@ -30,7 +30,7 @@ from .types import (
 HOP_LIMIT = "hop_limit"  # the action would have passed max_hops, so none of it was applied
 LIVE = ("running", "paused")  # run states in which an in-flight action may still be applied
 # Every status a run can end with. notify and the console read this list, so a new one is never missed (C66).
-RUN_ENDS = ("done", "failed", "stalled", "inconclusive", "ungated", ACCEPTED, "timed_out")
+RUN_ENDS = ("done", "failed", "stalled", "inconclusive", "ungated", ACCEPTED, "timed_out", "dead_lettered")
 
 
 class _LeaseLost(Exception):
@@ -803,11 +803,22 @@ class Orchestrator:
             ).fetchone()["c"]
             if not live and now - run["updated"] > self.limits.stall_seconds:
                 dead = self.store.db.execute(
-                    "SELECT COUNT(*) c FROM messages WHERE run_id=? AND status='dead'", (run["id"],)
-                ).fetchone()["c"]
+                    "SELECT recipient, error FROM messages WHERE run_id=? AND status='dead' ORDER BY id", (run["id"],)
+                ).fetchall()
+                if dead:  # run-ends 2.1: it went quiet because a node was dead-lettered; say which, and why
+                    nodes = ", ".join(dict.fromkeys(m["recipient"] for m in dead))
+                    last = dead[-1]
+                    self._finish(
+                        run["id"],
+                        "dead_lettered",
+                        f"{len(dead)} message(s) dead-lettered, at {nodes}; last error ({last['recipient']}): "
+                        f"{(last['error'] or '')[:300]}; no pending messages and no final answer;"
+                        " send an instruction from the console to revive it",
+                    )
+                    continue
                 self._finish(
                     run["id"],
                     "stalled",
-                    f"no pending messages and no final answer ({dead} dead-lettered);"
+                    "no pending messages and no final answer (0 dead-lettered);"
                     " send an instruction from the console to revive it",
                 )
