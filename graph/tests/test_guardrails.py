@@ -257,3 +257,39 @@ def test_types_are_checked_for_every_os_on_any_os():
     which then never ran its tests. Each OS's type errors must show on the other OS too."""
     assert {"Linux", "Windows"} <= _type_checks((GRAPH / "scripts" / "check.sh").read_text(encoding="utf-8"))
     assert _type_checks("run uv run pyright\n") == {"host"}  # the check.sh that let C50 through
+
+
+WAIT_FLOOR = 10.0  # seconds: the least cap a test may put on waiting for an event (a run's end, a task)
+
+
+def _short_event_caps(path: Path) -> list[str]:
+    """Calls that wait for an event with a cap under WAIT_FLOOR: `drive(..., timeout=N)`, `x.wait(timeout=N)`
+    and `asyncio.wait_for(x, N)`."""
+    import ast
+
+    out = []
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if not isinstance(node, ast.Call):
+            continue
+        name = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
+        caps = [k.value for k in node.keywords if k.arg == "timeout" and name in ("drive", "wait")]
+        if name == "wait_for" and len(node.args) > 1:
+            caps.append(node.args[1])
+        caps += [k.value for k in node.keywords if k.arg == "timeout" and name == "wait_for"]
+        for cap in caps:
+            if isinstance(cap, ast.Constant) and isinstance(cap.value, int | float) and cap.value < WAIT_FLOOR:
+                out.append(f"{path.name}:{node.lineno}: {name}(..., {cap.value})")
+    return out
+
+
+def test_no_test_caps_a_wait_for_an_event_below_the_floor(tmp_path):
+    """C71: two final-gate tests waited for a run's end with a 3 s cap, ten times what the run takes on Linux;
+    a loaded Windows runner went past it and the leg went red with nothing wrong. A cap on waiting for an event
+    is a safety net, so it is never under WAIT_FLOOR. What this cannot observe: a cap passed through a variable
+    or computed, and waits through other helpers."""
+    short = [s for f in sorted((GRAPH / "tests").rglob("*.py")) for s in _short_event_caps(f)]
+    assert not short, "event waits capped under the floor:\n" + "\n".join(short)
+    # the control: the original mistake is found
+    bad = tmp_path / "t.py"
+    bad.write_text('row = drive(orc, "g", "c", timeout=3.0)\nawait asyncio.wait_for(ev.wait(), 5)\n', encoding="utf-8")
+    assert len(_short_event_caps(bad)) == 2

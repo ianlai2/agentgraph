@@ -1,0 +1,89 @@
+"""The PR body answers the merge checklist, has a retro and the per-phase metrics (scripts/check_pr_body.py).
+
+The checklist is .github/pull_request_template.md. Items 1 to 33 are agentic-starter's canonical copy, word for
+word, at a pinned commit: the comparison fetches that commit's `scripts/governance.py` and fails on any
+difference, or when it cannot fetch it. Item 34 awaits its canonical copy and is named here (AWAITING_PIN).
+
+What these tests cannot observe: whether an answer is true (the evidence is read as text, not followed), a body
+GitHub has not delivered to the workflow, and the canonical copy at any commit but the pinned one.
+"""
+
+from __future__ import annotations
+
+import ast
+import importlib.util
+import urllib.request
+
+from conftest import ROOT
+
+_spec = importlib.util.spec_from_file_location("check_pr_body", ROOT / "scripts" / "check_pr_body.py")
+assert _spec and _spec.loader
+cpb = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(cpb)
+
+CANONICAL_SHA = "5b8afcd955c8755091297ffba8e838dabd7a34b7"  # agentic-starter, branch embed-graph
+CANONICAL = f"https://raw.githubusercontent.com/ianlai2/agentic-starter/{CANONICAL_SHA}/scripts/governance.py"
+AWAITING_PIN = (34,)  # items decided by the owner whose canonical copy has not landed yet
+
+
+def _body(answer: str = "pass", evidence: str = "run 1") -> str:
+    lines = [f"- {item} | Answer: {answer} | Evidence: {evidence}" for item in cpb.items()]
+    metrics = "\n".join(f"- {m}: 0" for m in cpb.METRICS)
+    return f"## Retro\n\nWent well.\n\n## Per-phase metrics\n\n{metrics}\n\n## Checklist\n\n" + "\n".join(lines)
+
+
+def test_the_checklist_is_the_canonical_copy_word_for_word():
+    with urllib.request.urlopen(CANONICAL, timeout=30) as r:
+        tree = ast.parse(r.read().decode("utf-8"))
+    node = next(
+        n.value
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Assign) and any(getattr(t, "id", "") == "PR_CHECKLIST" for t in n.targets)
+    )
+    text = max((c.value for c in ast.walk(node) if isinstance(c, ast.Constant) and isinstance(c.value, str)), key=len)
+    canonical = [line[2:] for line in text.splitlines() if line.startswith("- ")]
+    ours = cpb.items()
+    assert len(canonical) == 33, "the pinned canonical copy has not got the 33 items; check the pin"
+    assert ours[: len(canonical)] == canonical
+    # every item past the canonical copy is one named as awaiting its pin, and nothing else
+    assert tuple(range(len(canonical) + 1, len(ours) + 1)) == AWAITING_PIN
+
+
+def test_a_full_answer_passes_and_the_check_saw_every_item():
+    assert len(cpb.items()) == 34, "the template's checklist was not read"
+    assert cpb.problems(_body()) == []
+
+
+def test_a_missing_reworded_or_unanswered_item_fails():
+    body = _body()
+    first = cpb.items()[0]
+    # the control: an empty body fails on every item, the retro and every metric
+    assert len(cpb.problems("")) == len(cpb.items()) + 1 + len(cpb.METRICS)
+    missing = body.replace(f"- {first} | Answer: pass | Evidence: run 1\n", "")
+    assert any("item 1 is missing" in p for p in cpb.problems(missing))
+    reworded = body.replace(first, first.replace("broken variant", "broken variant, mostly"))
+    assert any("item 1 is reworded" in p for p in cpb.problems(reworded))
+    appended = body.replace(f"{first} | Answer:", f"{first} Mostly. | Answer:")
+    assert any("item 1 is reworded" in p for p in cpb.problems(appended))
+    assert any("item 1 is not answered" in p for p in cpb.problems(body.replace("Answer: pass", "Answer: yes", 1)))
+    assert any("item 1 has no evidence" in p for p in cpb.problems(body.replace("Evidence: run 1", "Evidence:", 1)))
+    na = body.replace("Answer: pass | Evidence: run 1", "Answer: n/a | Evidence: not an experiment", 1)
+    assert cpb.problems(na) == []
+
+
+def test_the_retro_and_every_metric_are_required():
+    body = _body()
+    assert any("Retro" in p for p in cpb.problems(body.replace("Went well.", "<!-- later -->")))
+    for metric in cpb.METRICS:
+        assert any(metric in p for p in cpb.problems(body.replace(f"- {metric}: 0", f"- {metric}:")))
+
+
+def test_the_report_workflow_runs_every_body_check():
+    import yaml
+
+    wf = yaml.safe_load((ROOT / ".github" / "workflows" / "report.yml").read_text(encoding="utf-8"))
+    runs = [str(st.get("run", "")) for st in wf["jobs"]["report"]["steps"]]
+    for script in ("check_report.py --online", "check_pr_body.py", "check_public_text.py --base", "check_claims.py --base"):
+        assert any(f"python3 scripts/{script}" in r for r in runs), script
+    # each check after the first runs even when an earlier one failed, so one push shows every problem
+    assert all(st.get("if") == "${{ !cancelled() }}" for st in wf["jobs"]["report"]["steps"][2:])

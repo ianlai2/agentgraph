@@ -133,7 +133,7 @@ def test_a_stop_during_call_cleanup_still_records_the_call(tmp_path):
         orc = SlowCleanup([Node("a", FnRunner(work), "", can_finish=True)], str(tmp_path / "m.db"), fast_limits())
         orc.start()
         run_id = orc.start_run("g", "a")
-        await asyncio.wait_for(cleanup.wait(), 5)
+        await asyncio.wait_for(cleanup.wait(), 10)
         await orc.stop()
         row = dict(orc.store.db.execute("SELECT calls, status, result FROM runs WHERE id=?", (run_id,)).fetchone())
         n = len(records(orc, run_id))
@@ -160,7 +160,7 @@ def test_a_runners_exception_text_is_redacted_before_it_is_stored(make_orc):
 
     for fn in (leaks, crashes):
         orc = make_orc([Node("a", FnRunner(fn), "", can_finish=True)], max_attempts=1)
-        row = drive(orc, "g", "a", timeout=5)
+        row = drive(orc, "g", "a", timeout=10)
         stored = [r["detail"] for r in records(orc, row["id"])]
         stored += [r["error"] or "" for r in orc.store.db.execute("SELECT error FROM messages")]
         stored += [r["detail"] or "" for r in orc.store.db.execute("SELECT detail FROM events")]

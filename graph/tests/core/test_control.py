@@ -22,7 +22,7 @@ def test_pause_holds_work_until_resume(make_orc):
             held = orc.store.db.execute("SELECT status FROM messages WHERE run_id=?", (run_id,)).fetchone()["status"]
             assert held == "queued" and r.calls == []
             orc.control.set_status(run_id, "running")
-            return await orc.wait(run_id, timeout=5)
+            return await orc.wait(run_id, timeout=10)
         finally:
             await orc.stop()
 
@@ -44,7 +44,7 @@ def test_instruction_revives_a_stalled_run(make_orc):
     async def go():
         orc.start()
         try:
-            return await orc.wait(row["id"], timeout=5)
+            return await orc.wait(row["id"], timeout=10)
         finally:
             await orc.stop()
 

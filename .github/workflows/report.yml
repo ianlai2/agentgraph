@@ -1,5 +1,6 @@
 name: report
 # A PR report may say "Ready to merge: yes" only beside a green CI run of the PR's head, every job in it (C46).
+# The same job checks the body's checklist, retro and metrics, public text, and claimed results against CI.
 # Its own workflow (C59): an edit of the PR text reruns this check only, and creates no check run named like
 # a ci.yml job, so a body edit can never show a red head as green.
 on:
@@ -19,9 +20,31 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # the public-text and claims checks read the diff from the PR's base
       - name: check the report against its CI run
         env:
           PR_BODY: ${{ github.event.pull_request.body }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 scripts/check_report.py --online
+      - name: the PR body answers the checklist, with a retro and the per-phase metrics
+        if: ${{ !cancelled() }}
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: python3 scripts/check_pr_body.py
+      - name: no private text in the PR body or in what the PR adds
+        if: ${{ !cancelled() }}
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 scripts/check_public_text.py --base "$BASE_SHA" --head "$HEAD_SHA"
+      - name: run results and mutant counts claimed in the body and notes match CI
+        if: ${{ !cancelled() }}
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 scripts/check_claims.py --base "$BASE_SHA" --head "$HEAD_SHA"

@@ -33,7 +33,7 @@ def test_crashed_workers_messages_are_retried(make_orc):
     async def go():
         orc.start()
         try:
-            return await orc.wait(run_id, timeout=5)
+            return await orc.wait(run_id, timeout=10)
         finally:
             await orc.stop()
 
@@ -132,7 +132,7 @@ def test_a_heartbeat_that_fails_cancels_the_runner_as_lease_lost(make_orc):
         return act(final="too late")
 
     orc = make_orc([Node("a", FnRunner(waits), "", can_finish=True)], lease_seconds=0.3, max_attempts=1)
-    row = drive(orc, "g", "a", timeout=8)
+    row = drive(orc, "g", "a")
     assert seen["cancelled"] is True
     assert records(orc, row["id"])[0]["outcome"] == "lease_lost"
     assert row["status"] != "done"
@@ -163,7 +163,7 @@ def test_a_heartbeat_whose_error_log_also_fails_still_cancels_the_runner(make_or
         return act(final="too late")
 
     orc = make_orc([Node("a", FnRunner(waits), "", can_finish=True)], lease_seconds=0.3, max_attempts=1)
-    row = drive(orc, "g", "a", timeout=8)
+    row = drive(orc, "g", "a")
     assert seen["cancelled"] is True
     assert records(orc, row["id"])[0]["outcome"] == "lease_lost"
     # the lost log line is not silent (re-verification of 9c7b703, item 4): one line on stderr, no event
@@ -200,7 +200,7 @@ def test_one_failed_renewal_while_the_lease_is_still_valid_does_not_cancel(make_
         return act(final="done")
 
     orc = make_orc([Node("a", FnRunner(waits), "", can_finish=True)], lease_seconds=0.9, max_attempts=1)
-    row = drive(orc, "g", "a", timeout=8)
+    row = drive(orc, "g", "a")
     assert seen == {"cancelled": False, "failed": True}
     assert row["status"] == "done"
     assert [r["outcome"] for r in records(orc, row["id"])] == ["ok"]  # one call, no attempt spent on a retry
@@ -239,7 +239,7 @@ def test_a_renewal_that_blocks_past_the_lease_and_then_fails_cancels(make_orc):
         return act(final="too late")
 
     orc = make_orc([Node("a", FnRunner(waits), "", can_finish=True)], lease_seconds=0.9, max_attempts=1, clock=clock)
-    row = drive(orc, "g", "a", timeout=8)
+    row = drive(orc, "g", "a")
     assert seen["cancelled"] is True
     assert records(orc, row["id"])[0]["outcome"] == "lease_lost"
 

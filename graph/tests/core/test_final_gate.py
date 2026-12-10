@@ -72,7 +72,7 @@ def test_final_before_any_verdict_is_rejected(make_orc):
 def test_a_failing_verdict_or_gate_blocks_final(make_orc):
     for ver in (verifier("fail"), verifier("pass", gate="fail")):
         orc = graph(make_orc, ver, finish_when_told)
-        row = drive(orc, "g", "c", timeout=3.0)
+        row = drive(orc, "g", "c")
         assert row["status"] != "done"
         assert any(r["outcome"] == "invalid_action" and "verdict" in r["detail"] for r in records(orc, row["id"]))
         orc.close()
@@ -80,7 +80,7 @@ def test_a_failing_verdict_or_gate_blocks_final(make_orc):
 
 def test_a_verdict_on_an_older_handoff_does_not_count(make_orc):
     orc = graph(make_orc, verifier("pass", sha="b" * 40), finish_when_told)
-    row = drive(orc, "g", "c", timeout=3.0)
+    row = drive(orc, "g", "c")
     assert row["status"] != "done"
 
 
@@ -109,7 +109,7 @@ def test_a_verdict_from_a_rejected_call_does_not_count(make_orc):
         return act(send=[("i", "fix it" if said else "build it")])
 
     orc = graph(make_orc, Verifier(ver), coord)
-    row = drive(orc, "g", "c", timeout=3.0)
+    row = drive(orc, "g", "c")
     outcomes = [(r["agent"], r["verdict"], r["outcome"]) for r in records(orc, row["id"])]
     assert ("v", "pass", "edge_violation") in outcomes  # the scenario happened
     assert row["status"] != "done"
@@ -119,7 +119,7 @@ def test_a_verdict_that_does_not_say_whether_a_gate_ran_blocks_final(make_orc):
     """Steering's re-review, risk 6: a NULL gate let `final` through. A verifier states `pass`, `fail` or
     `none` (no test command); saying nothing is not a gate that passed."""
     orc = graph(make_orc, verifier("pass", gate=None), finish_when_told)
-    row = drive(orc, "g", "c", timeout=3.0)
+    row = drive(orc, "g", "c")
     assert row["status"] != "done"
     assert any("gate" in (r["detail"] or "") for r in records(orc, row["id"]) if r["outcome"] == "invalid_action")
 

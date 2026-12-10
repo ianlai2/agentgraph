@@ -10,7 +10,10 @@ check_report = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(check_report)
 
 HEAD = "a" * 40
-JOBS = [{"name": n, "conclusion": "success", "steps": [{"conclusion": "success"}]} for n in check_report.FULL_JOBS]
+JOBS = [
+    {"name": n, "conclusion": "success", "steps": [{"name": st, "conclusion": "success"} for st in check_report.CHECK_STEPS[n]]}
+    for n in check_report.FULL_JOBS
+]
 
 
 def test_ready_without_a_full_run_is_refused():
@@ -83,3 +86,38 @@ def test_a_cancelled_or_timed_out_job_is_never_green():
         jobs = [{**j, "conclusion": bad} if j["name"] == "graph (windows-latest)" else j for j in JOBS]
         assert "windows" in " ".join(check_report.problems(body, run, jobs, HEAD)), bad
     assert check_report.problems(body, {**run, "conclusion": "cancelled"}, JOBS, HEAD)
+
+
+def test_a_job_counts_as_run_only_if_its_checking_steps_ran():
+    """Checklist item 31: a job is run only when every step that checks something ran and succeeded. A job
+    whose set-up steps ran and whose checks were skipped (a step-level condition) is "not run"."""
+    body = "Full CI: run 123, green.\n\nReady to merge: yes."
+    run = {"head_sha": HEAD, "conclusion": "success", "path": ".github/workflows/ci.yml"}
+    assert check_report.problems(body, run, JOBS, HEAD) == []
+    assert all(check_report.CHECK_STEPS[n] for n in check_report.FULL_JOBS), "a job with no checking step"
+    for name in check_report.FULL_JOBS:
+        for step in check_report.CHECK_STEPS[name]:
+            for bad in ("skipped", "cancelled", None):
+                jobs = [
+                    {**j, "steps": [{"name": "Set up job", "conclusion": "success"},
+                                    *({**s, "conclusion": bad} if s["name"] == step else s for s in j["steps"])]}
+                    if j["name"] == name else j
+                    for j in JOBS
+                ]  # fmt: skip
+                assert name in " ".join(check_report.problems(body, run, jobs, HEAD)), (name, step, bad)
+
+
+def test_the_checking_steps_are_ci_ymls_named_run_steps():
+    """CHECK_STEPS is read off ci.yml: every named `run` step of each full job, and nothing else."""
+    import yaml
+
+    ci = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+    want: dict[str, tuple[str, ...]] = {}
+    for job_id, job in ci["jobs"].items():
+        named = tuple(st["name"] for st in job.get("steps") or [] if "run" in st and "name" in st)
+        oses = (job.get("strategy") or {}).get("matrix", {}).get("os")
+        for name in [f"{job_id} ({o})" for o in oses] if oses else [job_id]:
+            if name in check_report.FULL_JOBS:
+                want[name] = named
+    assert set(want) == set(check_report.FULL_JOBS)
+    assert want == check_report.CHECK_STEPS

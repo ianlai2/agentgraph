@@ -122,7 +122,7 @@ def test_a_run_dead_lettered_on_the_claim_path_ends_stalled(tmp_path):
         async def go():
             orc.start()
             try:
-                return await orc.wait(run, timeout=5)
+                return await orc.wait(run, timeout=10)
             finally:
                 await orc.stop()
 

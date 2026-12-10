@@ -1,0 +1,81 @@
+"""Notes and PR bodies against evidence (scripts/check_claims.py): a run result or a mutant count they claim is
+checked against what CI recorded, through the GitHub API (here, a stand-in for it).
+
+The grammar: a line naming `CI run <id> on <sha>` (or `at`) claims that run was at that commit; "green",
+"success" or "passed" on the line claims it succeeded, "red", "failed" or "failure" that it failed (both: that it
+failed); `<n>/<n> mutants` or `<n> of <n> mutants` claims the mutant count CI's log shows.
+
+What this cannot observe: a claim not in that grammar (prose such as "the Windows leg passed" with no run id),
+a local result (no CI record exists), claims in lines a PR did not add, and logs GitHub no longer keeps.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import sys
+
+from conftest import ROOT
+
+_spec = importlib.util.spec_from_file_location("check_claims", ROOT / "scripts" / "check_claims.py")
+assert _spec and _spec.loader
+cc = importlib.util.module_from_spec(_spec)
+sys.modules[_spec.name] = cc  # its dataclass looks the module up there
+_spec.loader.exec_module(cc)
+
+SHA = "d52188d655866da6003e10ccbe72bf0a60838a51"
+GREEN = {"id": 1, "head_sha": SHA, "conclusion": "success", "path": ".github/workflows/ci.yml"}
+LOG = "killed    x  t\nkilled=286 survived=0 missing=0 error=0 of 286 mutants\n"
+
+
+def recorded(run: dict, log: str = LOG):
+    jobs = [
+        {"id": 7, "name": n, "conclusion": "success", "steps": [{"name": s, "conclusion": "success"} for s in steps]}
+        for n, steps in cc.check_report.CHECK_STEPS.items()
+    ]
+
+    def fetch(what: str, rid: int):
+        return {"run": run, "jobs": jobs, "log": log}[what]
+
+    return fetch
+
+
+def test_claims_are_read_in_their_grammar():
+    line = "- CI run 48498743366 on d52188d: all 6 jobs green with every step; 286/286 mutants."
+    (c,) = cc.claims(line)
+    assert (c.run, c.sha, c.result, c.mutants) == (48498743366, "d52188d", "green", 286)
+    assert cc.claims("CI run 48495602796 at a3117e9: openspec red; the others green")[0].result == "mixed"
+    assert cc.claims("local check-all: 286 of 286 mutants, exit 0") == []  # a local result: no run to check
+    assert cc.claims("") == []
+
+
+def test_a_true_claim_passes():
+    fetch = recorded(GREEN)
+    assert cc.check(cc.claims("CI run 1 on d52188d: green, 286/286 mutants")[0], fetch) == []
+
+
+def test_each_false_claim_fails():
+    # the control is the passing claim above: each change below must fail on its own
+    fetch = recorded(GREEN)
+    assert cc.check(cc.claims("CI run 1 on aaaaaaa: green")[0], fetch)  # another commit
+    assert cc.check(cc.claims("CI run 1 on d52188d: red")[0], fetch)  # it succeeded
+    assert cc.check(cc.claims("CI run 1 on d52188d: green, 290/290 mutants")[0], fetch)  # the log says 286
+    red = recorded({**GREEN, "conclusion": "failure"})
+    assert cc.check(cc.claims("CI run 1 on d52188d: green")[0], red)
+    assert cc.check(cc.claims("CI run 1 on d52188d: openspec red, others green")[0], red) == []
+    running = recorded({**GREEN, "status": "in_progress", "conclusion": None})
+    assert cc.check(cc.claims("CI run 1 on d52188d: green")[0], running)  # C68: never green while it runs
+    no_log = recorded(GREEN, log="")
+    assert cc.check(cc.claims("CI run 1 on d52188d: green, 286/286 mutants")[0], no_log)
+
+
+def test_a_run_that_cannot_be_read_fails_closed():
+    def broken(what: str, rid: int):
+        raise OSError("no network")
+
+    assert cc.check(cc.claims("CI run 1 on d52188d: green")[0], broken)
+
+
+def test_only_added_lines_and_the_body_are_read():
+    diff = "+++ b/openspec/changes/x/notes.md\n+- CI run 1 on d52188d: green\n- CI run 2 on d52188d: green\n"
+    diff += "+++ b/README.md\n+CI run 3 on d52188d: green\n"
+    assert [c.run for c in cc.claims_in_diff(diff)] == [1]  # notes only, added lines only

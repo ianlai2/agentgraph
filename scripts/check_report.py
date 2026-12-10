@@ -28,6 +28,17 @@ VERDICT = re.compile(r"^[*_ \t]*ready to merge:[*_ \t]*(yes|no)\b", re.IGNORECAS
 RUN = re.compile(r"^[*_ \t]*full CI:[*_ \t]*run\s+(\d+)", re.IGNORECASE | re.MULTILINE)
 WORKFLOW = ".github/workflows/ci.yml"
 FULL_JOBS = frozenset({"graph (ubuntu-latest)", "graph (windows-latest)", "vendored", "docker", "openspec"})
+# The steps of each job that check something: ci.yml's named `run` steps (tests/repo/test_check_report.py reads
+# them off ci.yml). A job counts as run only when every one of them ran and succeeded (checklist item 31): a job
+# whose set-up ran and whose checks were skipped by a step-level condition is "not run".
+_GRAPH = ("install", "checks (ruff, format, pyright, import-linter, pytest, mutants)")
+CHECK_STEPS = {
+    "graph (ubuntu-latest)": _GRAPH,
+    "graph (windows-latest)": _GRAPH,
+    "vendored": ("copy graph/ alone", "checks in the copy"),
+    "docker": ("build and smoke-test the image",),
+    "openspec": ("validate changes and specs", "repo-level tests (AGENTS.md, features/, skills)"),
+}
 
 
 def problems(body: str, run: dict | None = None, jobs: list[dict] | None = None, head: str | None = None) -> list[str]:
@@ -50,16 +61,19 @@ def problems(body: str, run: dict | None = None, jobs: list[dict] | None = None,
         out.append(f"run {rid} is from {run.get('path')!r}, not {WORKFLOW}")
     if run.get("conclusion") != "success":
         out.append(f"full CI run {rid} concluded {run.get('conclusion')!r}, not 'success'")
-    # C59: a job counts only if it ran at this head: concluded success with at least one step that did.
-    # A job skipped on an event (such as an edit of the PR text) has no steps.
-    green = {
-        j.get("name")
-        for j in jobs or []
-        if j.get("conclusion") == "success" and any(st.get("conclusion") == "success" for st in j.get("steps") or [])
-    }
+    # C59 and item 31: a job counts only if it ran at this head: concluded success, and every checking step
+    # ran and succeeded. A job skipped on an event (such as an edit of the PR text) has no steps.
+    green = {name for j in jobs or [] if (name := j.get("name")) in FULL_JOBS and ran(j)}
     if missing := sorted(FULL_JOBS - green):
         out.append(f"full CI run {rid} has no green {', '.join(missing)}")
     return out
+
+
+def ran(job: dict) -> bool:
+    """Whether a job of the run concluded success with every one of its checking steps run and succeeded."""
+    steps = {st.get("name"): st.get("conclusion") for st in job.get("steps") or [] if isinstance(st, dict)}
+    need = CHECK_STEPS.get(str(job.get("name")), ())
+    return job.get("conclusion") == "success" and bool(need) and all(steps.get(n) == "success" for n in need)
 
 
 def ready(body: str) -> bool:

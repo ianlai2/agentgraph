@@ -2042,6 +2042,17 @@ MUTANTS += [
     # C70: the real codex offers its default model only code mode's `exec`; the fake is checked against a
     # recorded real request, and the probe runs the pinned model and drives only recorded tool sets.
     Mutant(
+        "an-event-wait-capped-under-the-floor",
+        "tests/test_guardrails.py::test_no_test_caps_a_wait_for_an_event_below_the_floor",
+        [
+            (
+                "tests/core/test_retry.py",
+                "return await orc.wait(run, timeout=10)",
+                "return await orc.wait(run, timeout=5)",
+            )
+        ],
+    ),
+    Mutant(
         "codex-probe-drives-an-unrecorded-tool-set",
         f"{CP_TESTS}::test_the_handshake_reads_the_tools_in_either_layout",
         [
