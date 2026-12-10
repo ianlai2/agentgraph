@@ -18,7 +18,9 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 import sys
+from collections.abc import Callable
 import urllib.request
 from pathlib import Path
 
@@ -31,6 +33,9 @@ RUN_LINE = re.compile(r"^[*_ \t]*full CI:[*_ \t]*run\s+(\d+).*$", re.IGNORECASE 
 # attempt and the flake's Corrections id (`attempt 2 ... C85`). check_claims.py applies the same rule.
 ATTEMPT = re.compile(r"\battempt (\d+)\b", re.IGNORECASE)
 FLAKE = re.compile(r"\bC\d+\b")
+FIXED_IN = re.compile(r"\bfixed in `?([0-9a-f]{7,40})\b")
+# Why a Corrections id does not name a fixed flake (codex round 9, row 9); None when it does
+Fixed = Callable[[str], "str | None"]
 WORKFLOW = ".github/workflows/ci.yml"
 FULL_JOBS = frozenset({"graph (ubuntu-latest)", "graph (windows-latest)", "vendored", "docker", "openspec"})
 # The steps of each job that check something: ci.yml's named `run` steps (tests/repo/test_check_report.py reads
@@ -46,7 +51,9 @@ CHECK_STEPS = {
 }
 
 
-def problems(body: str, run: dict | None = None, jobs: list[dict] | None = None, head: str | None = None) -> list[str]:
+def problems(
+    body: str, run: dict | None = None, jobs: list[dict] | None = None, head: str | None = None, fixed: Fixed | None = None
+) -> list[str]:
     """Why `body` may not say it is ready to merge; empty if it may, or if its verdict is no."""
     if not VERDICT.search(body):
         return ["the report has no 'Ready to merge: yes' or 'Ready to merge: no' line"]
@@ -74,7 +81,7 @@ def problems(body: str, run: dict | None = None, jobs: list[dict] | None = None,
     if missing := sorted(FULL_JOBS - green):
         out.append(f"full CI run {rid} has no green {', '.join(missing)}")
     line = next(m[0] for m in RUN_LINE.finditer(body) if m[1] == rid)
-    if why := rerun_problem(run, line, f"full CI run {rid}"):
+    if why := rerun_problem(run, line, f"full CI run {rid}", fixed):
         out.append(why)
     return out
 
@@ -85,18 +92,55 @@ def attempt(run: dict) -> int | None:
     return n if isinstance(n, int) and not isinstance(n, bool) and n >= 1 else None
 
 
-def rerun_problem(run: dict, line: str, where: str) -> str | None:
-    """Why a green `run` cannot back `line` because it needed a re-run (C85, checklist item 26); None if it can."""
+def rerun_problem(run: dict, line: str, where: str, fixed: Fixed | None = None) -> str | None:
+    """Why a green `run` cannot back `line` because it needed a re-run (C85, checklist item 26); None if it can.
+    A re-run counts only if the line names the attempt and a Corrections id whose row names the commit that
+    fixed the flake, an ancestor of the head (`fixed`, codex round 9, row 9)."""
     n = attempt(run)
     if n is None:
         return f"{where}: the API does not say which attempt it is, so it cannot back a green"
-    named = ATTEMPT.search(line)
-    if n > 1 and not (named and int(named[1]) == n and FLAKE.search(line)):
+    if n == 1:
+        return None
+    named, ids = ATTEMPT.search(line), FLAKE.findall(line)
+    if not (named and int(named[1]) == n and ids):
         return (
             f"{where} was green only on attempt {n}: a re-run is not proof (checklist item 26) unless the line "
             f"names attempt {n} and the flake's Corrections id (C<n>)"
         )
+    if fixed is None:
+        return f"{where} was green only on attempt {n}, and there is no Corrections log to check {ids[0]} against"
+    whys = [fixed(cid) for cid in ids]
+    if all(whys):
+        return f"{where} was green only on attempt {n}: {'; '.join(w for w in whys if w)}"
     return None
+
+
+def flake_fix(cid: str, notes: str, is_ancestor: Callable[[str], bool]) -> str | None:
+    """Why `cid` names no fixed flake: its Corrections row must name `fixed in <commit>`, an ancestor of the head."""
+    rows = [x for x in notes.splitlines() if re.match(rf"^\|\s*{re.escape(cid)}\s*\|", x)]
+    if not rows:
+        return f"{cid} has no Corrections row at the head"
+    shas = [m[1] for r in rows for m in FIXED_IN.finditer(r)]
+    if not shas:
+        return f"{cid}'s Corrections row names no 'fixed in <commit>'"
+    if not any(is_ancestor(sha) for sha in shas):
+        return f"the commit that fixed {cid} ({', '.join(shas)}) is not an ancestor of the head"
+    return None
+
+
+def fixed_at(head: str, repo: str = ".") -> Fixed:
+    """`flake_fix` against every Corrections log (`openspec/**/notes.md`) as it is at `head` in `repo`."""
+
+    def git(*args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, encoding="utf-8")
+
+    listed = git("ls-tree", "-r", "--name-only", head, "--", "openspec").stdout.splitlines()
+    notes = "\n".join(git("show", f"{head}:{p}").stdout for p in listed if p.endswith("notes.md"))
+
+    def is_ancestor(sha: str) -> bool:
+        return git("merge-base", "--is-ancestor", sha, head).returncode == 0
+
+    return lambda cid: flake_fix(cid, notes, is_ancestor)
 
 
 def ran(job: dict) -> bool:
@@ -135,7 +179,7 @@ def main(argv: list[str]) -> int:
         api = f"https://api.github.com/repos/{repo}/actions/runs/{cited_runs(body)[0]}"
         run = _get(api, token)
         print(f"report: full CI run {cited_runs(body)[0]}: attempt {attempt(run) or 'unknown'}", file=sys.stderr)
-        found = problems(body, run, _get(api + "/jobs?per_page=100", token)["jobs"], head)
+        found = problems(body, run, _get(api + "/jobs?per_page=100", token)["jobs"], head, fixed_at(str(head)))
     for p in found:
         print(f"report: {p}", file=sys.stderr)
     print("report: ok" if not found else "report: not ready", file=sys.stderr)
