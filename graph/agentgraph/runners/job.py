@@ -362,8 +362,10 @@ class JobRunner:
         metrics_file: str = "metrics.json",
         cap: int = DEFAULT_CAP,
         poll: float = 0.2,
+        clock: Callable[[], float] = time.monotonic,
     ):
         self.command, self.next_agent, self.gpus = list(command), next_agent, gpus
+        self.clock = clock  # what GPU-hours and the charge interval are read from; a test scripts it
         self.timeout, self.metrics_file, self.cap, self.poll = timeout, metrics_file, cap, poll
         self.backend = backend or LocalBackend()
         self.name = f"job:{self.backend.name}"
@@ -375,22 +377,22 @@ class JobRunner:
         rec_path.parent.mkdir(parents=True, exist_ok=True)
         if kill_orphan(rec_path):
             pass  # recorded by the caller through the attempt number; the job restarts clean
-        t0 = time.monotonic()
+        t0 = self.clock()
         over = {"budget": False}
 
         def gpu_hours() -> float:
-            return self.gpus * (time.monotonic() - t0) / 3600.0
+            return self.gpus * (self.clock() - t0) / 3600.0
 
         charged = [0.0]
-        last = [(time.monotonic(), True)]  # when the job last charged the run, and whether hours were left
+        last = [(self.clock(), True)]  # when the job last charged the run, and whether hours were left
 
         def charge(final: bool = False) -> bool:  # the run's shared pool, as the job goes, not once it ends (5.3)
-            if not final and time.monotonic() - last[0][0] < CHARGE_EVERY:  # one write a second, not a poll's
+            if not final and self.clock() - last[0][0] < CHARGE_EVERY:  # one write a second, not a poll's
                 return last[0][1]
             now = gpu_hours()
             ok = ctx.charge_gpu(now - charged[0])
             charged[0] = now
-            last[0] = (time.monotonic(), ok)
+            last[0] = (self.clock(), ok)
             return ok
 
         def stop() -> bool:

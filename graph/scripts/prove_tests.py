@@ -1727,13 +1727,24 @@ MUTANTS += [
         "tests/core/test_budgets.py::test_a_call_killed_by_the_gpu_budget_is_not_retried",
         [(ORC, "        if outcome == BudgetExceeded.outcome:", "        if False:")],
     ),
+    Mutant(  # codex round 9, row 8: the job charges on wall time, not the clock it is given
+        "a-job-charges-on-wall-time",
+        "tests/runners/test_job.py::test_a_running_job_charges_the_run_once_a_second_not_on_every_poll",
+        [
+            (
+                "agentgraph/runners/job.py",
+                "            if not final and self.clock() - last[0][0] < CHARGE_EVERY:",
+                "            if not final and time.monotonic() - last[0][0] < CHARGE_EVERY:",
+            )
+        ],
+    ),
     Mutant(  # item E: a job writes the mailbox on every poll
         "a-job-charges-on-every-poll",
         "tests/runners/test_job.py::test_a_running_job_charges_the_run_once_a_second_not_on_every_poll",
         [
             (
                 "agentgraph/runners/job.py",
-                "            if not final and time.monotonic() - last[0][0] < CHARGE_EVERY:",
+                "            if not final and self.clock() - last[0][0] < CHARGE_EVERY:",
                 "            if False:",
             )
         ],
