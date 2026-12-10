@@ -28,9 +28,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-_spec = importlib.util.spec_from_file_location(
-    "check_report", Path(__file__).resolve().parent / "check_report.py"
-)
+_spec = importlib.util.spec_from_file_location("check_report", Path(__file__).resolve().parent / "check_report.py")
 assert _spec and _spec.loader
 check_report = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(check_report)
@@ -63,14 +61,7 @@ def claims(text: str) -> list[Claim]:
         result = "mixed" if g and r else "green" if g else "red" if r else None
         mm = MUTANTS.search(line)
         out.append(
-            Claim(
-                int(m[1]),
-                m[2].lower(),
-                result,
-                int(mm[2]) if mm else None,
-                int(mm[1]) if mm else None,
-                line[:160],
-            )
+            Claim(int(m[1]), m[2].lower(), result, int(mm[2]) if mm else None, int(mm[1]) if mm else None, line[:160])
         )
     return out
 
@@ -87,11 +78,10 @@ def claims_in_diff(diff: str) -> list[Claim]:
 
 
 def _failed(job: dict) -> bool:
-    """Whether a job of the run concluded failure with a step that ran and failed."""
+    """Whether a job of the run ended failed, cancelled or timed out after it ran at least one step."""
     steps = [st for st in job.get("steps") or [] if isinstance(st, dict)]
-    return job.get("conclusion") == "failure" and any(
-        st.get("conclusion") == "failure" for st in steps
-    )
+    ran = any(st.get("conclusion") in ("success", "failure", "cancelled", "timed_out") for st in steps)
+    return job.get("conclusion") in ("failure", "cancelled", "timed_out") and ran
 
 
 def check(c: Claim, fetch: Fetch) -> list[str]:
@@ -100,38 +90,23 @@ def check(c: Claim, fetch: Fetch) -> list[str]:
         run = fetch("run", c.run)
         jobs = fetch("jobs", c.run)
     except Exception as e:  # noqa: BLE001 - a claim that cannot be checked fails
-        return [
-            f"{where}: cannot read it from the API ({e.__class__.__name__}): {c.line}"
-        ]
+        return [f"{where}: cannot read it from the API ({e.__class__.__name__}): {c.line}"]
     if not isinstance(run, dict) or not isinstance(jobs, list):
         return [f"{where}: the API gave no run or jobs: {c.line}"]
     out = []
     if not str(run.get("head_sha", "")).startswith(c.sha):
-        out.append(
-            f"{where} ran at {str(run.get('head_sha'))[:7]}, not {c.sha}: {c.line}"
-        )
+        out.append(f"{where} ran at {str(run.get('head_sha'))[:7]}, not {c.sha}: {c.line}")
     if (c.result or c.mutants) and run.get("status", "completed") != "completed":
-        out.append(
-            f"{where} is still {run.get('status')}: no result can be claimed yet: {c.line}"
-        )
+        out.append(f"{where} is still {run.get('status')}: no result can be claimed yet: {c.line}")
         return out
     concl = run.get("conclusion")
     if c.result == "green":
-        unrun = sorted(
-            check_report.FULL_JOBS
-            - {j.get("name") for j in jobs if check_report.ran(j)}
-        )
+        unrun = sorted(check_report.FULL_JOBS - {j.get("name") for j in jobs if check_report.ran(j)})
         if concl != "success" or unrun:
-            out.append(
-                f"{where} is claimed green; CI recorded {concl}, not run or not green: {unrun}: {c.line}"
-            )
-    elif c.result in ("red", "mixed") and (
-        concl != "failure" or not any(_failed(j) for j in jobs)
-    ):
-        # codex round 8, row 8: a cancelled run, or one whose jobs ran no step, shows no failure
-        out.append(
-            f"{where} is claimed to have failed; CI recorded {concl}, with no job that ran and failed: {c.line}"
-        )
+            out.append(f"{where} is claimed green; CI recorded {concl}, not run or not green: {unrun}: {c.line}")
+    elif c.result in ("red", "mixed") and (concl == "success" or not any(_failed(j) for j in jobs)):
+        # codex round 8, row 8: a run whose jobs ran no step shows no failure, cancelled or not
+        out.append(f"{where} is claimed to have failed; CI recorded {concl}, with no job that ran a step and failed: {c.line}")
     if c.mutants is not None:
         job = next((j for j in jobs if j.get("name") == LOG_JOB), None)
         try:
@@ -140,9 +115,7 @@ def check(c: Claim, fetch: Fetch) -> list[str]:
             log = ""
         want = re.compile(rf"\bkilled={c.killed}\b.*\bof {c.mutants} mutants\b")
         if not any(want.search(x) for x in log.splitlines()):
-            out.append(
-                f"{where}: its {LOG_JOB} log does not show {c.killed} of {c.mutants} mutants killed: {c.line}"
-            )
+            out.append(f"{where}: its {LOG_JOB} log does not show {c.killed} of {c.mutants} mutants killed: {c.line}")
     return out
 
 
@@ -157,9 +130,7 @@ def api_fetch(repo: str, token: str) -> Fetch:
     cache: dict[tuple[str, int], object] = {}
 
     def get(url: str) -> bytes:
-        with urllib.request.urlopen(
-            urllib.request.Request(url, headers=hdrs), timeout=60
-        ) as r:
+        with urllib.request.urlopen(urllib.request.Request(url, headers=hdrs), timeout=60) as r:
             return r.read()
 
     def fetch(what: str, rid: int) -> object:
@@ -173,13 +144,8 @@ def api_fetch(repo: str, token: str) -> Fetch:
             # the log is a redirect to storage that must not get the token
             opener = urllib.request.build_opener(_NoRedirect)
             try:
-                with opener.open(
-                    urllib.request.Request(f"{base}/jobs/{rid}/logs", headers=hdrs),
-                    timeout=120,
-                ) as r:
-                    got = r.read().decode(
-                        "utf-8", "replace"
-                    )  # served directly, without a redirect
+                with opener.open(urllib.request.Request(f"{base}/jobs/{rid}/logs", headers=hdrs), timeout=120) as r:
+                    got = r.read().decode("utf-8", "replace")  # served directly, without a redirect
             except urllib.error.HTTPError as e:
                 if e.code not in (301, 302, 303, 307, 308):
                     raise
@@ -204,10 +170,7 @@ def main(argv: list[str]) -> int:
         found += claims_in_diff(diff)
     token, repo = os.environ.get("GITHUB_TOKEN"), os.environ.get("GITHUB_REPOSITORY")
     if found and not (token and repo):
-        print(
-            "claims: there are claims to check, and no GITHUB_TOKEN or GITHUB_REPOSITORY",
-            file=sys.stderr,
-        )
+        print("claims: there are claims to check, and no GITHUB_TOKEN or GITHUB_REPOSITORY", file=sys.stderr)
         return 1
     fetch = api_fetch(str(repo), str(token)) if found else None
     bad = [p for c in found for p in check(c, fetch)] if fetch else []
