@@ -32,7 +32,9 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           PR_BODY: ${{ github.event.pull_request.body }}
-        run: python3 scripts/check_pr_body.py
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 scripts/check_pr_body.py --base "$BASE_SHA" --head "$HEAD_SHA"
       - name: no private text in the PR body or in what the PR adds
         if: ${{ !cancelled() }}
         env:

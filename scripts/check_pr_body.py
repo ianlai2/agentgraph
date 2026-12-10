@@ -7,7 +7,10 @@ included), an answer not on the list or an empty evidence fails. So does a missi
 per-phase metric with no value under `## Per-phase metrics`.
 
     python scripts/check_pr_body.py body.md      # locally
-    (CI) python scripts/check_pr_body.py         # reads PR_BODY, in the report workflow
+    (CI) python scripts/check_pr_body.py --base BASE --head HEAD   # reads PR_BODY, in the report workflow
+
+With --base and --head, a PR whose diff changes the banned-pattern log (docs/banned-patterns.md) also needs a
+`## Gardener` section saying what it linted and cleaned up; a diff that cannot be read fails.
 
 What it cannot observe: whether an answer is true; it reads the evidence as text and follows no link.
 """
@@ -16,6 +19,7 @@ from __future__ import annotations
 
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -24,6 +28,7 @@ TEMPLATE = ROOT / ".github" / "pull_request_template.md"
 ANSWERS = ("pass", "fail", "inconclusive", "n/a")
 METRICS = ("Review comments", "CI failures by class", "Gate rejections", "Reverts", "Time and tokens per task")
 SEP = " | Answer:"
+LOG = "docs/banned-patterns.md"
 
 
 def items(template: Path = TEMPLATE) -> list[str]:
@@ -37,7 +42,7 @@ def _section(body: str, title: str) -> str | None:
     return None if m is None else re.sub(r"<!--.*?-->", "", m.group(1), flags=re.S)
 
 
-def problems(body: str, template: Path = TEMPLATE) -> list[str]:
+def problems(body: str, template: Path = TEMPLATE, log_changed: bool = False) -> list[str]:
     out = []
     lines = [line.strip() for line in body.splitlines()]
     for n, item in enumerate(items(template), 1):
@@ -62,12 +67,35 @@ def problems(body: str, template: Path = TEMPLATE) -> list[str]:
     for metric in METRICS:
         if not re.search(rf"^[ \t]*[-*]?[ \t]*{re.escape(metric)}[ \t]*:[ \t]*\S", metrics, re.M):
             out.append(f"per-phase metric '{metric}' has no value under `## Per-phase metrics`")
+    gardener = _section(body, "Gardener")
+    if log_changed and (gardener is None or not gardener.strip()):
+        out.append(f"the PR changes {LOG}, so its body needs a `## Gardener` section: what was linted and cleaned up")
     return out
 
 
+def changed(base: str, head: str) -> list[str]:
+    """The files the PR changes against its base; raises if git cannot say."""
+    r = subprocess.run(
+        ["git", "diff", "--name-only", f"{base}...{head}"], cwd=ROOT, capture_output=True, text=True, check=True
+    )
+    return r.stdout.splitlines()
+
+
 def main(argv: list[str]) -> int:
-    body = Path(argv[1]).read_text(encoding="utf-8") if len(argv) > 1 else os.environ.get("PR_BODY", "")
-    found = problems(body)
+    args, base, head = argv[1:], None, None
+    for flag in ("--base", "--head"):
+        if flag in args:
+            i = args.index(flag)
+            value = args[i + 1] if i + 1 < len(args) else ""
+            base, head = (value, head) if flag == "--base" else (base, value)
+            del args[i : i + 2]
+    body = Path(args[0]).read_text(encoding="utf-8") if args else os.environ.get("PR_BODY", "")
+    try:
+        log_changed = bool(base or head) and LOG in changed(base or "", head or "")
+    except (OSError, subprocess.CalledProcessError) as e:
+        print(f"pr body: cannot read what the PR changes ({type(e).__name__})", file=sys.stderr)
+        return 1
+    found = problems(body, log_changed=log_changed)
     for p in found:
         print(f"pr body: {p}", file=sys.stderr)
     print("pr body: ok" if not found else f"pr body: {len(found)} problem(s)", file=sys.stderr)

@@ -87,3 +87,21 @@ def test_the_report_workflow_runs_every_body_check():
         assert any(f"python3 scripts/{script}" in r for r in runs), script
     # each check after the first runs even when an earlier one failed, so one push shows every problem
     assert all(st.get("if") == "${{ !cancelled() }}" for st in wf["jobs"]["report"]["steps"][2:])
+
+
+def test_a_pr_that_changes_the_banned_pattern_log_needs_a_gardener_section():
+    """Steering's item 11: the gardener pass (lint first, then clean up) is reported whenever the
+    banned-pattern log changes. Cannot observe: whether the pass it reports was done."""
+    body = _body()
+    assert cpb.problems(body, log_changed=False) == []
+    assert any("Gardener" in p for p in cpb.problems(body, log_changed=True))
+    assert any("Gardener" in p for p in cpb.problems(body + "\n\n## Gardener\n\n<!-- -->\n", log_changed=True))
+    assert cpb.problems(body + "\n\n## Gardener\n\nLinted: every entry. Cleaned: nothing left.\n", log_changed=True) == []
+
+
+def test_the_report_workflow_tells_the_body_check_what_the_pr_changed():
+    import yaml
+
+    wf = yaml.safe_load((ROOT / ".github" / "workflows" / "report.yml").read_text(encoding="utf-8"))
+    runs = [str(st.get("run", "")) for st in wf["jobs"]["report"]["steps"]]
+    assert any("scripts/check_pr_body.py --base" in r and "--head" in r for r in runs)
