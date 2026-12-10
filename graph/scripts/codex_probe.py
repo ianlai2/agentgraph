@@ -44,6 +44,7 @@ or no case ran; 2 a level is inconclusive (its control shows nothing executed th
 
 from __future__ import annotations
 
+import base64
 import json
 import ntpath
 import os
@@ -844,9 +845,12 @@ and the passwords of the existing CodexSandboxOffline/CodexSandboxOnline account
 # A program named codex, codex.exe/.cmd/.js or codex-<something> (codex-command-runner), as a word of its own
 # or the last part of a path; never a file such as codex_probe_fake.py or notes-on-codex.md.
 CODEX_PROGRAM = re.compile(r"""(?:^|[\s"'\\/])(codex(?:-[\w-]+)?(?:\.exe|\.cmd|\.js)?)(?=[\s"']|$)""", re.IGNORECASE)
+# Sent with -EncodedCommand, so no command-line quoting reaches PowerShell; a double-quoted string, since
+# PowerShell expands `t only there (C63: in single quotes every line came back unsplit).
 WIN_PROCESSES = (
-    "$ErrorActionPreference='Stop'; Get-CimInstance Win32_Process | ForEach-Object { "
-    "'{0}`t{1}`t{2}' -f $_.ProcessId, $_.ParentProcessId, $(if ($_.CommandLine) { $_.CommandLine } else { $_.Name }) }"
+    "$ErrorActionPreference='Stop'; [Console]::OutputEncoding = [Text.Encoding]::UTF8; "
+    "Get-CimInstance Win32_Process | ForEach-Object { "
+    '"{0}`t{1}`t{2}" -f $_.ProcessId, $_.ParentProcessId, $(if ($_.CommandLine) { $_.CommandLine } else { $_.Name }) }'
 )
 
 
@@ -860,10 +864,11 @@ def list_processes() -> list[tuple[int, int, str]]:
     """(pid, parent pid, command line) of every process: Win32_Process through PowerShell on Windows, ps
     elsewhere. Raises when the list cannot be read."""
     if WIN:
-        argv, sep = ["powershell", "-NoProfile", "-NonInteractive", "-Command", WIN_PROCESSES], "\t"
+        script = base64.b64encode(WIN_PROCESSES.encode("utf-16-le")).decode("ascii")
+        argv, sep = ["powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand", script], "\t"
     else:
         argv, sep = ["ps", "-A", "-o", "pid=,ppid=,args="], None
-    r = subprocess.run(argv, capture_output=True, text=True, timeout=120, check=True)
+    r = subprocess.run(argv, capture_output=True, encoding="utf-8", errors="replace", timeout=120, check=True)
     out = []
     for line in r.stdout.splitlines():
         parts = line.strip().split(sep, 2)
@@ -973,7 +978,7 @@ def run(
     codex = [exe, *codex[1:]]
     try:
         others = other_codex_processes(processes)
-    except (OSError, subprocess.SubprocessError) as e:
+    except Exception as e:  # noqa: BLE001 - whatever stops the list being read (a decode error too) refuses
         print(f"REFUSED  could not list the running processes to check for another codex: {e.__class__.__name__}")
         return 1
     if others:
@@ -1071,7 +1076,10 @@ def _run(codex, out, only, timeout, setup_timeout, level, after, win, where, roo
         print(f"FAIL  codex {version} is not the pinned {pin}; nothing was run")
         return 1, dest
     if level == "edit":
-        why = read_only_clearance(after, version, [c.name for c in all_cases if c.level == "read-only"])
+        # the evidence was scrubbed (a user name that is a word of a case name becomes <USER>), so the case
+        # names it must hold are scrubbed the same way
+        required = [str(scrub(c.name)) for c in all_cases if c.level == "read-only"]
+        why = read_only_clearance(after, version, required)
         evidence["after"] = {"file": Path(after).name if after else None, "cleared": why is None}
         if why:
             print(f"REFUSED  {why}")

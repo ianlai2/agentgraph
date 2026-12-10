@@ -1783,8 +1783,24 @@ MUTANTS += [
     Mutant(
         "codex-probe-lists-no-windows-process",
         f"{CP_TESTS}::test_other_codex_processes_are_found_by_command_line_and_the_probe_is_not_one",
-        [(CODEX_PROBE, "\"'{0}`t{1}`t{2}' -f", "\"'{0} {1} {2}' -f")],
+        [(CODEX_PROBE, '"{0}`t{1}`t{2}" -f', '"{0} {1} {2}" -f')],
         platform="win32",  # Win32_Process through PowerShell
+    ),
+    Mutant(
+        "codex-probe-compares-unscrubbed-case-names",
+        f"{CP_TESTS}::test_a_user_name_that_is_a_word_of_a_case_still_clears_the_edit_level",
+        [(CODEX_PROBE, "        required = [str(scrub(c.name)) for c", "        required = [str(c.name) for c")],
+    ),
+    Mutant(
+        "codex-probe-crashes-on-an-undecodable-process-list",
+        f"{CP_TESTS}::test_an_undecodable_process_list_refuses",
+        [
+            (
+                CODEX_PROBE,
+                "    except Exception as e:  # noqa: BLE001 - whatever stops",
+                "    except OSError as e:  # noqa: BLE001 - whatever stops",
+            )
+        ],
     ),
     Mutant(
         "codex-probe-leaves-the-home-in-the-evidence",
@@ -1807,8 +1823,8 @@ MUTANTS += [
         [
             (
                 CODEX_PROBE,
-                "        why = read_only_clearance(after, version, [c.name for c",
-                "        why = None and ([c.name for c",
+                "        why = read_only_clearance(after, version, required)\n",
+                "        why = None\n",
             )
         ],
     ),

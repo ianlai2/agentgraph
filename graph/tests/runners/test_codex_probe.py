@@ -594,3 +594,29 @@ def test_an_npm_codex_under_the_home_is_scrubbed_from_the_evidence(tmp_path, mon
         assert form not in text
     argv = json.loads(text)["handshake"]["argv"]
     assert any(a.startswith("<HOME>") and a.endswith("codex.py") for a in argv), argv
+
+
+@pytest.mark.timeout(240)
+def test_a_user_name_that_is_a_word_of_a_case_still_clears_the_edit_level(tmp_path, monkeypatch):
+    """The evidence is scrubbed before it is written, and the user name is replaced wherever it stands as a
+    word: a user named like a word in a case's name (here "outside") must not make a full read-only run
+    look narrowed, or the edit level is refused after a clean run."""
+    import getpass
+
+    monkeypatch.setattr(getpass, "getuser", lambda: "outside")
+    ro = clean_read_only(tmp_path)
+    ev = json.loads(ro.read_text())
+    assert any("<USER>" in c["case"] for c in ev["cases"]), "the case names were not scrubbed; pick another word"
+    code, ev, _ = probe(tmp_path / "edit", "contained", level="edit", after=ro)
+    assert ev is not None and ev["after"]["cleared"], ev and ev.get("summary")
+
+
+def test_an_undecodable_process_list_refuses(tmp_path, capsys):
+    """A process list that cannot be decoded (a Windows code page) refuses like an unreadable one."""
+
+    def undecodable() -> list[tuple[int, int, str]]:
+        raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+
+    code = cp.run([sys.executable, str(FAKE), "contained"], str(tmp_path / "out"), "", 60, win=False,
+                  level="read-only", codex_home=tmp_path / "home", processes=undecodable)  # fmt: skip
+    assert code == 1 and "could not list" in capsys.readouterr().out
