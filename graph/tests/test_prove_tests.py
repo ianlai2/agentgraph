@@ -94,6 +94,11 @@ def test_the_windows_leg_proves_its_own_mutants_and_linux_every_other():
     assert len(choose(MUTANTS, "win32")) > len(win)  # without the flag, the portable ones run too
     with pytest.raises(SystemExit):
         choose(MUTANTS, "posix", only=["no-such-mutant"])  # a selection that matches nothing is an error
+    # round 5's empty platform selection: a name that runs only on another platform selected nothing, and the
+    # baseline then ran the whole suite; it is an error that says where the mutant runs
+    win_only = next(m.name for m in MUTANTS if m.platform == "win32")
+    with pytest.raises(SystemExit, match="win32"):
+        choose(MUTANTS, "posix", only=[win_only])
 
 
 def test_every_mutant_runs_on_one_snapshot_taken_at_the_start(tmp_path, monkeypatch):

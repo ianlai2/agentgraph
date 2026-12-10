@@ -167,3 +167,23 @@ def test_an_action_cannot_claim_acceptance(make_orc):
         ),
     )
     assert drive(orc, "g", "c")["status"] == "awaiting_acceptance"
+
+
+@pytest.mark.parametrize("decide", ["accept", "reject"])
+def test_the_human_gates_end_and_its_event_are_one_commit(make_orc, monkeypatch, decide):
+    """The audit of 1e2291e (`control.py` accept and reject): the run-end event was written after the
+    transaction that ended the run, so a process that died between the two left a run ended at the human gate
+    with no event, and notify never sent its notice. A failing event write now leaves the run waiting."""
+    orc = graph(make_orc, verifier("pass", gate="pass"), finish_when_told)
+    row = drive(orc, "g", "c")
+    ctl = Control(orc.store)
+
+    def dies(*a, **k):
+        raise RuntimeError("the process died here")
+
+    monkeypatch.setattr(orc.store, "log", dies)
+    with pytest.raises(RuntimeError):
+        ctl.accept(row["id"]) if decide == "accept" else ctl.reject(row["id"], "no")
+    assert orc.store.db.execute("SELECT status FROM runs WHERE id=?", (row["id"],)).fetchone()[0] == (
+        "awaiting_acceptance"
+    )

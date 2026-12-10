@@ -115,7 +115,7 @@ class Control:
                 (ACCEPTED, f"{ACCEPTED_END} {asked['final']}", self.store.clock(), run_id),
             )
             self._answered(db, run_id)
-        self.store.log(run_id, HUMAN, ACCEPTED, ACCEPTED_END)
+            self.store.log(run_id, HUMAN, ACCEPTED, ACCEPTED_END)  # one commit with the end: notify reads it
 
     def reject(self, run_id: str, why: str = "") -> None:
         """The human gate rejects such a run: it ends failed."""
@@ -126,7 +126,7 @@ class Control:
                 (f"{REJECTED_END} {why}".strip(), self.store.clock(), run_id),
             )
             self._answered(db, run_id)
-        self.store.log(run_id, HUMAN, "failed", f"{REJECTED_END} {why}".strip())
+            self.store.log(run_id, HUMAN, "failed", f"{REJECTED_END} {why}".strip())  # one commit with the end
 
     @staticmethod
     def _asked(db, run_id: str, check_unchanged: bool = True) -> dict:

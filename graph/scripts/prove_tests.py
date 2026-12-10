@@ -2537,6 +2537,45 @@ MUTANTS += [
         ],
     ),
     Mutant(
+        "metrics-read-under-a-junction-on-windows",  # the same edit, proven where the junction case runs
+        "tests/runners/test_job.py::test_metrics_are_never_read_through_a_folder_that_leads_outside_the_workdir",
+        [
+            (
+                "agentgraph/runners/job.py",
+                "return os.path.normcase(path.parent.resolve(strict=True)) == os.path.normcase(want)",
+                "return True",
+            )
+        ],
+        platform="win32",
+    ),
+    Mutant(
+        "an-empty-platform-selection-runs-the-whole-suite",
+        "tests/test_prove_tests.py::test_the_windows_leg_proves_its_own_mutants_and_linux_every_other",
+        [("scripts/prove_tests.py", "    if only and not chosen:" + "  # round 5", "    if False:" + "  #")],
+    ),
+    Mutant(
+        "an-acceptance-commits-before-its-event",
+        "tests/core/test_gate_isolation.py::test_the_human_gates_end_and_its_event_are_one_commit",
+        [
+            (
+                "agentgraph/core/control.py",
+                "            self._answered(db, run_id)\n            self.store.log(run_id, HUMAN, ACCEPTED, ACCEPTED_END)",
+                "            self._answered(db, run_id)\n        self.store.log(run_id, HUMAN, ACCEPTED, ACCEPTED_END)",
+            )
+        ],
+    ),
+    Mutant(
+        "a-rejection-commits-before-its-event",
+        "tests/core/test_gate_isolation.py::test_the_human_gates_end_and_its_event_are_one_commit",
+        [
+            (
+                "agentgraph/core/control.py",
+                '            self._answered(db, run_id)\n            self.store.log(run_id, HUMAN, "failed"',
+                '            self._answered(db, run_id)\n        self.store.log(run_id, HUMAN, "failed"',
+            )
+        ],
+    ),
+    Mutant(
         "notify-misses-the-human-gates-end",
         "tests/test_notify.py::test_a_run_ended_at_the_human_gate_sends_its_completion_notice",
         [
@@ -2782,7 +2821,11 @@ def choose(
     if only and (unknown := set(only) - {m.name for m in mutants}):
         raise SystemExit(f"no mutant named {', '.join(sorted(unknown))}")
     allowed = (here,) if platform_only else (None, here)
-    return [m for m in mutants if (not only or m.name in only) and m.platform in allowed]
+    chosen = [m for m in mutants if (not only or m.name in only) and m.platform in allowed]
+    if only and not chosen:  # round 5: an empty selection ran the whole suite as its baseline
+        where = sorted({f"{m.name} ({m.platform})" for m in mutants if m.name in only})
+        raise SystemExit(f"no mutant selected runs on {here}: {', '.join(where)}")
+    return chosen
 
 
 def touching(mutants: list[Mutant], changed: set[str]) -> list[str]:
@@ -2816,8 +2859,9 @@ def main(argv: list[str] | None = None) -> int:
     only = args.only
     if args.changed:
         only = [*(only or []), *touching(MUTANTS, _changed_since(args.changed))] or None
-        if only is None:
-            print("no mutant touches a changed file")
+        runs_here = {m.name for m in MUTANTS if m.platform in (None, here)}
+        if only is None or not runs_here & set(only):
+            print("no mutant of a changed file runs on this platform")
             return 0
     chosen = choose(MUTANTS, here, only, args.platform_only)
     code, results = prove(chosen, GRAPH, args.jobs)
