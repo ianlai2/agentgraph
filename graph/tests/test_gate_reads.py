@@ -190,7 +190,7 @@ def _job_run(tmp_path: Path, implementer_workdir: str):
     row = {}
 
     def go():
-        orc = Orchestrator(nodes, str(tmp_path / "jdb" / "m.db"), fast_limits())
+        orc = Orchestrator(nodes, str(tmp_path / "jdb" / "m.db"), fast_limits(allow_full=True))  # a job runs code
         row.update(dict(drive(orc, "train", "job", timeout=30)))
         orc.close()
 

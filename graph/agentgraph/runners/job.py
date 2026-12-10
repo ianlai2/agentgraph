@@ -347,9 +347,9 @@ class LocalBackend:
 class JobRunner:
     vendor = "local"
     unprobed = False  # no agent CLI, so no permission flags to probe
-    # It runs the operator's configured command, unchanged from before item 2. If that command runs code an
-    # agent edited, that is the operator's choice; listed for the user in the containment-followup notes.
-    runs_agent_code = False
+    # Codex round 8, row 5: its command runs in a directory an implementer may have written (`python
+    # train.py`), so it runs agent-written code as you and needs the full opt-in, like a test gate.
+    runs_agent_code = True
 
     def __init__(
         self,

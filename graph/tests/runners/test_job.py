@@ -38,7 +38,8 @@ def test_successful_job_reports_metrics(tmp_path, make_orc):
         [
             Node("trainer", job, "", ["analyst"], workdir=str(workdir(tmp_path))),
             Node("analyst", analyst, "", can_finish=True),
-        ]
+        ],
+        allow_full=True,  # a job runs code an implementer may have written (round 8, row 5)
     )
     row = drive(orc, "train", "trainer", timeout=30)
     assert row["status"] == "done"
@@ -59,6 +60,7 @@ def test_failed_job_raises_with_exit_code_and_is_retried(tmp_path, make_orc):
             Node("analyst", ScriptedRunner(lambda i: {}), ""),
         ],
         max_attempts=2,
+        allow_full=True,
     )
     row = drive(orc, "train", "trainer", timeout=30)
     assert [r["outcome"] for r in records(orc, row["id"])] == ["runner_error", "runner_error"]
@@ -119,6 +121,7 @@ def test_gpu_budget_exceeded_outcome_is_recorded(tmp_path, make_orc):
         ],
         max_gpu_hours=0.5,
         max_attempts=1,
+        allow_full=True,
     )
     row = drive(orc, "train", "trainer", timeout=30)
     assert records(orc, row["id"])[0]["outcome"] == "budget_exceeded"

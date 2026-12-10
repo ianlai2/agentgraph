@@ -2745,6 +2745,11 @@ MUTANTS += [
         ],
     ),
     Mutant(
+        "a-job-runs-agent-code-without-the-opt-in",
+        "tests/runners/test_permissions.py::test_running_agent_written_code_needs_the_opt_in",
+        [("agentgraph/runners/job.py", "    runs_agent_code = True", "    runs_agent_code = False")],
+    ),
+    Mutant(
         "strict-skips-ignores-a-module-skipped-at-collection",
         "tests/test_guardrails.py::test_a_skip_at_collection_or_an_xfail_is_undeclared_too",
         [("tests/strict_skips.py", "def pytest_collectreport(", "def _collectreport_unused(")],

@@ -40,6 +40,7 @@ def test_lower_levels_load(tmp_path, permission):
 
 def _agent_code_nodes():
     from agentgraph.runners.handoff import ImplementerHandoff, VerifierHandoff
+    from agentgraph.runners.job import JobRunner
 
     tester = HeadlessRunner(
         "claude-cli",
@@ -58,10 +59,12 @@ def _agent_code_nodes():
         "edit-with-tests": Node("builder", tester, "", permission="edit"),
         "implementer-with-tests": Node("builder", ImplementerHandoff(tester, "c1"), "", permission="edit"),
         "verifier-with-gate": Node("builder", gate, ""),
+        # codex round 8, row 5: a job runs its command in a directory an implementer may have written
+        "job": Node("builder", JobRunner(["python", "train.py"], "builder"), ""),
     }
 
 
-@pytest.mark.parametrize("kind", ["edit-with-tests", "implementer-with-tests", "verifier-with-gate"])
+@pytest.mark.parametrize("kind", ["edit-with-tests", "implementer-with-tests", "verifier-with-gate", "job"])
 def test_running_agent_written_code_needs_the_opt_in(tmp_path, kind):
     """An agent that may edit a test and then run it runs code as you; so does a gate over its commit.
     Path scopes can't contain that, so it is `full`-class (review defect 3, D3)."""
