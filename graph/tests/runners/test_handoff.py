@@ -23,8 +23,9 @@ from agentgraph.core import (
     check_graph,
 )
 from agentgraph.core.prompt import render_prompt
-from agentgraph.runners.handoff import HANDOFF, VERDICT, ImplementerHandoff, VerifierHandoff, gate_env
+from agentgraph.runners.handoff import HANDOFF, VERDICT, ImplementerHandoff, VerifierHandoff
 from agentgraph.runners.headless import HeadlessRunner
+from agentgraph.runners.sandbox import gate_env
 
 
 def git(repo: Path, *args: str) -> str:

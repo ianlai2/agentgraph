@@ -23,3 +23,9 @@
 - The gate-probe workflow's run 48636622753 at 8ee1977 (attempt 1), on ubuntu-latest: docker 29.4.2 is a rootful daemon (security options apparmor, seccomp, cgroupns; socket `root:docker 660`); podman 5.7.0 runs rootless (`Rootless: true`); bwrap, runc and crun are installed; no rootless docker tooling. A plain `unshare --user` is refused (`apparmor_restrict_unprivileged_userns` is 1), but rootless podman works under it. One locked-down start (`--network none --read-only --cap-drop ALL --security-opt no-new-privileges --user 65534:65534 --pids-limit 64 --memory 256m`): docker 0.23 s, podman 0.17 s, both as `nobody`.
 - The baseline on the runner: `fail`, the same 27 holes as locally.
 - Decision (D1's logged choice): the first backend is rootless podman, named in its identity. A rootless engine is available, so steering's stop for rootful-only does not apply. In the cloud container only a rootful docker can run, and only once the session starts its daemon: gates there stay "inconclusive (gate not isolated)" (D6), and nothing here uses a rootful socket.
+
+## 2026-12-10, task 2.2, the interface (test-first)
+
+- `graph/agentgraph/runners/sandbox.py`: `Identity` (backend, engine version, OS, image digest; `key()` is what an `ISOLATED_GATES` entry would hold), the `GateSandbox` protocol (`identity()`, `run(command, checkout_copy, timeout, cap, cancelled)`) and `HostSandbox`, today's gate moved behind it unchanged (the gate environment moved with it). `VerifierHandoff` takes `sandbox=` and defaults to the host.
+- The tests failed first with `ModuleNotFoundError: No module named 'agentgraph.runners.sandbox'`. New mutant `the-verifier-bypasses-its-sandbox` is killed; the four gate environment mutants were re-anchored on `sandbox.py` and are still killed.
+- Not wired yet: the verifier does not yet name its sandbox's identity as `gate_isolation` (section 3), so every gate is still "inconclusive (gate not isolated)".

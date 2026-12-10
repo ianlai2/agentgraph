@@ -24,14 +24,13 @@ import dataclasses
 import json
 import os
 import subprocess
-import tempfile
 from pathlib import Path
 from typing import Any
 
 from agentgraph.core.types import AgentInput, InvalidAction, PreconditionMissing, RunContext, RunnerError, RunResult
 
-from .env import child_env, redact
-from .procs import run_tree
+from .env import redact
+from .sandbox import GateSandbox, HostSandbox
 from .worktree import CHANGE_ID, NO_REPO_CODE, SHA, Worktrees
 
 HANDOFF = "handoff"
@@ -49,26 +48,6 @@ def _git(cwd: Path, *args: str, env: dict[str, str] | None = None) -> str:
         msg = f"git {' '.join(args)} failed: {res.stderr.strip()}"
         raise RunnerError(redact(msg, limit=400))  # git echoes its input, a token included
     return res.stdout.strip()
-
-
-# Where a process finds your home, logins and config by default. The gate points each at a throwaway
-# directory (D3). Mitigation, not containment: absolute paths still open; hence the --allow-full gate.
-GATE_HOMES = (
-    "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
-    "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME",
-    "CLAUDE_CONFIG_DIR", "CODEX_HOME", "GEMINI_CLI_HOME", "OPENCODE_CONFIG_DIR",
-)  # fmt: skip
-GATE_DROPS = ("HOMEDRIVE", "HOMEPATH")  # Windows builds a home from these when USERPROFILE is unset
-
-
-def gate_env(home: str) -> dict[str, str]:
-    """The test gate's environment: the child allowlist, with every home and CLI config dir throwaway and
-    no other `XDG_*` (they name config dirs, data dirs and the runtime dir with your sockets)."""
-    env = {k: v for k, v in child_env().items() if k not in GATE_DROPS and not k.startswith("XDG_")}
-    for var in GATE_HOMES:
-        env[var] = str(Path(home, var.lower()))
-        Path(env[var]).mkdir()
-    return env
 
 
 class _Wrapper:
@@ -156,8 +135,10 @@ class VerifierHandoff(_Wrapper):
         test_timeout: float = 300.0,
         *,
         change_id: str,
+        sandbox: GateSandbox | None = None,
     ):
         super().__init__(inner)
+        self.sandbox: GateSandbox = sandbox or HostSandbox()  # where the gate runs agent-written code (2.2)
         if not CHANGE_ID.fullmatch(change_id or ""):
             raise ValueError(f"a verifier must name the change it verifies; {change_id!r} is not a change id")
         self.test_command, self.test_timeout = test_command, test_timeout
@@ -171,15 +152,7 @@ class VerifierHandoff(_Wrapper):
     def _gate(self, path: Path, ctx: RunContext) -> tuple[str, str, str]:
         """Run the test command in the checkout. Returns (pass|fail, exit code, report shown to the agent)."""
         assert self.test_command is not None
-        with tempfile.TemporaryDirectory(prefix="agentgraph-gate-") as home:
-            r = run_tree(
-                self.test_command,
-                cwd=str(path),
-                env=gate_env(home),
-                timeout=self.test_timeout,
-                cancelled=ctx.cancelled,
-                cap=64 * 1024,
-            )
+        r = self.sandbox.run(self.test_command, path, timeout=self.test_timeout, cap=64 * 1024, cancelled=ctx.cancelled)
         code = "timeout" if r.timed_out else "output over the limit" if r.overflowed else r.returncode
         tail = "\n".join((r.stdout + r.stderr).strip().splitlines()[-40:])
         # The output is written by the code under test: it can forge an exit line or address the verifier, so

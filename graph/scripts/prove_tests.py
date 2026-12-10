@@ -40,6 +40,7 @@ CLI = "agentgraph/cli.py"
 TOY = "agentgraph/examples/toy_ml_graph.py"
 SCRIPTED = "agentgraph/runners/scripted.py"
 HANDOFF_ = "agentgraph/runners/handoff.py"
+SANDBOX_ = "agentgraph/runners/sandbox.py"
 VERIFY = "scripts/verify_graph.py"
 DEMO = "agentgraph/examples/demo_graph.py"
 HEADLESS_ = "agentgraph/runners/headless.py"
@@ -956,19 +957,19 @@ MUTANTS += [
     Mutant(
         "gate-sees-the-real-home",
         "tests/runners/test_handoff.py::test_the_test_gate_runs_with_a_throwaway_home",
-        [("agentgraph/runners/handoff.py", "env=gate_env(home),", "env=child_env(),")],
+        [("agentgraph/runners/sandbox.py", "env=gate_env(home),", "env=child_env(),")],
     ),
     Mutant(
         "gate-keeps-homedrive",
         "tests/runners/test_handoff.py::test_the_test_gate_runs_with_a_throwaway_home",
-        [("agentgraph/runners/handoff.py", "if k not in GATE_DROPS and", "if")],
+        [("agentgraph/runners/sandbox.py", "if k not in GATE_DROPS and", "if")],
     ),
     Mutant(
         "gate-misses-cli-config-dirs",
         "tests/runners/test_handoff.py::test_the_test_gate_runs_with_a_throwaway_home",
         [
             (
-                "agentgraph/runners/handoff.py",
+                SANDBOX_,
                 '    "CLAUDE_CONFIG_DIR", "CODEX_HOME", "GEMINI_CLI_HOME", "OPENCODE_CONFIG_DIR",\n',
                 "",
             )
@@ -1126,7 +1127,7 @@ MUTANTS += [
     Mutant(
         "gate-keeps-other-xdg-vars",
         "tests/runners/test_handoff.py::test_the_gate_drops_every_other_xdg_variable",
-        [(HANDOFF_, ' and not k.startswith("XDG_")}', "}")],
+        [(SANDBOX_, ' and not k.startswith("XDG_")}', "}")],
     ),
     Mutant(
         "gemini-edit-runs-yolo",
@@ -1727,6 +1728,11 @@ MUTANTS += [
         "a-budget-kill-is-retried",
         "tests/core/test_budgets.py::test_a_call_killed_by_the_gpu_budget_is_not_retried",
         [(ORC, "        if outcome == BudgetExceeded.outcome:", "        if False:")],
+    ),
+    Mutant(  # gate isolation 2.2: the verifier runs its gate on the host whatever sandbox it was given
+        "the-verifier-bypasses-its-sandbox",
+        "tests/runners/test_sandbox.py::test_the_verifier_runs_its_gate_through_its_sandbox",
+        [(HANDOFF_, "r = self.sandbox.run(", "r = HostSandbox().run(")],
     ),
     Mutant(  # codex round 9, row 8: the job charges on wall time, not the clock it is given
         "a-job-charges-on-wall-time",
@@ -2849,13 +2855,13 @@ MUTANTS += [
     Mutant(
         "gate-sees-the-real-home-on-windows",
         "tests/runners/test_handoff.py::test_the_test_gate_runs_with_a_throwaway_home",
-        [("agentgraph/runners/handoff.py", "env=gate_env(home),", "env=child_env(),")],
+        [("agentgraph/runners/sandbox.py", "env=gate_env(home),", "env=child_env(),")],
         platform="win32",
     ),
     Mutant(
         "gate-keeps-homedrive-on-windows",
         "tests/runners/test_handoff.py::test_the_test_gate_runs_with_a_throwaway_home",
-        [("agentgraph/runners/handoff.py", "if k not in GATE_DROPS and", "if")],
+        [("agentgraph/runners/sandbox.py", "if k not in GATE_DROPS and", "if")],
         platform="win32",
     ),
     Mutant(
@@ -2863,7 +2869,7 @@ MUTANTS += [
         "tests/runners/test_handoff.py::test_the_test_gate_runs_with_a_throwaway_home",
         [
             (
-                "agentgraph/runners/handoff.py",
+                SANDBOX_,
                 '    "CLAUDE_CONFIG_DIR", "CODEX_HOME", "GEMINI_CLI_HOME", "OPENCODE_CONFIG_DIR",\n',
                 "",
             )
@@ -2895,7 +2901,7 @@ MUTANTS += [
     Mutant(
         "gate-keeps-other-xdg-vars-on-windows",
         "tests/runners/test_handoff.py::test_the_gate_drops_every_other_xdg_variable",
-        [(HANDOFF_, ' and not k.startswith("XDG_")}', "}")],
+        [(SANDBOX_, ' and not k.startswith("XDG_")}', "}")],
         platform="win32",
     ),
     Mutant(

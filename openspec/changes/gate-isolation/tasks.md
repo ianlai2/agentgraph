@@ -9,8 +9,8 @@ Nothing here starts before the proposal is reviewed. Each task is test-first wit
 
 ## 2. The Linux backend
 
-- [ ] 2.1 Measure on the hosted Linux runner, and in the cloud container used for the bounded live run (whether a container can start there at all): which engine ships, whether rootless works (unprivileged user namespaces), and the seconds one container start costs. Rootful only goes to the owner first (design, Risks).
-- [ ] 2.2 `GateSandbox` interface: `run(command, checkout_copy, timeout, cap, cancelled) -> result`, plus `identity()` (backend name, version, OS).
+- [x] 2.1 Measure on the hosted Linux runner, and in the cloud container used for the bounded live run (whether a container can start there at all): which engine ships, whether rootless works (unprivileged user namespaces), and the seconds one container start costs. Rootful only goes to the owner first (design, Risks).
+- [x] 2.2 `GateSandbox` interface: `run(command, checkout_copy, timeout, cap, cancelled) -> result`, plus `identity()` (backend name, version, OS).
 - [ ] 2.3 The container backend: no network, read-only root, an unprivileged user, all capabilities dropped, no new privileges, its own process namespace, memory and process limits, the checkout copy as the only writable mount, `tmpfs` scratch, a fixed environment with no credentials, the toolchain image pinned by digest. Teardown removes the container whatever happens.
 - [ ] 2.4 The dependency cache: built from the base branch's lockfile in a container of its own (registries only, no host credentials, no host mounts but its output), mounted read-only in the gate. A handed-off lockfile that differs from the base's makes the gate not isolated for that run.
 - [ ] 2.5 The probe is clean on the backend in CI, and the probe's mutants are killed.
