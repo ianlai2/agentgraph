@@ -13,7 +13,7 @@ import pytest
 
 from agentgraph.core import BudgetExceeded, Node, RunContext, RunnerError
 from agentgraph.runners import job as job_mod
-from agentgraph.runners.job import JobRunner, kill_orphan, record_path
+from agentgraph.runners.job import JobRunner, LocalBackend, kill_orphan, record_path
 from agentgraph.runners.procs import pid_alive
 from agentgraph.runners.scripted import ScriptedRunner
 from tests.core.conftest import drive, records
@@ -38,7 +38,8 @@ def test_successful_job_reports_metrics(tmp_path, make_orc):
         [
             Node("trainer", job, "", ["analyst"], workdir=str(workdir(tmp_path))),
             Node("analyst", analyst, "", can_finish=True),
-        ]
+        ],
+        allow_full=True,  # a job runs code an implementer may have written (round 8, row 5)
     )
     row = drive(orc, "train", "trainer", timeout=30)
     assert row["status"] == "done"
@@ -59,6 +60,7 @@ def test_failed_job_raises_with_exit_code_and_is_retried(tmp_path, make_orc):
             Node("analyst", ScriptedRunner(lambda i: {}), ""),
         ],
         max_attempts=2,
+        allow_full=True,
     )
     row = drive(orc, "train", "trainer", timeout=30)
     assert [r["outcome"] for r in records(orc, row["id"])] == ["runner_error", "runner_error"]
@@ -110,6 +112,24 @@ def test_a_job_whose_last_charge_spends_the_budget_is_over_it(tmp_path):
         job.run(inp(), SpentContext("r", "trainer", workdir=str(tmp_path), state_dir=str(tmp_path / "state")))
 
 
+class _FailingBackend(LocalBackend):
+    name = "failing"
+
+    def run(self, *a, **k):  # pyright: ignore[reportIncompatibleMethodOverride]
+        raise RuntimeError("the backend failed")
+
+
+def test_a_job_whose_backend_fails_still_charges_what_it_used(tmp_path):
+    """Codex round 8, row 7: the last charge came after the `try/finally` around the backend, so a backend
+    that raised skipped it and the run kept GPU-hours the job had used."""
+    job = JobRunner([PY, "-c", "pass"], "analyst", gpus=3600, poll=0.01, backend=_FailingBackend())
+    ctx = CountingContext("r", "trainer", workdir=str(tmp_path), state_dir=str(tmp_path / "state"))
+    with pytest.raises(RuntimeError, match="the backend failed"):
+        job.run(inp(), ctx)
+    # the charge is counted, not its size: on Windows the clock can read no time passed (C84)
+    assert ctx.charges == 1, "the job's GPU-hours were not charged"
+
+
 def test_gpu_budget_exceeded_outcome_is_recorded(tmp_path, make_orc):
     job = JobRunner([PY, "-c", "import time; time.sleep(30)"], "analyst", gpus=3600, poll=0.05)
     orc = make_orc(
@@ -119,6 +139,7 @@ def test_gpu_budget_exceeded_outcome_is_recorded(tmp_path, make_orc):
         ],
         max_gpu_hours=0.5,
         max_attempts=1,
+        allow_full=True,
     )
     row = drive(orc, "train", "trainer", timeout=30)
     assert records(orc, row["id"])[0]["outcome"] == "budget_exceeded"

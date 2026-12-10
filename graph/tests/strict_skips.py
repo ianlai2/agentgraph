@@ -24,11 +24,14 @@ EXPECTED: dict[str, set[str]] = {
     "tests/runners/test_procs.py::test_the_group_is_signalled_only_while_its_leader_is_unreaped": {"win32"},
     "tests/runners/test_job.py::test_orphan_with_another_start_time_is_not_killed": {"win32"},
     # symlinks need privileges on Windows
+    "tests/runners/test_worktree.py::test_a_file_swapped_for_a_link_mid_walk_is_never_changed_through_it": {"win32"},
     "tests/runners/test_handoff.py::test_the_handoff_refuses_a_git_symlink": {"win32"},
     "tests/runners/test_job.py::test_metrics_are_capped_redacted_and_read_only_from_a_regular_file": {"win32"},
     "tests/runners/test_job.py::test_metrics_are_never_read_through_a_hard_link_or_a_link_swapped_in_after_the_check": {
         "win32"
     },
+    # junctions: Windows only
+    "tests/runners/test_worktree.py::test_the_walk_never_enters_a_junction": {"linux", "darwin"},
     # process start times: Linux and Windows only; pidfds: Linux only
     "tests/runners/test_job.py::test_orphan_is_killed_before_the_retry_starts": {"darwin"},
     "tests/runners/test_job.py::test_windows_orphan_needs_its_creation_time": {"linux", "darwin"},

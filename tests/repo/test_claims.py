@@ -23,12 +23,12 @@ sys.modules[_spec.name] = cc  # its dataclass looks the module up there
 _spec.loader.exec_module(cc)
 
 SHA = "d52188d655866da6003e10ccbe72bf0a60838a51"
-GREEN = {"id": 1, "head_sha": SHA, "conclusion": "success", "path": ".github/workflows/ci.yml"}
+GREEN = {"id": 1, "head_sha": SHA, "conclusion": "success", "path": ".github/workflows/ci.yml", "run_attempt": 1}
 LOG = "killed    x  t\nkilled=286 survived=0 missing=0 error=0 of 286 mutants\n"
 
 
-def recorded(run: dict, log: str = LOG):
-    jobs = [
+def recorded(run: dict, log: str = LOG, jobs: list | None = None):
+    jobs = jobs if jobs is not None else [
         {"id": 7, "name": n, "conclusion": "success", "steps": [{"name": s, "conclusion": "success"} for s in steps]}
         for n, steps in cc.check_report.CHECK_STEPS.items()
     ]
@@ -59,13 +59,53 @@ def test_each_false_claim_fails():
     assert cc.check(cc.claims("CI run 1 on aaaaaaa: green")[0], fetch)  # another commit
     assert cc.check(cc.claims("CI run 1 on d52188d: red")[0], fetch)  # it succeeded
     assert cc.check(cc.claims("CI run 1 on d52188d: green, 290/290 mutants")[0], fetch)  # the log says 286
-    red = recorded({**GREEN, "conclusion": "failure"})
+    one_failed = [{"id": 7, "name": "openspec", "conclusion": "failure", "steps": [{"name": "validate", "conclusion": "failure"}]}]
+    red = recorded({**GREEN, "conclusion": "failure"}, jobs=one_failed)
     assert cc.check(cc.claims("CI run 1 on d52188d: green")[0], red)
     assert cc.check(cc.claims("CI run 1 on d52188d: openspec red, others green")[0], red) == []
     running = recorded({**GREEN, "status": "in_progress", "conclusion": None})
     assert cc.check(cc.claims("CI run 1 on d52188d: green")[0], running)  # C68: never green while it runs
     no_log = recorded(GREEN, log="")
     assert cc.check(cc.claims("CI run 1 on d52188d: green, 286/286 mutants")[0], no_log)
+
+
+def test_a_failure_claim_needs_a_job_that_ran_and_failed():
+    """Codex round 8, row 8 (checklist item 31): a "failed" claim was accepted for any run that did not
+    succeed, a cancelled run whose jobs ran no step included, so a claim of a failure nobody saw passed. A job
+    that ran steps and was then cancelled or timed out (C54) is a failure that was seen."""
+    claim = cc.claims("CI run 1 on d52188d: red")[0]
+    cancelled = [{"id": 7, "name": "graph (ubuntu-latest)", "conclusion": "cancelled", "steps": []}]
+    assert cc.check(claim, recorded({**GREEN, "conclusion": "cancelled"}, jobs=cancelled))
+    unrun = [{"id": 7, "name": "graph (ubuntu-latest)", "conclusion": "failure", "steps": []}]
+    assert cc.check(claim, recorded({**GREEN, "conclusion": "failure"}, jobs=unrun))
+    failed = [{"id": 7, "name": "graph (ubuntu-latest)", "conclusion": "failure", "steps": [{"name": "pytest", "conclusion": "failure"}]}]
+    assert cc.check(claim, recorded({**GREEN, "conclusion": "failure"}, jobs=failed)) == []
+    stopped = [{"id": 7, "name": "graph (windows-latest)", "conclusion": "cancelled", "steps": [{"name": "pytest", "conclusion": "success"}, {"name": "mutants", "conclusion": "cancelled"}]}]
+    assert cc.check(claim, recorded({**GREEN, "conclusion": "cancelled"}, jobs=stopped)) == []  # C54's run
+
+
+def test_a_green_on_a_re_run_needs_its_attempt_and_flake_named():
+    """C85 (checklist item 26): a run that was green only on a re-run is not proof. A green claim on it must name
+    the attempt and the flake's Corrections id on its line; a run whose attempt is not recorded fails closed.
+    A failure claim needs neither: a re-run cannot make a red result look better."""
+    fetch = recorded({**GREEN, "run_attempt": 2})
+    assert "attempt 2" in " ".join(cc.check(cc.claims("CI run 1 on d52188d: green")[0], fetch))
+    assert cc.check(cc.claims("CI run 1 on d52188d: green on attempt 2, after the flake C85")[0], fetch) == []
+    assert cc.check(cc.claims("CI run 1 on d52188d: green on attempt 1, after the flake C85")[0], fetch)
+    assert cc.check(cc.claims("CI run 1 on d52188d: green on attempt 2")[0], fetch)  # no flake named
+    assert cc.check(cc.claims("CI run 1 on d52188d: green")[0], recorded({**GREEN, "run_attempt": None}))
+    failed = [{"id": 7, "name": "graph (ubuntu-latest)", "conclusion": "failure", "steps": [{"conclusion": "failure"}]}]
+    red = recorded({**GREEN, "conclusion": "failure", "run_attempt": 2}, jobs=failed)
+    assert cc.check(cc.claims("CI run 1 on d52188d: red")[0], red) == []
+
+
+def test_each_claim_prints_the_attempt_of_its_run(monkeypatch, capsys):
+    monkeypatch.setenv("PR_BODY", "CI run 1 on d52188d: green on attempt 2, after the flake C85")
+    monkeypatch.setenv("GITHUB_TOKEN", "t")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
+    monkeypatch.setattr(cc, "api_fetch", lambda repo, token: recorded({**GREEN, "run_attempt": 2}))
+    assert cc.main(["check_claims.py"]) == 0
+    assert "CI run 1 on d52188d: attempt 2" in capsys.readouterr().err
 
 
 def test_a_run_that_cannot_be_read_fails_closed():

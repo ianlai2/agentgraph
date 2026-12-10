@@ -34,12 +34,32 @@ class StepClock:
 
     def __init__(self, start: float = 1_000_000.0) -> None:
         self.now = start
+        self.tick = 0.0  # how far each read moves it: set once a test's decision is made, to let a run end
 
     def __call__(self) -> float:
+        self.now += self.tick
         return self.now
 
     def advance(self, seconds: float) -> None:
         self.now += seconds
+
+
+class Beats:
+    """The heartbeat's sleep, scripted (C85): each call moves `clock` by the time asked plus the next scripted
+    lateness, and records what was asked. After `n` beats it sets `done` and waits until it is cancelled, so
+    no renewal is late because a loaded machine was slow, and a test decides how late each one is."""
+
+    def __init__(self, clock: StepClock, late: tuple[float, ...] = (), n: int | None = None) -> None:
+        self.clock, self.late, self.n = clock, list(late), n
+        self.asked: list[float] = []
+        self.done = threading.Event()
+
+    async def __call__(self, seconds: float) -> None:
+        if self.n is not None and len(self.asked) >= self.n:
+            self.done.set()
+            await asyncio.Event().wait()  # never set: the heartbeat is cancelled when the runner ends
+        self.asked.append(seconds)
+        self.clock.advance(seconds + (self.late.pop(0) if self.late else 0.0))
 
 
 def act(send: list[tuple[str, str]] | None = None, final: str = "", artifacts: dict[str, str] | None = None) -> dict:

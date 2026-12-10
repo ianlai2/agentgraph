@@ -2,25 +2,37 @@
 
 import asyncio
 import threading
-import time
+
+import pytest
 
 from agentgraph.core import Node
 
-from .conftest import FakeClock, FnRunner, act, drive, records
+from .conftest import Beats, FakeClock, FnRunner, StepClock, act, drive, records
+
+
+def _until(event: threading.Event) -> bool:
+    """Wait for an event that a heartbeat, a runner or a scripted beat sets. The 10 s cap only bounds a
+    mutant's run: no test here decides anything by how long a wait took (C85)."""
+    return event.wait(10)
 
 
 def test_long_run_keeps_its_lease_and_runs_once(make_orc):
+    """The heartbeat renews the lease while the runner works, so a second worker never reclaims it. The
+    heartbeat's sleep is scripted on a step clock (C85): six renewals move the clock twice past the lease, and
+    no real time decides whether one was late (C37, C77 flaked on loaded runners)."""
+    clock = StepClock()
+    beats = Beats(clock, n=6)
+
     def slow(inp, ctx):
-        time.sleep(3.0)  # well past the 1.2 s lease (0.3 s flaked on a loaded CI runner, C37; 0.6 s too, C77)
+        _until(beats.done)  # six renewals: 240 s on the clock, twice the 120 s lease
         return act(final="ok")
 
     r = FnRunner(slow)
-    # each renewal must answer before the lease runs out (item E), which leaves 2/3 of a lease: 0.4 s at a
-    # 0.6 s lease was too little on a loaded runner (CI run 48528345327 on 717615e)
-    orc = make_orc([Node("a", r, "", can_finish=True, concurrency=2)], lease_seconds=1.2)
+    orc = make_orc([Node("a", r, "", can_finish=True, concurrency=2)], lease_seconds=120.0, clock=clock, sleep=beats)
     row = drive(orc, "g", "a")
     assert row["status"] == "done"
     assert len(r.calls) == 1
+    assert beats.asked == [40.0] * 6
 
 
 def test_crashed_workers_messages_are_retried(make_orc):
@@ -67,8 +79,6 @@ def test_stale_worker_cannot_complete_reclaimed_work(make_orc):
 
 
 def test_lost_lease_cancels_the_runner(make_orc):
-    from .conftest import StepClock
-
     seen = {}
     running = threading.Event()  # set once the worker holds the lease: the steal must come after it
     clock = StepClock()  # moves only when the test moves it, so the heartbeat cannot renew past the steal
@@ -77,7 +87,7 @@ def test_lost_lease_cancels_the_runner(make_orc):
 
     def waits(inp, ctx):
         running.set()
-        seen["cancelled"] = ctx.cancel.wait(10)  # the cancel is an event: wait on it, not on a clock
+        seen["cancelled"] = _until(ctx.cancel)  # the cancel is an event: wait on it, not on a clock
         noticed.set()
         return act(final="too late")
 
@@ -85,7 +95,7 @@ def test_lost_lease_cancels_the_runner(make_orc):
 
     async def steal(orc, run_id):
         # [flaky-test] C41: a fixed sleep raced the claim on slow CI; the steal then bumped a queued message.
-        assert await asyncio.to_thread(running.wait, 5), "the worker never started"
+        assert await asyncio.to_thread(_until, running), "the worker never started"
         # Another worker reclaims through the real claim path once the lease has expired (verification of
         # 153ff60, item 8). No await between the two lines, so no heartbeat can run in between.
         clock.advance(orc.limits.lease_seconds + 1)
@@ -101,8 +111,8 @@ def test_lost_lease_cancels_the_runner(make_orc):
         try:
             run_id = orc.start_run("g", "a")
             await steal(orc, run_id)
-            # must notice within ~1.5 s, long before shutdown would cancel it anyway
-            seen["noticed_before_shutdown"] = await asyncio.to_thread(noticed.wait, 1.5)
+            # must notice before shutdown would cancel it anyway; the cap is the floor for an event (C85)
+            seen["noticed_before_shutdown"] = await asyncio.to_thread(_until, noticed)
             return run_id
         finally:
             await orc.stop()
@@ -113,31 +123,83 @@ def test_lost_lease_cancels_the_runner(make_orc):
     assert orc.store.db.execute("SELECT status FROM runs WHERE id=?", (run_id,)).fetchone()["status"] != "done"
 
 
+def _failing(times: int | None = None, before=None):
+    """A renewal that raises `times` times (always when None), then renews; `before` runs first each time."""
+    import sqlite3
+
+    calls = []
+
+    def renew(orc):
+        real = orc._renew
+
+        def fails(run_id, fence):
+            calls.append(1)
+            if before is not None:
+                before()
+            if times is None or len(calls) <= times:
+                raise sqlite3.OperationalError("database is locked")
+            return real(run_id, fence)
+
+        orc._renew = fails  # in place before the run: no renewal can slip in ahead of it
+
+    return renew, calls
+
+
+def _heartbeat_errors(orc) -> list[str]:
+    return [r["detail"] or "" for r in orc.store.db.execute("SELECT detail FROM events WHERE kind='heartbeat_error'")]
+
+
+@pytest.mark.parametrize("late, retried", [(39.0, True), (40.0, False)])
+def test_a_failed_renewal_is_retried_only_if_the_retry_lands_before_the_lease_runs_out(make_orc, late, retried):
+    """C85, the late renewal: the claim's lease runs out at 120 s and a renewal comes every 40 s. One that
+    comes `late` seconds late, at 40 + late, and fails, is retried only if the retry, 40 s on (80 + late), still lands
+    before 120 s: 39 s late it is, 40 s late the runner stops. The heartbeat's sleep and clock are scripted,
+    so how late the renewal is decides it, not the machine."""
+    clock = StepClock()
+    seen = {}
+
+    def waits(inp, ctx):
+        seen["cancelled"] = _until(ctx.cancel)
+        clock.tick = 1000.0  # decided: from here time runs, so the lost lease dead-letters and the run ends
+        return act(final="too late")
+
+    orc = make_orc(
+        [Node("a", FnRunner(waits), "", can_finish=True)],
+        lease_seconds=120.0,
+        max_attempts=1,
+        clock=clock,
+        sleep=Beats(clock, late=(late,)),
+    )
+    renew, _ = _failing()
+    renew(orc)
+    row = drive(orc, "g", "a")
+    assert seen["cancelled"] is True
+    assert records(orc, row["id"])[0]["outcome"] == "lease_lost"
+    errors = _heartbeat_errors(orc)
+    assert ["retrying" in e for e in errors] == ([True, False] if retried else [False]), errors
+
+
 def test_a_heartbeat_that_fails_cancels_the_runner_as_lease_lost(make_orc):
     """Steering's review of mailbox-invariants, finding 2: an exception in the heartbeat (a locked database)
     was swallowed by `gather(..., return_exceptions=True)`. The runner kept working with no lease being
     renewed, so another worker could reclaim while it worked. Now it is cancelled, as a lost lease."""
-    import sqlite3
-
+    clock = StepClock()
     seen = {}
 
     def waits(inp, ctx):
-        real = orc.store.own_tx
-
-        def locked():
-            raise sqlite3.OperationalError("database is locked")
-
-        orc.store.own_tx = locked  # every heartbeat from now on fails
-        try:
-            deadline = time.time() + 5
-            while not ctx.cancelled() and time.time() < deadline:
-                time.sleep(0.02)
-            seen["cancelled"] = ctx.cancelled()
-        finally:
-            orc.store.own_tx = real
+        seen["cancelled"] = _until(ctx.cancel)  # the cancel is an event: wait on it, not on a clock
+        clock.tick = 1000.0  # decided: from here time runs, so the lost lease dead-letters and the run ends
         return act(final="too late")
 
-    orc = make_orc([Node("a", FnRunner(waits), "", can_finish=True)], lease_seconds=0.3, max_attempts=1)
+    orc = make_orc(
+        [Node("a", FnRunner(waits), "", can_finish=True)],
+        lease_seconds=120.0,
+        max_attempts=1,
+        clock=clock,
+        sleep=Beats(clock),
+    )
+    renew, _ = _failing()
+    renew(orc)  # every renewal fails: retried at 40 s, given up at 80 s, when the next would land too late
     row = drive(orc, "g", "a")
     assert seen["cancelled"] is True
     assert records(orc, row["id"])[0]["outcome"] == "lease_lost"
@@ -150,25 +212,31 @@ def test_a_heartbeat_whose_error_log_also_fails_still_cancels_the_runner(make_or
     the runner kept working with no lease. Now it cancels first and logs in its own `try`."""
     import sqlite3
 
+    clock = StepClock()
     seen = {}
 
     def waits(inp, ctx):
-        real_tx, real_log = orc.store.own_tx, orc.store.log
-
-        def locked(*a, **k):
-            raise sqlite3.OperationalError("database is locked")
-
-        orc.store.own_tx = orc.store.log = locked  # the renewal and the error log both fail
-        try:
-            deadline = time.time() + 3
-            while not ctx.cancelled() and time.time() < deadline:
-                time.sleep(0.02)
-            seen["cancelled"] = ctx.cancelled()
-        finally:
-            orc.store.own_tx, orc.store.log = real_tx, real_log
+        seen["cancelled"] = _until(ctx.cancel)
+        clock.tick = 1000.0  # decided: from here time runs, so the lost lease dead-letters and the run ends
         return act(final="too late")
 
-    orc = make_orc([Node("a", FnRunner(waits), "", can_finish=True)], lease_seconds=0.3, max_attempts=1)
+    orc = make_orc(
+        [Node("a", FnRunner(waits), "", can_finish=True)],
+        lease_seconds=120.0,
+        max_attempts=1,
+        clock=clock,
+        sleep=Beats(clock),
+    )
+    real_log = orc.store.log
+
+    def log(run_id, agent, kind, detail=""):
+        if kind == "heartbeat_error":
+            raise sqlite3.OperationalError("database is locked")
+        return real_log(run_id, agent, kind, detail)
+
+    orc.store.log = log  # the error log fails, the rest of the run's log works
+    renew, _ = _failing()
+    renew(orc)
     row = drive(orc, "g", "a")
     assert seen["cancelled"] is True
     assert records(orc, row["id"])[0]["outcome"] == "lease_lost"
@@ -180,102 +248,83 @@ def test_one_failed_renewal_while_the_lease_is_still_valid_does_not_cancel(make_
     """Steering's verification of 153ff60, item 2: one failed renewal cancelled a runner whose lease was still
     valid, and spent an attempt. Now a renewal that raises is retried while the next one can still land
     before the lease expires."""
-    import sqlite3
-
+    clock = StepClock()
+    beats = Beats(clock, n=4)
     seen = {}
 
     def waits(inp, ctx):
-        real = orc.store.own_tx
-        failed = []
-
-        def once():
-            if not failed:
-                failed.append(1)
-                raise sqlite3.OperationalError("database is locked")
-            return real()
-
-        orc.store.own_tx = once  # the next renewal fails, the ones after it work
-        try:
-            deadline = time.time() + 1.5  # several renewals of a 0.9 s lease
-            while not ctx.cancelled() and time.time() < deadline:
-                time.sleep(0.02)
-            seen["cancelled"] = ctx.cancelled()
-            seen["failed"] = bool(failed)
-        finally:
-            orc.store.own_tx = real
+        _until(beats.done)  # the failed renewal at 40 s, then renewals at 80, 120 and 160 s
+        seen["cancelled"] = ctx.cancelled()
         return act(final="done")
 
-    orc = make_orc([Node("a", FnRunner(waits), "", can_finish=True)], lease_seconds=0.9, max_attempts=1)
+    orc = make_orc(
+        [Node("a", FnRunner(waits), "", can_finish=True)],
+        lease_seconds=120.0,
+        max_attempts=1,
+        clock=clock,
+        sleep=beats,
+    )
+    renew, calls = _failing(times=1)
+    renew(orc)
     row = drive(orc, "g", "a")
-    assert seen == {"cancelled": False, "failed": True}
+    assert seen == {"cancelled": False} and len(calls) == 4
     assert row["status"] == "done"
-    assert [r["outcome"] for r in records(orc, row["id"])] == ["ok"]  # one call, no attempt spent on a retry
+    assert [r["outcome"] for r in records(orc, row["id"])] == ["ok"]
 
 
 def test_a_renewal_that_blocks_past_the_lease_and_then_fails_cancels(make_orc):
     """Steering's re-verification of 9c7b703, item 1: the heartbeat read the clock before the renewal, which can
     block for SQLite's 5 s busy timeout. A renewal that failed after the lease ran out was then retried, on the
     stale time, and the runner worked on with no lease. The clock is read after the renewal returns now."""
-    import sqlite3
-
-    from .conftest import StepClock
-
     clock = StepClock()
     seen = {}
 
     def waits(inp, ctx):
-        real = orc.store.own_tx
-        failed = []
-
-        def blocks_then_fails():
-            if not failed:
-                failed.append(1)
-                clock.advance(orc.limits.lease_seconds + 1)  # blocked on the lock past the lease, then failed
-                raise sqlite3.OperationalError("database is locked")
-            return real()
-
-        orc.store.own_tx = blocks_then_fails
-        try:
-            deadline = time.time() + 2
-            while not ctx.cancelled() and time.time() < deadline:
-                time.sleep(0.02)
-            seen["cancelled"] = ctx.cancelled()
-        finally:
-            orc.store.own_tx = real
+        seen["cancelled"] = _until(ctx.cancel)
+        clock.tick = 1000.0  # decided: from here time runs, so the lost lease dead-letters and the run ends
         return act(final="too late")
 
-    orc = make_orc([Node("a", FnRunner(waits), "", can_finish=True)], lease_seconds=0.9, max_attempts=1, clock=clock)
+    orc = make_orc(
+        [Node("a", FnRunner(waits), "", can_finish=True)],
+        lease_seconds=120.0,
+        max_attempts=1,
+        clock=clock,
+        sleep=Beats(clock),
+    )
+    # blocked on the lock past the lease, then failed; the renewals after it would work
+    renew, _ = _failing(times=1, before=lambda: clock.advance(orc.limits.lease_seconds + 1) if not seen else None)
+    renew(orc)
     row = drive(orc, "g", "a")
     assert seen["cancelled"] is True
     assert records(orc, row["id"])[0]["outcome"] == "lease_lost"
     # cancelled at that failure, not retried once more on the stale time (the renewal's deadline, item E,
     # would catch the retry, which hid this check: CI run 48519835156 on d29ae32)
-    details = [r["detail"] for r in orc.store.db.execute("SELECT detail FROM events WHERE kind='heartbeat_error'")]
-    assert not any("retrying" in (d or "") for d in details), details
+    details = _heartbeat_errors(orc)
+    assert not any("retrying" in d for d in details), details
 
 
 def test_the_renewal_runs_off_the_event_loop(make_orc):
     """Steering's re-verification of 9c7b703, item 2: the renewal is synchronous SQLite, which can block for the
     busy timeout; on the event loop it stalled every other worker. It runs in a thread now."""
+    clock = StepClock()
     threads = []
+    renewed = threading.Event()
 
     def waits(inp, ctx):
-        real = orc.store.own_tx
-
-        def spy():
-            threads.append(threading.current_thread() is threading.main_thread())
-            return real()
-
-        orc.store.own_tx = spy
-        try:
-            deadline = time.time() + 1
-            while not threads and time.time() < deadline:
-                time.sleep(0.02)
-        finally:
-            orc.store.own_tx = real
+        _until(renewed)
         return act(final="ok")
 
-    orc = make_orc([Node("a", FnRunner(waits), "", can_finish=True)], lease_seconds=0.3)
+    orc = make_orc(
+        [Node("a", FnRunner(waits), "", can_finish=True)], lease_seconds=120.0, clock=clock, sleep=Beats(clock, n=1)
+    )
+    real = orc._renew
+
+    def spy(run_id, fence):
+        threads.append(threading.current_thread() is threading.main_thread())
+        renewed.set()
+        return real(run_id, fence)
+
+    orc._renew = spy
     assert drive(orc, "g", "a")["status"] == "done"
     assert threads and not any(threads), "a renewal ran on the event loop's thread"
 
@@ -284,28 +333,34 @@ def test_a_renewal_that_never_returns_cancels_the_runner_when_the_lease_runs_out
     """Item E, lease renewal without a deadline: the heartbeat awaited its renewal however long it took, so a
     renewal stuck on the database kept the runner working past its lease, beside the worker that reclaimed
     the message. The renewal now has the lease's remaining time; past it, the runner stops as lease_lost.
+    The first renewal is scripted to start 0.1 s before the lease runs out, so its deadline is that 0.1 s.
     Cannot observe: the stuck renewal's thread, which ends only when the database answers."""
-    import threading
-
+    clock = StepClock()
     release = threading.Event()
     seen = {}
 
     def waits(inp, ctx):
-        real = orc.store.own_tx
-
-        def hangs():
-            release.wait()  # the database never answers while the runner works
-            return real()
-
-        orc.store.own_tx = hangs
         try:
             seen["cancelled"] = ctx.cancel.wait()  # set by the heartbeat, or by stop() if it never is
         finally:
-            orc.store.own_tx = real
             release.set()
+            clock.tick = 1000.0  # decided: from here time runs, so the run ends
         return act(final="too late")
 
-    orc = make_orc([Node("a", FnRunner(waits), "", can_finish=True)], lease_seconds=0.9, max_attempts=1)
+    orc = make_orc(
+        [Node("a", FnRunner(waits), "", can_finish=True)],
+        lease_seconds=120.0,
+        max_attempts=1,
+        clock=clock,
+        sleep=Beats(clock, late=(79.9,), n=1),
+    )
+    real = orc._renew
+
+    def hangs(run_id, fence):
+        release.wait()  # the database never answers while the runner works
+        return real(run_id, fence)
+
+    orc._renew = hangs
     row = drive(orc, "g", "a")
     assert seen["cancelled"] is True
     assert records(orc, row["id"])[0]["outcome"] == "lease_lost"

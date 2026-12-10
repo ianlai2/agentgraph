@@ -153,6 +153,14 @@ The job runner SHALL run a declared command (for example a training or eval scri
 - **WHEN** it finishes
 - **THEN** a runner error is raised with the exit code and the redacted end of stderr, and the message is retried per policy
 
+
+### Requirement: A job node needs the full opt-in
+A job node SHALL count as running agent-written code, since its command runs in a directory an agent may have written, and SHALL need the full opt-in.
+
+#### Scenario: A job without the opt-in is refused
+- **GIVEN** a graph with a job node running `python train.py`
+- **WHEN** it is loaded without `--allow-full`
+- **THEN** loading fails, naming the node and `--allow-full`
 ### Requirement: Orphaned jobs are killed before a retry
 A job left running by a crashed worker SHALL be killed before the retry starts it again, only when the live process is provably the recorded job: same start time, and the same command line (Linux) or image path (Windows). The process SHALL be held through a pidfd or handle from the check through the kill, and on Linux its leader stopped before its group is killed. A process whose identity can't be checked SHALL NOT be killed; its record is dropped with a warning.
 

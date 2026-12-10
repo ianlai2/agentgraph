@@ -49,16 +49,44 @@ def _git(repo: Path, *args: str) -> str:
     return res.stdout.strip()
 
 
+def _mode(mode: int, writable: bool) -> int:
+    return mode | stat.S_IWUSR if writable else mode & ~(stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH)
+
+
+def _link_dir(path: Path) -> bool:
+    """A directory link or a junction: `os.walk` descends into a junction, which `islink` does not see."""
+    st = os.lstat(path)
+    return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+
 def _set_writable(root: Path, writable: bool) -> None:
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [d for d in dirnames if d != ".git"]
+    """Change the checkout's own files only: never a file with a name elsewhere, nor one reached through a
+    link or a junction (checklist item 29). Where the system allows it (POSIX), each file is opened without
+    following a link and checked and changed through that one descriptor, so a file swapped for a link
+    between the check and the change is not followed (codex round 8, row 3)."""
+    if sys.platform != "win32":
+        for _top, dirnames, filenames, top_fd in os.fwalk(root):  # follows no directory link, race-checked
+            dirnames[:] = [d for d in dirnames if d != ".git"]
+            for name in filenames:
+                try:
+                    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=top_fd)
+                except OSError:
+                    continue  # a link (refused unfollowed), or a file that cannot be opened: left as it is
+                try:
+                    st = os.fstat(fd)
+                    if stat.S_ISREG(st.st_mode) and st.st_nlink == 1:
+                        os.fchmod(fd, _mode(st.st_mode, writable))
+                finally:
+                    os.close(fd)
+        return
+    for dirpath, dirnames, filenames in os.walk(root):  # Windows: no descriptor-based change (a gap line)
+        dirnames[:] = [d for d in dirnames if d != ".git" and not _link_dir(Path(dirpath, d))]
         for name in filenames:
             p = Path(dirpath, name)
             st = os.lstat(p)
             if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:  # a link, or a file with a name elsewhere:
                 continue  # changing it would change a file outside the checkout (checklist item 29)
-            mode = st.st_mode
-            p.chmod(mode | stat.S_IWUSR if writable else mode & ~(stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH))
+            p.chmod(_mode(st.st_mode, writable))
 
 
 def _strip_agent_config(root: Path) -> None:

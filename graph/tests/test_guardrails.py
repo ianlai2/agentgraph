@@ -119,19 +119,15 @@ REAL_TIME: dict[str, dict[str, int]] = {
     "tests/cli/test_serve.py": {"clock": 4, "poll": 1},  # a real `graph serve` process: polls until it answers
     "tests/core/conftest.py": {"clock": 1, "timed-wait": 1},  # `drive`: the deadline for a run to end
     "tests/core/test_budgets.py": {"poll": 1},
-    "tests/core/test_cancel.py": {"poll": 1, "sleep": 2, "timed-wait": 1},
+    "tests/core/test_cancel.py": {"timed-wait": 1},  # C85 sweep: the heartbeat is scripted; one capped event wait
     "tests/core/test_control.py": {"poll": 1, "sleep": 1, "timed-wait": 2},
     "tests/core/test_human_gate.py": {"sleep": 1},
     "tests/core/test_idempotency.py": {"poll": 1, "sleep": 1},
-    "tests/core/test_leases.py": {
-        "clock": 10,
-        "poll": 5,
-        "sleep": 1,
-        "timed-wait": 2,
-    },  # leases expire in real time; each wait is past a lease, not a race
+    # the heartbeat's sleep and clock are scripted (C85): what is left is `_until`, one capped wait on an event,
+    # and the crashed-worker test's wait for its run to end
+    "tests/core/test_leases.py": {"timed-wait": 2},
     "tests/core/test_retry.py": {"clock": 1, "timed-wait": 1},
     "tests/core/test_run_records.py": {"sleep": 3, "timed-wait": 3},
-    "tests/core/test_stall.py": {"sleep": 1},
     "tests/fakes/replay.py": {"sleep": 1},  # fake CLIs: their own timing is what the runner tests observe
     "tests/fakes/spawner.py": {"sleep": 1},  # fake CLIs: their own timing is what the runner tests observe
     "tests/runners/test_job.py": {"clock": 2, "sleep": 2, "timed-wait": 2},  # real processes and GPU-hours by wall time

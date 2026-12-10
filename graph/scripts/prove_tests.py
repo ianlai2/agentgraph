@@ -1434,6 +1434,16 @@ MUTANTS += [
         "tests/core/test_leases.py::test_one_failed_renewal_while_the_lease_is_still_valid_does_not_cancel",
         [(ORC, "if t + every < valid_until:", "if False:")],
     ),
+    Mutant(  # C85: a failed renewal retried while the retry would land after the lease ran out
+        "a-failed-renewal-retried-past-the-lease",
+        "tests/core/test_leases.py::test_a_failed_renewal_is_retried_only_if_the_retry_lands_before_the_lease_runs_out",
+        [(ORC, "if t + every < valid_until:", "if t < valid_until:")],
+    ),
+    Mutant(  # C85: a heartbeat that renews late, still inside the lease, so no real-time test could see it
+        "the-heartbeat-renews-late",
+        "tests/core/test_leases.py::test_long_run_keeps_its_lease_and_runs_once",
+        [(ORC, "every = self.limits.lease_seconds / 3", "every = self.limits.lease_seconds / 2")],
+    ),
     Mutant(
         "mbx-restart-gives-back-the-crashed-attempt",
         "tests/core/test_mailbox_invariants.py::test_a_completion_from_before_a_restart_is_applied_at_most_once",
@@ -1602,10 +1612,56 @@ MUTANTS += [
         [
             (
                 "agentgraph/runners/worktree.py",
+                "                    if stat.S_ISREG(st.st_mode) and st.st_nlink == 1:",
+                "                    if True:",
+            )
+        ],
+    ),
+    Mutant(  # the same check on Windows, which changes modes by name
+        "set-writable-follows-links-on-windows",
+        "tests/runners/test_worktree.py::test_marking_a_checkout_read_only_never_changes_a_file_outside_it",
+        [
+            (
+                "agentgraph/runners/worktree.py",
                 "            if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:  # a link, or a file",
                 "            if False:  # a link, or a file",
             )
         ],
+        platform="win32",
+    ),
+    Mutant(  # codex round 8, row 3: the file is opened through a link
+        "set-writable-opens-through-a-link",
+        "tests/runners/test_worktree.py::test_marking_a_checkout_read_only_never_changes_a_file_outside_it",
+        [
+            (
+                "agentgraph/runners/worktree.py",
+                "os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK",
+                "os.O_RDONLY | os.O_NONBLOCK",
+            )
+        ],
+    ),
+    Mutant(  # codex round 8, row 3: checked through the descriptor, changed by name
+        "set-writable-changes-by-name-after-the-check",
+        "tests/runners/test_worktree.py::test_a_file_swapped_for_a_link_mid_walk_is_never_changed_through_it",
+        [
+            (
+                "agentgraph/runners/worktree.py",
+                "os.fchmod(fd, _mode(st.st_mode, writable))",
+                "Path(_top, name).chmod(_mode(st.st_mode, writable))",
+            )
+        ],
+    ),
+    Mutant(  # codex round 8, row 3: os.walk enters a junction
+        "set-writable-enters-a-junction",
+        "tests/runners/test_worktree.py::test_the_walk_never_enters_a_junction",
+        [
+            (
+                "agentgraph/runners/worktree.py",
+                'd != ".git" and not _link_dir(Path(dirpath, d))]',
+                'd != ".git"]',
+            )
+        ],
+        platform="win32",
     ),
     Mutant(  # item E, the lock age: a slow holder's lock broken by its age
         "a-live-holders-lock-is-broken-by-age",
@@ -1682,8 +1738,8 @@ MUTANTS += [
         [
             (
                 ORC,
-                '"stalled",\n                        f"no pending messages',
-                '"failed",\n                        f"no pending messages',
+                '"stalled",\n                    f"no pending messages',
+                '"failed",\n                    f"no pending messages',
             )
         ],
     ),
@@ -2429,8 +2485,8 @@ MUTANTS += [
         [
             (
                 "agentgraph/runners/job.py",
-                "            remove_file(rec_path)\n        if self.gpus and not charge(final=True):",
-                "            rec_path.unlink(missing_ok=True)\n        if self.gpus and not charge(final=True):",
+                "            remove_file(rec_path)\n            # codex round 7, row 7",
+                "            rec_path.unlink(missing_ok=True)\n            # codex round 7, row 7",
             ),
         ],
     ),
@@ -2656,8 +2712,8 @@ MUTANTS += [
         [
             (
                 "agentgraph/runners/job.py",
-                "        if self.gpus and not charge(final=True):  #",
-                "        if self.gpus and not charge(final=True) and False:  #",
+                "            if self.gpus and not charge(final=True):",
+                "            if self.gpus and not charge(final=True) and False:",
             )
         ],
     ),
@@ -2686,6 +2742,211 @@ MUTANTS += [
                 "agentgraph/runners/cli_specs.py",
                 'if word.casefold() in INLINE_FLAGS or word == "-":',
                 "if word.casefold() in INLINE_FLAGS:",
+            )
+        ],
+    ),
+    Mutant(
+        "an-interpreter-with-nothing-to-run-passes",
+        "tests/runners/test_containment.py::test_an_interpreter_invocation_with_nothing_to_run_is_refused",
+        [
+            (
+                "agentgraph/runners/cli_specs.py",
+                "    return NOTHING_TO_RUN  # codex round 8, row 4",
+                "    return None  # codex round 8, row 4",
+            )
+        ],
+    ),
+    Mutant(
+        "the-generated-rules-miss-nothing-to-run",
+        "tests/runners/test_containment.py::test_a_scoped_interpreter_rule_stays_scoped_whatever_follows_it",
+        [
+            (
+                "agentgraph/runners/cli_specs.py",
+                "    return NOTHING_TO_RUN  # codex round 8, row 4",
+                "    return None  # codex round 8, row 4",
+            )
+        ],
+    ),
+    Mutant(
+        "the-interpreter-runs-what-a-rule-let-follow",
+        "tests/runners/test_containment.py::test_an_accepted_python_rule_never_runs_inline_code_in_the_real_interpreter",
+        [
+            (
+                "agentgraph/runners/cli_specs.py",
+                "    return NOTHING_TO_RUN  # codex round 8, row 4",
+                "    return None  # codex round 8, row 4",
+            )
+        ],
+    ),
+    Mutant(
+        "a-module-flag-with-no-module-passes",
+        "tests/runners/test_containment.py::test_an_interpreter_invocation_with_nothing_to_run_is_refused",
+        [
+            (
+                "agentgraph/runners/cli_specs.py",
+                "return None if next(words, None) is not None else NOTHING_TO_RUN  # the module takes the rest",
+                "return None  # the module takes the rest",
+            )
+        ],
+    ),
+    Mutant(
+        "a-bundled-module-flag-with-no-module-passes",
+        "tests/runners/test_containment.py::test_an_interpreter_invocation_with_nothing_to_run_is_refused",
+        [
+            (
+                "agentgraph/runners/cli_specs.py",
+                "return None if k < len(word) - 1 or next(words, None) is not None else NOTHING_TO_RUN",
+                "return None",
+            )
+        ],
+    ),
+    Mutant(
+        "a-job-runs-agent-code-without-the-opt-in",
+        "tests/runners/test_permissions.py::test_running_agent_written_code_needs_the_opt_in",
+        [("agentgraph/runners/job.py", "    runs_agent_code = True", "    runs_agent_code = False")],
+    ),
+    # Steering's step 2, accepted: the gate and mailbox mutants, proven on Windows too (same edits)
+    Mutant(
+        "gate-result-from-the-agent-on-windows",
+        "tests/runners/test_handoff.py::test_verifier_runs_the_test_gate_itself_and_shows_the_agent",
+        [(HANDOFF_, '"gate_result": gate,', '"gate_result": "pass",')],
+        platform="win32",
+    ),
+    Mutant(
+        "gate-sees-the-real-home-on-windows",
+        "tests/runners/test_handoff.py::test_the_test_gate_runs_with_a_throwaway_home",
+        [("agentgraph/runners/handoff.py", "env=gate_env(home),", "env=child_env(),")],
+        platform="win32",
+    ),
+    Mutant(
+        "gate-keeps-homedrive-on-windows",
+        "tests/runners/test_handoff.py::test_the_test_gate_runs_with_a_throwaway_home",
+        [("agentgraph/runners/handoff.py", "if k not in GATE_DROPS and", "if")],
+        platform="win32",
+    ),
+    Mutant(
+        "gate-misses-cli-config-dirs-on-windows",
+        "tests/runners/test_handoff.py::test_the_test_gate_runs_with_a_throwaway_home",
+        [
+            (
+                "agentgraph/runners/handoff.py",
+                '    "CLAUDE_CONFIG_DIR", "CODEX_HOME", "GEMINI_CLI_HOME", "OPENCODE_CONFIG_DIR",\n',
+                "",
+            )
+        ],
+        platform="win32",
+    ),
+    Mutant(
+        "gate-shares-the-agents-checkout-on-windows",
+        "tests/runners/test_handoff.py::test_the_gate_cannot_change_what_the_agent_reviews",
+        [
+            (
+                "agentgraph/runners/handoff.py",
+                "        if self.test_command:  # in its own checkout",
+                "        path = repo.verifier(sha)\n        if self.test_command:  # in its own checkout",
+            ),
+            (
+                "agentgraph/runners/handoff.py",
+                "gate, code, report = self._gate(repo.verifier(sha, strip=False), ctx)",
+                "gate, code, report = self._gate(path, ctx)",
+            ),
+            (
+                "agentgraph/runners/handoff.py",
+                "        inp = dataclasses.replace(inp, artifacts=shown)\n        path = repo.verifier(sha)\n",
+                "        inp = dataclasses.replace(inp, artifacts=shown)\n",
+            ),
+        ],
+        platform="win32",
+    ),
+    Mutant(
+        "gate-keeps-other-xdg-vars-on-windows",
+        "tests/runners/test_handoff.py::test_the_gate_drops_every_other_xdg_variable",
+        [(HANDOFF_, ' and not k.startswith("XDG_")}', "}")],
+        platform="win32",
+    ),
+    Mutant(
+        "gate-output-shown-unlabelled-on-windows",
+        "tests/runners/test_handoff.py::test_the_gate_output_reaches_the_verifier_as_data_with_the_exit_code_from_code",
+        [
+            ("agentgraph/runners/handoff.py", "nexit {code}\\n{GATE_OUTPUT_LABEL}\\n{redact", "nexit {code}\\n{redact"),
+            ("agentgraph/runners/handoff.py", "checked out in your workdir.{said}", "checked out in your workdir."),
+        ],
+        platform="win32",
+    ),
+    Mutant(
+        "gate-runs-in-the-implementers-worktree-on-windows",
+        "tests/test_gate_reads.py::test_no_gate_reads_what_the_implementer_can_write",
+        [(HANDOFF_, "self._gate(repo.verifier(sha, strip=False), ctx)", "self._gate(repo.base / self.change_id, ctx)")],
+        platform="win32",
+    ),
+    Mutant(
+        "heartbeat-reads-the-clock-before-the-renewal-on-windows",
+        "tests/core/test_leases.py::test_a_renewal_that_blocks_past_the_lease_and_then_fails_cancels",
+        [(ORC, "                t = self.clock()  # after the call", "                t = started  # after the call")],
+        platform="win32",
+    ),
+    Mutant(
+        "heartbeat-renews-on-the-event-loop-on-windows",
+        "tests/core/test_leases.py::test_the_renewal_runs_off_the_event_loop",
+        [
+            (
+                ORC,
+                "asyncio.to_thread(self._renew, run_id, fence), max(",
+                "asyncio.sleep(0, self._renew(run_id, fence)), max(",
+            )
+        ],
+        platform="win32",
+    ),
+    Mutant(
+        "a-lost-log-line-is-silent-on-windows",
+        "tests/core/test_leases.py::test_a_heartbeat_whose_error_log_also_fails_still_cancels_the_runner",
+        [
+            (
+                ORC,
+                '            print(f"agentgraph: could not log {kind}',
+                '            return\n            print(f"agentgraph: could not log {kind}',
+            )
+        ],
+        platform="win32",
+    ),
+    Mutant(
+        "a-claim-dead-lettered-run-does-not-end-stalled-on-windows",
+        "tests/core/test_retry.py::test_a_run_dead_lettered_on_the_claim_path_ends_stalled",
+        [
+            (
+                ORC,
+                '"stalled",\n                    f"no pending messages',
+                '"failed",\n                    f"no pending messages',
+            )
+        ],
+        platform="win32",
+    ),
+    Mutant(
+        "notify-misses-the-human-gates-end-on-windows",
+        "tests/test_notify.py::test_a_run_ended_at_the_human_gate_sends_its_completion_notice",
+        [
+            (
+                "agentgraph/notify.py",
+                "e.agent IN ('orchestrator', ?)",
+                "e.agent IN ('orchestrator', ?) AND e.agent='orchestrator'",
+            )
+        ],
+        platform="win32",
+    ),
+    Mutant(
+        "notify-publishes-an-accepted-run-like-any-end-on-windows",
+        "tests/test_notify.py::test_a_run_ended_at_the_human_gate_sends_its_completion_notice",
+        [("agentgraph/notify.py", "                if kind == ACCEPTED:", "                if False:")],
+        platform="win32",
+    ),
+    Mutant(  # codex round 8, row 7
+        "a-failed-backend-skips-the-last-charge",
+        "tests/runners/test_job.py::test_a_job_whose_backend_fails_still_charges_what_it_used",
+        [
+            (
+                "agentgraph/runners/job.py",
+                "            remove_file(rec_path)\n            # codex round 7, row 7",
+                "            remove_file(rec_path)\n        if True:\n            # codex round 7, row 7",
             )
         ],
     ),

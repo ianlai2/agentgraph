@@ -327,7 +327,7 @@ class Orchestrator:
         every = self.limits.lease_seconds / 3
         valid_until = until  # when the lease from the claim, or the last renewal that worked, runs out
         while True:
-            await asyncio.sleep(every)
+            await self.limits.sleep(every)
             started = self.clock()
             try:  # in a thread: SQLite can block for its busy timeout (re-verification of 9c7b703, item 2)
                 renewed, ended = await asyncio.wait_for(  # never past the lease it renews (item E)
@@ -764,27 +764,31 @@ class Orchestrator:
         """Wake agents with expired leases; fail runs that went quiet without finishing."""
         while True:
             await asyncio.sleep(self.limits.poll_seconds)
-            now = self.clock()
-            for r in self.store.db.execute(
-                "SELECT DISTINCT recipient FROM messages WHERE status='leased' AND lease_until<?", (now,)
-            ):
-                if r["recipient"] in self._wake:
-                    self._wake[r["recipient"]].set()
-            for rid, ev in self._done.items():
-                st = self._status(rid)
-                if st and st not in LIVE:
-                    ev.set()
-            for run in self.store.db.execute("SELECT id, updated FROM runs WHERE status='running'").fetchall():
-                live = self.store.db.execute(
-                    "SELECT COUNT(*) c FROM messages WHERE run_id=? AND status IN ('queued','leased')", (run["id"],)
+            self._watch_once()
+
+    def _watch_once(self) -> None:
+        """One pass of the watchdog, on the orchestrator's clock: tests call it after moving the clock."""
+        now = self.clock()
+        for r in self.store.db.execute(
+            "SELECT DISTINCT recipient FROM messages WHERE status='leased' AND lease_until<?", (now,)
+        ):
+            if r["recipient"] in self._wake:
+                self._wake[r["recipient"]].set()
+        for rid, ev in self._done.items():
+            st = self._status(rid)
+            if st and st not in LIVE:
+                ev.set()
+        for run in self.store.db.execute("SELECT id, updated FROM runs WHERE status='running'").fetchall():
+            live = self.store.db.execute(
+                "SELECT COUNT(*) c FROM messages WHERE run_id=? AND status IN ('queued','leased')", (run["id"],)
+            ).fetchone()["c"]
+            if not live and now - run["updated"] > self.limits.stall_seconds:
+                dead = self.store.db.execute(
+                    "SELECT COUNT(*) c FROM messages WHERE run_id=? AND status='dead'", (run["id"],)
                 ).fetchone()["c"]
-                if not live and now - run["updated"] > self.limits.stall_seconds:
-                    dead = self.store.db.execute(
-                        "SELECT COUNT(*) c FROM messages WHERE run_id=? AND status='dead'", (run["id"],)
-                    ).fetchone()["c"]
-                    self._finish(
-                        run["id"],
-                        "stalled",
-                        f"no pending messages and no final answer ({dead} dead-lettered);"
-                        " send an instruction from the console to revive it",
-                    )
+                self._finish(
+                    run["id"],
+                    "stalled",
+                    f"no pending messages and no final answer ({dead} dead-lettered);"
+                    " send an instruction from the console to revive it",
+                )

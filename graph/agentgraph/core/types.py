@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -215,3 +216,6 @@ class Limits:
     allow_unprobed: bool = False  # permits edit/full on a CLI whose flags have no probe evidence
     dogfood: bool = False  # agentgraph's own dogfood: a gate not isolated is accepted as such (needs allow_full)
     clock: Callable[[], float] = time.time  # injectable for tests
+    # How the heartbeat waits between renewals; injectable with `clock`, so a test decides when a renewal is
+    # late instead of a loaded machine (C37, C77, C85)
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
