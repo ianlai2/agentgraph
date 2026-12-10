@@ -5,7 +5,9 @@
         --workdir /tmp/toy --goal "..." --entry coordinator --allow-same-vendor --allow-full --max-calls 8 ...
 
 Every agent runs `claude-cli:sonnet` unless TOY_<AGENT>=<runner spec> says otherwise (for example
-TOY_VERIFIER=codex-cli:<model> for a cross-vendor verifier). The implementer works in a worktree on
+TOY_VERIFIER=codex-cli:<model> for a cross-vendor verifier). With every agent on one vendor's models,
+`--allow-same-vendor` lets it start, but the verifier's pass counts only as "inconclusive (same vendor)"
+and the run ends `inconclusive`, not `done`. The implementer works in a worktree on
 branch `toy-change` and its changes are committed by code; the verifier gets a read-only checkout of
 that commit, where code runs the tests first and shows the agent the result.
 

@@ -30,7 +30,7 @@ from agentgraph.core.types import (
     RunResult,
 )
 
-from .cli_specs import SPECS, build, valid_session
+from .cli_specs import SPECS, build, valid_session, vendor_of_model
 from .env import child_env, redact
 from .procs import DEFAULT_CAP, ProcResult, run_tree
 
@@ -189,7 +189,14 @@ class HeadlessRunner:
             raise ValueError(f"unknown CLI runner {cli!r}; known: {sorted(SPECS)}")
         self.spec = SPECS[cli]
         self.name = cli
-        self.vendor = self.spec.vendor
+        # The vendor of the pinned model, never of the CLI (the user's item 9); None when it cannot be told,
+        # and the vendor gate then refuses this runner as an implementer or a checker.
+        self.vendor: str | None = vendor_of_model(model)
+        self.vendor_why = (
+            f"it runs {cli} with no pinned model (use {cli}:<model>)"
+            if not model
+            else f"its model {model!r} is from no vendor agentgraph knows, or its prefix contradicts its name"
+        )
         self.model = model
         self.permission = permission
         self.timeout = timeout

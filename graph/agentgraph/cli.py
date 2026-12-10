@@ -374,7 +374,12 @@ def parser() -> argparse.ArgumentParser:
         p.add_argument(
             "--mode", choices=sorted(GRAPHS), help="scripted or live demo graph (default: AGENTGRAPH_MODE or scripted)"
         )
-        p.add_argument("--allow-same-vendor", action="store_true", help="let a verifier share its implementer's vendor")
+        p.add_argument(
+            "--allow-same-vendor",
+            action="store_true",
+            help="let a verifier, judge or auditor share its implementer's vendor; its pass then counts only "
+            "as 'inconclusive (same vendor)' and the run ends inconclusive",
+        )
         p.add_argument("--allow-full", action="store_true", help="permit agents with full permission")
         p.add_argument(
             "--allow-unprobed",

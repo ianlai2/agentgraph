@@ -216,3 +216,46 @@ def test_a_run_that_ended_without_a_test_gate_has_no_pass_mark(store, ntfy):
     run_for(Notifier(store.path, "t", server=url, interval=0.05), 0.5, during=log)
     (body,) = [g["body"] for g in got]
     assert "white_check_mark" not in body["tags"] and "no test gate" in body["title"]
+
+
+def test_a_run_that_ended_on_a_same_vendor_verdict_is_published_without_a_pass_mark(store, ntfy):
+    """Vendor from the model (C): a run whose last verdict came from a same-vendor checker ends `inconclusive`.
+    It is still published, at the priority of a run that needs a look, and never reads as a pass."""
+    url, got = ntfy
+    rid = Control(store).start_run("ship it", "planner")
+    log = lambda: store.log(rid, "orchestrator", "inconclusive", "[inconclusive: same vendor] shipped")  # noqa: E731
+    run_for(Notifier(store.path, "t", server=url, interval=0.05), 0.5, during=log)
+    (body,) = [g["body"] for g in got]
+    assert "white_check_mark" not in body["tags"] and "same vendor" in body["title"]
+    assert body["priority"] == 4
+
+
+@pytest.mark.parametrize("status", ["done", "failed", "stalled", "inconclusive"])
+def test_every_way_a_run_ends_is_published(store, ntfy, status):
+    """C66: a new end status (`inconclusive`) was added without notify hearing of it. Notify and the console
+    now read the end statuses from the orchestrator's one list, and the orchestrator ends a run with no other."""
+    from agentgraph.console import server
+    from agentgraph.core import orchestrator
+
+    assert status in orchestrator.RUN_ENDS
+    url, got = ntfy
+    rid = Control(store).start_run("ship it", "planner")
+    log = lambda: store.log(rid, "orchestrator", status, "the end")  # noqa: E731
+    run_for(Notifier(store.path, "t", server=url, interval=0.05), 0.5, during=log)
+    assert len(got) == 1
+    assert f".{status}{{" in server.PAGE or f".{status}," in server.PAGE
+
+
+def test_the_orchestrator_ends_a_run_only_with_a_listed_status():
+    import ast
+    import inspect
+
+    from agentgraph.core import orchestrator
+
+    tree = ast.parse(inspect.getsource(orchestrator))
+    used = {
+        c.args[1].value
+        for c in ast.walk(tree)
+        if isinstance(c, ast.Call) and getattr(c.func, "attr", "") == "_finish" and isinstance(c.args[1], ast.Constant)
+    }
+    assert used and used <= set(orchestrator.RUN_ENDS), used

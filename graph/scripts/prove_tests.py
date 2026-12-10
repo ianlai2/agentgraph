@@ -202,7 +202,96 @@ MUTANTS = [
     Mutant(
         "no-vendor-gate",
         "tests/core/test_vendor_gate.py::test_same_vendor_verifier_refused",
-        [(ORC, "if vendor[v.name] is not None and vendor[v.name] == vendor[i.name]:", "if False:")],
+        [(ORC, "    for c, i in same_vendor_pairs(nodes):\n        raise", "    for c, i in []:\n        raise")],
+    ),
+    Mutant(
+        "vendor-from-the-cli",
+        "tests/runners/test_vendor_from_model.py::test_the_same_cli_with_models_of_different_vendors_passes",
+        [(HEADLESS_, "self.vendor: str | None = vendor_of_model(model)", "self.vendor: str | None = self.spec.vendor")],
+    ),
+    Mutant(
+        "vendor-from-the-cli-misses-one-vendor-on-two-clis",
+        "tests/runners/test_vendor_from_model.py::test_different_clis_with_models_of_one_vendor_are_refused",
+        [(HEADLESS_, "self.vendor: str | None = vendor_of_model(model)", "self.vendor: str | None = self.spec.vendor")],
+    ),
+    Mutant(
+        "an-unknown-vendor-is-allowed",
+        "tests/runners/test_vendor_from_model.py::test_no_pinned_model_or_an_unknown_vendor_is_refused",
+        [
+            (
+                ORC,
+                """if _role(n) in ("implementer", *CHECKERS) and not getattr(n.runner, "vendor", None):""",
+                "if False:",
+            )
+        ],
+    ),
+    Mutant(
+        "an-unknown-prefix-is-skipped",
+        "tests/runners/test_vendor_from_model.py::test_the_vendor_is_read_from_the_model",
+        [
+            (
+                SPECS_,
+                "            return None  # a prefix nobody reviewed",
+                "            continue  # a prefix nobody reviewed",
+            )
+        ],
+    ),
+    Mutant(
+        "a-contradicting-prefix-is-ignored",
+        "tests/runners/test_vendor_from_model.py::test_the_vendor_is_read_from_the_model",
+        [(SPECS_, "if family is None or (declared and declared != {family}):", "if family is None:")],
+    ),
+    Mutant(
+        "only-a-verifier-is-gated",
+        "tests/core/test_vendor_gate.py::test_a_judge_or_an_auditor_is_gated_like_a_verifier",
+        [(ORC, "        if _role(c) in CHECKERS\n", '        if _role(c) == "verifier"\n')],
+    ),
+    Mutant(
+        "a-same-vendor-pass-counts",
+        "tests/core/test_vendor_gate.py::test_override_allowed_and_recorded",
+        [(ORC, 'capped = node.name in self.same_vendor and meta.get("verdict") == "pass"', "capped = False")],
+    ),
+    Mutant(
+        "the-verdict-artifact-keeps-a-same-vendor-pass",
+        "tests/core/test_vendor_gate.py::test_a_same_vendor_pass_is_capped_everywhere_it_is_read",
+        [
+            (
+                ORC,
+                "            if capped:\n                action = _cap_verdict_artifact(action)",
+                "            if False:\n                action = _cap_verdict_artifact(action)",
+            )
+        ],
+    ),
+    Mutant(
+        "a-same-vendor-run-ends-like-any-other",
+        "tests/core/test_vendor_gate.py::test_override_allowed_and_recorded",
+        [(ORC, "if action.get(NO_GATE) == SAME_VENDOR_END:", "if False:")],
+    ),
+    Mutant(
+        "notify-misses-an-inconclusive-run",
+        "tests/test_notify.py::test_every_way_a_run_ends_is_published",
+        [(NOTIFY, "(last_evt, mx, *RUN_ENDS),", "(last_evt, mx, *RUN_ENDS[:3]),")],
+    ),
+    Mutant(
+        "the-console-has-no-inconclusive-style",
+        "tests/test_notify.py::test_every_way_a_run_ends_is_published",
+        [(CONSOLE, ".inconclusive{background:#a3a3a333}", "")],
+    ),
+    Mutant(
+        "a-run-end-left-off-the-list",
+        "tests/test_notify.py::test_the_orchestrator_ends_a_run_only_with_a_listed_status",
+        [
+            (
+                ORC,
+                'RUN_ENDS = ("done", "failed", "stalled", "inconclusive")',
+                'RUN_ENDS = ("done", "failed", "inconclusive")',
+            )
+        ],
+    ),
+    Mutant(
+        "a-same-vendor-run-is-not-published",
+        "tests/test_notify.py::test_a_run_that_ended_on_a_same_vendor_verdict_is_published_without_a_pass_mark",
+        [(NOTIFY, 'if kind == "inconclusive":', "if False:")],
     ),
     Mutant(
         "override-not-recorded",
@@ -512,7 +601,7 @@ MUTANTS += [
     Mutant(
         "wrapper-hides-the-vendor",
         "tests/runners/test_handoff.py::test_wrappers_keep_the_safety_gates",
-        [(HANDOFF_, "self.vendor: str = inner.vendor", "self.vendor: str = str(id(self))")],
+        [(HANDOFF_, "self.vendor: str | None = inner.vendor", "self.vendor: str | None = str(id(self))")],
     ),
     Mutant(
         "raw-output-unredacted",
@@ -963,7 +1052,7 @@ MUTANTS += [
     Mutant(
         "a-fail-verdict-may-finish",
         "tests/core/test_final_gate.py::test_a_failing_verdict_or_gate_blocks_final",
-        [(ORC, """if got["verdict"] != "pass":""", "if False:")],
+        [(ORC, """if got["verdict"] not in ("pass", SAME_VENDOR_VERDICT):""", "if False:")],
     ),
     Mutant(
         "a-failed-gate-may-finish",

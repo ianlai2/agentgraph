@@ -27,6 +27,46 @@ STDIN_MESSAGE = "Follow the instructions on stdin."
 FILE_MESSAGE = "Follow the instructions in the attached file."
 
 
+# The vendor whose model answers comes from the pinned model, never from the CLI that drives it (the user's
+# item 9): opencode drives any vendor's models, and two vendors' CLIs can drive one vendor's models. It fails
+# closed: a wrong "different vendor" would silently defeat the vendor gate, a wrong "unknown" only refuses.
+MODEL_FAMILIES = (
+    (re.compile(r"^(claude|opus|sonnet|haiku|fable)(-|$)"), "anthropic"),
+    (re.compile(r"^(gpt|chatgpt|codex)-|^o[1-9](-|$)"), "openai"),
+    (re.compile(r"^(gemini|gemma)(-|$)"), "google"),
+    (re.compile(r"^grok(-|$)"), "xai"),
+    (re.compile(r"^(mistral|codestral|devstral|magistral)(-|$)"), "mistral"),
+    (re.compile(r"^deepseek(-|$)"), "deepseek"),
+)
+PROVIDERS = {"anthropic": "anthropic", "openai": "openai", "google": "google", "google-vertex": "google",
+             "gemini": "google", "xai": "xai", "mistral": "mistral", "deepseek": "deepseek"}  # fmt: skip
+AGGREGATORS = frozenset({"openrouter", "amazon-bedrock", "bedrock", "azure", "github-copilot", "opencode", "vertex"})
+DOTTED_PROVIDER = re.compile(r"^(?:[a-z]{2}\.)?(anthropic|openai|google|xai|mistral|deepseek)\.(.+)$")
+
+
+def vendor_of_model(model: str | None) -> str | None:
+    """The vendor of a pinned model id, or None when it cannot be told: no model, a name in no known family,
+    an unknown prefix, or a provider prefix that contradicts the name (`openai/claude-...`)."""
+    m = (model or "").strip().lower()
+    m = re.sub(r"\[[^\]]*\]$", "", m.split("@", 1)[0])  # a context suffix `[1m]`, an effort suffix `@high`
+    if not m:
+        return None
+    *prefixes, name = m.split("/")
+    declared = set()
+    for p in prefixes:
+        if p in PROVIDERS:
+            declared.add(PROVIDERS[p])
+        elif p not in AGGREGATORS:
+            return None  # a prefix nobody reviewed: unknown, never a guess
+    if dotted := DOTTED_PROVIDER.match(name):  # Bedrock: `us.anthropic.claude-...`
+        declared.add(PROVIDERS[dotted.group(1)])
+        name = dotted.group(2)
+    family = next((v for pat, v in MODEL_FAMILIES if pat.match(name)), None)
+    if family is None or (declared and declared != {family}):
+        return None
+    return family
+
+
 @dataclass(frozen=True)
 class CliSpec:
     runner: str  # spec prefix, e.g. "claude-cli"

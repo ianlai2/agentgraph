@@ -28,6 +28,8 @@ from .types import (
 
 HOP_LIMIT = "hop_limit"  # the action would have passed max_hops, so none of it was applied
 LIVE = ("running", "paused")  # run states in which an in-flight action may still be applied
+# Every status a run can end with. notify and the console read this list, so a new one is never missed (C66).
+RUN_ENDS = ("done", "failed", "stalled", "inconclusive")
 
 
 class _LeaseLost(Exception):
@@ -43,6 +45,11 @@ NO_GATE = "_ended_without_a_test_gate"  # set by _validate on an accepted `final
 # runner hardening). Only `fail` and NULL block `final`; a run that ends inconclusive says so in its result.
 NO_GATE_RAN = ("inconclusive", "none")
 INCONCLUSIVE = "[inconclusive: no test gate ran]"
+# A checker (verifier, judge or auditor) from the same vendor as an implementer gives at most this, with or
+# without --allow-same-vendor (the amendment of 2026-12-09); a run that ends on it ends `inconclusive`.
+CHECKERS = ("verifier", "judge", "auditor")
+SAME_VENDOR_VERDICT = "inconclusive (same vendor)"
+SAME_VENDOR_END = "[inconclusive: same vendor]"
 
 
 def check_graph(nodes: list[Node], limits: Limits) -> None:
@@ -76,17 +83,33 @@ def check_graph(nodes: list[Node], limits: Limits) -> None:
                 "no sandbox, or it does not declare `runs_agent_code`, so it counts as full permission; enable it explicitly with --allow-full "
                 "(Limits.allow_full=True)"
             )
+    for n in nodes:  # the vendor is the pinned model's; unknown is refused, with or without the override
+        if _role(n) in ("implementer", *CHECKERS) and not getattr(n.runner, "vendor", None):
+            raise ValueError(
+                f"agent {n.name!r} ({_role(n)}) has no known vendor: "
+                f"{getattr(n.runner, 'vendor_why', 'its runner names no vendor')}; the vendor gate needs it"
+            )
     if limits.allow_same_vendor:
         return
-    vendor = {n.name: getattr(n.runner, "vendor", None) for n in nodes}
-    for v in (n for n in nodes if _role(n) == "verifier"):
-        for i in (n for n in nodes if _role(n) == "implementer"):
-            if vendor[v.name] is not None and vendor[v.name] == vendor[i.name]:
-                raise ValueError(
-                    f"verifier {v.name!r} and implementer {i.name!r} both use vendor {vendor[v.name]!r}; "
-                    "a verifier must use a different vendor. To accept this knowingly, pass "
-                    "--allow-same-vendor or set AGENTGRAPH_ALLOW_SAME_VENDOR=1 (recorded in every run record)."
-                )
+    for c, i in same_vendor_pairs(nodes):
+        raise ValueError(
+            f"{_role(c)} {c.name!r} and implementer {i.name!r} both use vendor {c.runner.vendor!r}; "
+            f"a {_role(c)} must use a different vendor. To accept this knowingly, pass "
+            "--allow-same-vendor or set AGENTGRAPH_ALLOW_SAME_VENDOR=1 (recorded in every run record); "
+            f"its passing verdict then counts only as {SAME_VENDOR_VERDICT!r}."
+        )
+
+
+def same_vendor_pairs(nodes: list[Node]) -> list[tuple[Node, Node]]:
+    """(checker, implementer) pairs whose models come from one vendor."""
+    impls = [n for n in nodes if _role(n) == "implementer"]
+    return [
+        (c, i)
+        for c in nodes
+        if _role(c) in CHECKERS
+        for i in impls
+        if getattr(c.runner, "vendor", None) and c.runner.vendor == getattr(i.runner, "vendor", None)
+    ]
 
 
 def _check_data_outside_workdirs(nodes: list[Node], paths: list[str]) -> None:
@@ -103,6 +126,17 @@ def _check_data_outside_workdirs(nodes: list[Node], paths: list[str]) -> None:
                     f"the mailbox directory {data} is inside agent {n.name!r}'s working directory {work}, "
                     "where the agent could read every message and the console token; put --db outside it"
                 )
+
+
+def _cap_verdict_artifact(action: dict) -> dict:
+    """The `verdict` artifact the next agent reads says the pass counted only as inconclusive."""
+    arts = [
+        {**a, "content": f"{SAME_VENDOR_VERDICT} (a same-vendor checker's verdict, which said: {a['content']})"}
+        if a.get("key") == "verdict"
+        else a
+        for a in action.get("artifacts", [])
+    ]
+    return {**action, "artifacts": arts}
 
 
 def _role(node: Node) -> str:
@@ -134,6 +168,7 @@ class Orchestrator:
         self.limits = limits
         check_graph(nodes, limits)
         self.nodes = {n.name: n for n in nodes}
+        self.same_vendor = {c.name for c, _ in same_vendor_pairs(nodes)}  # loaded only with the override
         # Reserved artifact keys and the nodes allowed to write each (review defect 6): a runner
         # declares `produces`, just as it declares `requires`; no other node may write those keys.
         self.producers: dict[str, list[str]] = {}
@@ -360,7 +395,12 @@ class Orchestrator:
             if not isinstance(res, RunResult):
                 raise InvalidAction(f"runner returned {type(res).__name__}, not a RunResult")
             meta = dict(res.meta or {})
+            capped = node.name in self.same_vendor and meta.get("verdict") == "pass"
+            if capped:  # at most inconclusive: in the record, the final gate and the verdict artifact
+                meta["verdict"] = SAME_VENDOR_VERDICT
             action = self._validate(node, res.action, run_id, meta)
+            if capped:
+                action = _cap_verdict_artifact(action)
             outcome = "ok"
         except RunnerFailure as e:  # redacted: a CLI may echo a token in its error (runner hardening 4.1)
             outcome, err = e.outcome, f"{type(e).__name__}: {redact(str(e))}"
@@ -428,6 +468,9 @@ class Orchestrator:
             ),
         )
         if action.get("final"):
+            if action.get(NO_GATE) == SAME_VENDOR_END:
+                self.store.log(run_id, "orchestrator", "note", "final accepted on a same-vendor checker's verdict")
+                return self._finish(run_id, "inconclusive", f"{SAME_VENDOR_END} {action['final']}")
             if action.get(NO_GATE):
                 self.store.log(
                     run_id, "orchestrator", "note", "final accepted without a test gate (verifier had no test command)"
@@ -531,7 +574,7 @@ class Orchestrator:
             if row is None:
                 return "no verifier verdict yet", None
             got = dict(row)
-        if got["verdict"] != "pass":
+        if got["verdict"] not in ("pass", SAME_VENDOR_VERDICT):
             return f"the latest verdict is {got['verdict']!r}, not 'pass'", None
         if got["gate_result"] not in ("pass", *NO_GATE_RAN):  # NULL: the verifier never said whether a gate ran
             return f"the latest verdict's test gate is {got['gate_result']!r}, not 'pass' or 'inconclusive'", None
@@ -548,7 +591,9 @@ class Orchestrator:
                         f"the latest verdict is for {have[:12] or 'no commit'}, but {key!r} now names {want[:12]}",
                         None,
                     )
-        return "", got["gate_result"]
+        if got["verdict"] == SAME_VENDOR_VERDICT:
+            return "", SAME_VENDOR_END
+        return "", INCONCLUSIVE if got["gate_result"] in NO_GATE_RAN else None
 
     def _validate(self, node: Node, action, run_id: str, meta: dict | None = None) -> dict:
         if not isinstance(action, dict):
@@ -576,11 +621,11 @@ class Orchestrator:
         if action.get("final") and not node.can_finish:
             raise EdgeViolation(f"{node.name} is not allowed to finish the run")
         if action.get("final"):
-            why, gate = self._unverified(node, run_id, meta or {})
+            why, mark = self._unverified(node, run_id, meta or {})
             if why:
                 raise InvalidAction(f"{node.name} may not finish the run yet: {why}")
-            if gate in NO_GATE_RAN:
-                action = {**action, NO_GATE: True}
+            if mark:
+                action = {**action, NO_GATE: mark}
         for a in action.get("artifacts", []):
             owners = self.producers.get(a["key"])
             if owners and node.name not in owners:
@@ -614,6 +659,8 @@ class Orchestrator:
                     )
 
     def _finish(self, run_id, status, result):
+        if status not in RUN_ENDS:
+            raise ValueError(f"a run cannot end {status!r}; add it to RUN_ENDS, and to notify and the console")
         with self.store.tx() as db:
             cur = db.execute("SELECT status FROM runs WHERE id=?", (run_id,)).fetchone()["status"]
             if cur not in LIVE:

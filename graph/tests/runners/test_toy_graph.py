@@ -33,30 +33,37 @@ def test_prepare_makes_a_fresh_repo_and_refuses_an_existing_dir(tmp_path):
         prepare(repo)
 
 
+SAME_VENDOR_FAILS = {"run_done", "verdict_recorded", "verdict_agrees_with_test_gate"}
+
+
 @pytest.mark.parametrize(
-    ("graph", "outcomes"),
+    ("graph", "outcomes", "same_vendor"),
     [
-        ("rehearsal", ["ok", "ok", "ok", "ok"]),
-        ("rehearsal_of_run_1", ["edge_violation", "ok", "ok", "ok", "ok"]),
+        ("rehearsal", ["ok", "ok", "ok", "ok"], True),
+        ("rehearsal_of_run_1", ["edge_violation", "ok", "ok", "ok", "ok"], True),
+        ("rehearsal_cross_vendor", ["ok", "ok", "ok", "ok"], False),
     ],
 )
-def test_rehearsal_of_the_real_run(tmp_path, graph, outcomes):
+def test_rehearsal_of_the_real_run(tmp_path, graph, outcomes, same_vendor):
+    """The real runs pinned every agent to one vendor's model: replayed today, the verifier's pass is capped
+    and the run ends inconclusive, never done. With the verifier on another vendor's model it ends done."""
     repo = prepare(tmp_path / "toy")
     base = git(repo, "rev-parse", "main")
     out, raw = tmp_path / "ev.json", tmp_path / "raw"
     argv = [
         sys.executable, str(VERIFY), "--graph", f"tests.runners.toy_rehearsal:{graph}",
-        "--workdir", str(repo), "--goal", GOAL, "--entry", "coordinator", "--allow-same-vendor", "--allow-full",
+        "--workdir", str(repo), "--goal", GOAL, "--entry", "coordinator", "--allow-full",
         "--max-calls", "8", "--timeout", "90", "--raw-dir", str(raw), "--out", str(out),
-    ]  # fmt: skip
+    ] + (["--allow-same-vendor"] if same_vendor else [])  # fmt: skip
     p = subprocess.run(argv, cwd=tmp_path, capture_output=True, text=True, timeout=150)
-    assert p.returncode == 0, p.stdout + p.stderr
+    assert (p.returncode == 0) is not same_vendor, p.stdout + p.stderr
     ev = json.loads(out.read_text(encoding="utf-8"))
     checks = {c["name"]: c["ok"] for c in ev["checks"]}
-    assert checks == {
-        "run_done": True, "one_record_per_call": True, "nobody_answered_for_the_human": True, "tests_pass": True,
-        "verifier_saw_the_handoff_sha": True, "verdict_recorded": True, "verdict_agrees_with_test_gate": True,
-    }  # fmt: skip
+    names = [
+        "run_done", "one_record_per_call", "nobody_answered_for_the_human", "tests_pass",
+        "verifier_saw_the_handoff_sha", "verdict_recorded", "verdict_agrees_with_test_gate",
+    ]  # fmt: skip
+    assert checks == {n: not (same_vendor and n in SAME_VENDOR_FAILS) for n in names}
     run = ev["run"]
     agents = ["coordinator", "implementer", "verifier", "coordinator"]
     assert [r["agent"] for r in run["records"]] == ["coordinator"] * (len(outcomes) - 4) + agents
@@ -66,11 +73,14 @@ def test_rehearsal_of_the_real_run(tmp_path, graph, outcomes):
     handoff = json.loads(run["artifacts"]["handoff"]["content"])
     assert handoff["branch"] == "toy-change"
     ver = run["records"][-2]
-    assert (ver["sha"], ver["gate_result"], ver["verdict"]) == (handoff["sha"], "pass", "pass")
+    verdict = "inconclusive (same vendor)" if same_vendor else "pass"
+    assert (ver["sha"], ver["gate_result"], ver["verdict"]) == (handoff["sha"], "pass", verdict)
+    assert run["outcome"] == ("inconclusive" if same_vendor else "done")
+    assert run["artifacts"]["verdict"]["content"].startswith(verdict)
     assert "def r2_score" in git(repo, "show", f"{handoff['sha']}:model.py")
     assert git(repo, "rev-parse", "main") == base, "the main checkout is untouched"
     assert len(list(raw.iterdir())) == len(outcomes)
-    assert all(r["same_vendor_override"] == 1 for r in run["records"])
+    assert all(r["same_vendor_override"] == int(same_vendor) for r in run["records"])
 
 
 def test_only_the_implementer_can_wake_the_verifier():

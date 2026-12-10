@@ -13,7 +13,7 @@ GOOD = {"notes": "planned", "send": [{"to": "coder", "content": "write it"}], "a
 
 
 def test_claude_real_output_shape(tmp_path):
-    r, _ = fake_runner(tmp_path, "claude-cli", scenario(tmp_path, stdout="claude/ok.json"))
+    r, _ = fake_runner(tmp_path, "claude-cli", scenario(tmp_path, stdout="claude/ok.json"), model="opus")
     res = r.run(inp(), ctx(tmp_path))
     assert res.action["final"] == "hello from probe"  # from the real recorded run
     assert res.meta["vendor"] == "anthropic" and res.meta["session_id"] == "ee10c614-9b7d-4fbe-89be-7fbd188f33b8"
@@ -21,17 +21,18 @@ def test_claude_real_output_shape(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("cli", "sc", "vendor"),
+    ("cli", "model", "sc", "vendor"),
     [
-        ("claude-cli", {"stdout": "claude/ok_action.json"}, "anthropic"),
-        ("claude-cli", {"stdout": "claude/prose_around_json.json"}, "anthropic"),
-        ("codex-cli", {"stdout": "codex/ok.stdout.jsonl", "last_message": "codex/ok.last.txt"}, "openai"),
-        ("gemini-cli", {"stdout": "gemini/ok.stdout.json"}, "google"),
-        ("opencode-cli", {"stdout": "opencode/ok.stdout.jsonl"}, "opencode"),
+        ("claude-cli", "opus", {"stdout": "claude/ok_action.json"}, "anthropic"),
+        ("claude-cli", "sonnet", {"stdout": "claude/prose_around_json.json"}, "anthropic"),
+        ("codex-cli", "gpt-5", {"stdout": "codex/ok.stdout.jsonl", "last_message": "codex/ok.last.txt"}, "openai"),
+        ("gemini-cli", "gemini-2.5-pro", {"stdout": "gemini/ok.stdout.json"}, "google"),
+        # the vendor is the model's, not the CLI's: opencode driving an Anthropic model is anthropic
+        ("opencode-cli", "anthropic/claude-sonnet-4-5", {"stdout": "opencode/ok.stdout.jsonl"}, "anthropic"),
     ],
 )
-def test_valid_output_becomes_an_action(tmp_path, cli, sc, vendor):
-    r, _ = fake_runner(tmp_path, cli, scenario(tmp_path, **sc))
+def test_valid_output_becomes_an_action(tmp_path, cli, model, sc, vendor):
+    r, _ = fake_runner(tmp_path, cli, scenario(tmp_path, **sc), model=model)
     res = r.run(inp(), ctx(tmp_path))
     assert res.action == GOOD and res.meta["vendor"] == vendor
     assert res.meta["tokens_in"] and res.meta["tokens_out"]

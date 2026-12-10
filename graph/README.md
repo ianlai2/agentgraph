@@ -74,9 +74,14 @@ never calls an LLM API and never passes API keys or tokens to the agents (they
 get an allowlisted environment). Choose each agent's CLI and model with
 `AGENTGRAPH_MODELS`, e.g.
 `planner=claude-cli:opus,coder=codex-cli:<model>,researcher=gemini-cli:<model>`.
-A missing CLI fails at start, naming the agent. A verifier on the same vendor as
-the implementer it checks is refused unless you pass `--allow-same-vendor`, and
-the `full` permission (no sandbox) needs `--allow-full`. So does any agent that runs
+A missing CLI fails at start, naming the agent. The vendor of an agent is the vendor
+of its pinned model, never of the CLI that drives it: `opencode-cli:openai/gpt-5` is
+OpenAI. An implementer, verifier, judge or auditor with no pinned model, or a model
+agentgraph cannot place, is refused. A verifier, judge or auditor on the same vendor as
+the implementer is refused unless you pass `--allow-same-vendor`, and even then its
+passing verdict counts only as `inconclusive (same vendor)`: the run ends
+`inconclusive`, never `done`. The
+`full` permission (no sandbox) needs `--allow-full`. So does any agent that runs
 code an agent wrote, as you and with no sandbox: an `edit` agent given a test command,
 or a verifier with a test gate. The example graphs have both, so they need it.
 Only `claude`'s permission flags have been checked against the real CLI

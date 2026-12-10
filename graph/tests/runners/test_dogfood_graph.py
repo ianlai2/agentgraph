@@ -45,6 +45,8 @@ def test_the_dogfood_graph_needs_a_clone(monkeypatch):
 
 
 def test_rehearsal_of_the_dogfood_run(tmp_path):
+    """The real docs run pinned every agent to one vendor's model with --allow-same-vendor. Replayed today,
+    everything up to the verdict is the same, but the verifier's pass is capped and the run ends inconclusive."""
     repo = clone(tmp_path)
     out = tmp_path / "ev.json"
     argv = [
@@ -56,12 +58,15 @@ def test_rehearsal_of_the_dogfood_run(tmp_path):
     p = subprocess.run(argv, cwd=GRAPH, env=env, capture_output=True, text=True, timeout=200)
     run = json.loads(out.read_text(encoding="utf-8"))["run"]
     gate = [e["detail"] for e in run["trace"] if e["kind"] == "error"] + [str(run["artifacts"].get("verdict"))]
-    assert p.returncode == 0, p.stdout + p.stderr + "\n".join(gate)
+    assert p.returncode == 1, p.stdout + p.stderr + "\n".join(gate)
+    failed = {c["name"] for c in json.loads(out.read_text(encoding="utf-8"))["checks"] if not c["ok"]}
+    assert failed == {"run_done", "verdict_recorded", "verdict_agrees_with_test_gate"}, gate
+    assert run["outcome"] == "inconclusive"
     assert [(r["agent"], r["outcome"]) for r in run["records"]] == [
         ("coordinator", "ok"), ("implementer", "ok"), ("verifier", "ok"), ("coordinator", "ok"),
     ]  # fmt: skip
     ver = run["records"][2]
-    assert (ver["gate_result"], ver["verdict"]) == ("pass", "pass")
+    assert (ver["gate_result"], ver["verdict"]) == ("pass", "inconclusive (same vendor)")
     sha = json.loads(run["artifacts"]["handoff"]["content"])["sha"]
     assert "## Writing your own graph" in git(repo, "show", f"{sha}:graph/README.md")
     assert "def test_the_readme_graph_example_runs_to_done" in git(repo, "show", f"{sha}:{TEST}")

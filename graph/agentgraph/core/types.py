@@ -156,7 +156,12 @@ class RunResult:
 
 class Runner(Protocol):
     name: str
-    vendor: str
+
+    @property
+    def vendor(self) -> str | None:
+        """The vendor of the model that answers; None when it cannot be told (the vendor gate then refuses an
+        implementer or checker). Read-only here, so a runner may declare it `str` or `str | None`."""
+        ...
 
     def run(self, inp: AgentInput, ctx: RunContext) -> RunResult: ...
 

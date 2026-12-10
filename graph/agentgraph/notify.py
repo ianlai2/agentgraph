@@ -27,7 +27,7 @@ import urllib.parse
 import urllib.request
 
 from .core import HUMAN
-from .core.orchestrator import INCONCLUSIVE
+from .core.orchestrator import INCONCLUSIVE, RUN_ENDS
 from .core.redaction import redact
 
 LOOPBACK = frozenset({"localhost", "127.0.0.1", "::1"})
@@ -121,12 +121,14 @@ class Notifier:
             for e in db.execute(
                 "SELECT e.id, e.run_id, e.kind, e.detail, r.goal FROM events e"
                 " JOIN runs r ON r.id=e.run_id WHERE e.id>? AND e.id<=? AND e.agent='orchestrator'"
-                " AND e.kind IN ('done','failed','stalled') ORDER BY e.id",
-                (last_evt, mx),
+                f" AND e.kind IN ({','.join('?' * len(RUN_ENDS))}) ORDER BY e.id",
+                (last_evt, mx, *RUN_ENDS),
             ):
                 prio, tag, kind = (3, "white_check_mark", "done") if e["kind"] == "done" else (4, "warning", e["kind"])
                 if kind == "done" and (e["detail"] or "").startswith(INCONCLUSIVE):  # no pass mark (addendum, 1)
                     tag, kind = "grey_question", "done, no test gate ran"
+                if kind == "inconclusive":  # a same-vendor checker's verdict: a run to look at, never a pass
+                    tag, kind = "grey_question", "inconclusive, same vendor"
                 out.append(
                     (f"Run {kind}: {e['goal'][:80]}", e["detail"] or "", prio, [tag], e["run_id"], (last_msg, e["id"]))
                 )

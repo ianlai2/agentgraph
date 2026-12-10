@@ -75,7 +75,8 @@ class _Wrapper:
     def __init__(self, inner: Any):
         self.inner = inner
         self.name: str = getattr(inner, "name", type(inner).__name__)
-        self.vendor: str = inner.vendor
+        self.vendor: str | None = inner.vendor
+        self.vendor_why: str = str(getattr(inner, "vendor_why", "its runner names no vendor"))
         self.permission: str | None = getattr(inner, "permission", None)
 
     def command(self, ctx: RunContext, scratch: str):
