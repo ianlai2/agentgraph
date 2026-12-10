@@ -71,8 +71,8 @@ class Control:
         with self.store.tx() as db:
             self._check_agent(db, entry)
             db.execute(
-                "INSERT INTO runs(id,goal,status,updated) VALUES(?,?,?,?)",
-                (run_id, goal, "running", self.store.clock()),
+                "INSERT INTO runs(id,goal,status,updated,started) VALUES(?,?,?,?,?)",
+                (run_id, goal, "running", self.store.clock(), self.store.clock()),
             )
             _enqueue(db, run_id, "user", entry, goal, now=self.store.clock())
         self.store.log(run_id, "user", "start", f"-> {entry}: {goal}")

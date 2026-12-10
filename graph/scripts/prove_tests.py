@@ -284,8 +284,8 @@ MUTANTS = [
         [
             (
                 ORC,
-                'RUN_ENDS = ("done", "failed", "stalled", "inconclusive", "ungated", ACCEPTED)',
-                'RUN_ENDS = ("done", "failed", "inconclusive", "ungated", ACCEPTED)',
+                'RUN_ENDS = ("done", "failed", "stalled", "inconclusive", "ungated", ACCEPTED, "timed_out")',
+                'RUN_ENDS = ("done", "failed", "inconclusive", "ungated", ACCEPTED, "timed_out")',
             )
         ],
     ),
@@ -1726,6 +1726,79 @@ MUTANTS += [
         "a-budget-kill-is-retried",
         "tests/core/test_budgets.py::test_a_call_killed_by_the_gpu_budget_is_not_retried",
         [(ORC, "        if outcome == BudgetExceeded.outcome:", "        if False:")],
+    ),
+    # steering, after the template's first live run: the whole run's wall clock
+    Mutant(
+        "the-run-wall-clock-is-checked-only-before-a-call",
+        "tests/core/test_run_ends.py::test_a_run_past_its_wall_clock_ends_timed_out_and_its_call_is_stopped",
+        [
+            (
+                ORC,
+                "            if over := self._over_wall(run):  # a call in flight",
+                "            if False:  # a call in flight",
+            )
+        ],
+    ),
+    Mutant(
+        "a-timed-out-runs-call-keeps-running",
+        "tests/core/test_run_ends.py::test_a_run_past_its_wall_clock_ends_timed_out_and_its_call_is_stopped",
+        [
+            (
+                ORC,
+                """                    if ctx.run_id == run["id"]:
+                        ctx.cancel.set()""",
+                """                    if ctx.run_id == run["id"]:
+                        pass""",
+            )
+        ],
+    ),
+    Mutant(
+        "the-run-wall-clock-is-checked-only-by-the-watchdog",
+        "tests/core/test_run_ends.py::test_no_call_starts_once_the_runs_wall_clock_is_spent",
+        [
+            (
+                ORC,
+                "        if over := self._over_wall(run):  # the whole run's wall clock",
+                "        if False:  # the whole run's wall clock",
+            )
+        ],
+    ),
+    Mutant(
+        "a-run-out-of-wall-clock-ends-failed",
+        "tests/core/test_run_ends.py::test_no_call_starts_once_the_runs_wall_clock_is_spent",
+        [(ORC, 'return self._finish(run_id, "timed_out", over)', 'return self._finish(run_id, "failed", over)')],
+    ),
+    Mutant(
+        "a-run-with-no-wall-clock-has-one-of-zero",
+        "tests/core/test_run_ends.py::test_a_run_with_no_wall_clock_is_not_ended_by_one",
+        [
+            (
+                ORC,
+                "        if lim is None or started is None:\n            return None",
+                "        if started is None:\n            return None\n        lim = lim or 0.0",
+            )
+        ],
+    ),
+    Mutant(
+        "a-run-records-no-start",
+        "tests/core/test_run_ends.py::test_no_call_starts_once_the_runs_wall_clock_is_spent",
+        [
+            (
+                CTL,
+                '(run_id, goal, "running", self.store.clock(), self.store.clock()),',
+                '(run_id, goal, "running", self.store.clock(), None),',
+            )
+        ],
+    ),
+    Mutant(
+        "an-old-mailbox-gets-no-start-column",
+        "tests/core/test_run_ends.py::test_a_mailbox_from_before_runs_had_a_start_time_gains_it",
+        [("agentgraph/core/store.py", ', "started": "REAL"}', "}")],
+    ),
+    Mutant(
+        "serve-ignores-the-run-wall-clock",
+        "tests/cli/test_serve.py::test_serve_takes_a_run_wall_clock",
+        [(CLI, "    limits.max_run_seconds = args.max_run_seconds\n", "")],
     ),
     Mutant(  # codex round 9, row 8: the job charges on wall time, not the clock it is given
         "a-job-charges-on-wall-time",

@@ -206,6 +206,7 @@ class Limits:
     max_calls: int = 40  # total agent invocations per run
     max_tokens: int | None = None  # reported tokens per run; None = unlimited
     max_gpu_hours: float | None = None  # GPU-hours per run; None = unlimited
+    max_run_seconds: float | None = None  # wall clock for the whole run, from its start; None = unlimited
     max_attempts: int = 5  # per message before dead-letter
     retry_base: float = 2.0  # seconds; doubles each attempt (capped at lease_seconds)
     lease_seconds: float = 120  # renewed by the heartbeat every lease/3 while a runner works

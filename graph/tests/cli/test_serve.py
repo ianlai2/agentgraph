@@ -156,6 +156,25 @@ def test_serve_takes_a_call_budget(tmp_path, monkeypatch):
     assert seen == {"calls": 40}
 
 
+def test_serve_takes_a_run_wall_clock(tmp_path, monkeypatch):
+    """A live run started through `graph serve` can be held to a whole-run wall clock; none by default."""
+    from agentgraph import cli
+
+    seen = {}
+
+    async def fake_serve(args, nodes, limits):
+        seen["wall"] = limits.max_run_seconds
+
+    monkeypatch.setattr(cli, "serve", fake_serve)
+    monkeypatch.setenv("AGENTGRAPH_ENV", str(tmp_path / "absent.env"))
+    db = str(tmp_path / "m.db")
+    graph = ["--graph", "tests.cli.graphs:headless_graph"]
+    assert cli.main(["--db", db, "serve", *graph, "--max-run-seconds", "5400"]) == 0
+    assert seen == {"wall": 5400.0}
+    assert cli.main(["--db", db, "serve", *graph]) == 0
+    assert seen == {"wall": None}
+
+
 @pytest.mark.parametrize("host", ["0.0.0.0", "::", "192.168.1.20"])
 def test_serve_refuses_an_outside_address_without_a_strong_monitor_token(tmp_path, monkeypatch, capsys, host):
     """Runner hardening 3.5: Fly and Docker bind all interfaces (Fly needs it), and with no MONITOR_TOKEN the
