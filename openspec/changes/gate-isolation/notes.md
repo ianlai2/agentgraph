@@ -9,6 +9,8 @@
 | G3 | 2026-12-10 | `Identity` | [weak-check]: the identity named the backend, version, OS and image only, so a changed command line, a swapped engine or a cache that was any host directory reported the same key | the identity holds a digest of the command line (paths normalised) and names a substituted engine; a cache counts only if it holds the base's requirements, which `build_cache` copies in; six mutants |
 | G4 | 2026-12-10 | `build_cache` | [untested-real-path]: the requirements sat in a private temporary directory the container's user cannot read, so the first real build failed (`Permission denied: '/in/requirements.txt'`, the `gate-probe` workflow's run 48643695593 at 1e2953d) | the input directory and file are world-readable (the mount stays read-only); the fake records their modes; mutant `the-cache-input-is-private`. The runner also runs a gate past its timeout, to see that no container or copy is left |
 | G5 | 2026-12-10 | 816c651 | [skipped-check]: committed without pyright; a stand-in typed as returning `None` for a `ProcResult` runner | typed stand-in at f0ef0bb; pyright on Linux and Windows ran before the push, which is where the rule is enforced in CI |
+| G6 | 2026-12-10 | `graph/tests/core/test_final_gate.py` `Verifier` | [weakened-test]: moving isolation from a runner attribute to the run's result left the custom verifiers of the final-gate tests reporting no isolated gate, so every run waited for the human and `a-rejected-calls-verdict-counts` survived | the test `Verifier` reports the test entry unless its result names one; caught by `prove_tests.py --changed` (188 of 188 after the fix) before the push |
+
 
 ## 2026-12-10, task 2.1, the cloud container half (measured)
 

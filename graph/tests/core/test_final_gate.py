@@ -22,8 +22,17 @@ def handoff(sha: str) -> str:
 
 @dataclass
 class Verifier(FnRunner):
+    """Reports the recorded test entry as its gate's identity unless its result names one (G6: these tests
+    are about when a final may go, so a passing gate here counts as isolated, as it did before 3.2)."""
+
     role: str = "verifier"
     requires: dict[str, list[str]] = field(default_factory=lambda: {"handoff": ["branch", "sha"]})
+
+    def run(self, inp, ctx):
+        res = super().run(inp, ctx)
+        if isinstance(res, RunResult):
+            res.meta.setdefault("gate_isolation", PROOF.key)
+        return res
 
 
 @pytest.fixture(autouse=True)
