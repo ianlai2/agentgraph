@@ -119,7 +119,7 @@ REAL_TIME: dict[str, dict[str, int]] = {
     "tests/cli/test_serve.py": {"clock": 4, "poll": 1},  # a real `graph serve` process: polls until it answers
     "tests/core/conftest.py": {"clock": 1, "timed-wait": 1},  # `drive`: the deadline for a run to end
     "tests/core/test_budgets.py": {"poll": 1},
-    "tests/core/test_cancel.py": {"poll": 1, "sleep": 2, "timed-wait": 1},
+    "tests/core/test_cancel.py": {"timed-wait": 1},  # C85 sweep: the heartbeat is scripted; one capped event wait
     "tests/core/test_control.py": {"poll": 1, "sleep": 1, "timed-wait": 2},
     "tests/core/test_human_gate.py": {"sleep": 1},
     "tests/core/test_idempotency.py": {"poll": 1, "sleep": 1},

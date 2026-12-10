@@ -152,7 +152,7 @@ def _heartbeat_errors(orc) -> list[str]:
 @pytest.mark.parametrize("late, retried", [(39.0, True), (40.0, False)])
 def test_a_failed_renewal_is_retried_only_if_the_retry_lands_before_the_lease_runs_out(make_orc, late, retried):
     """C85, the late renewal: the claim's lease runs out at 120 s and a renewal comes every 40 s. One that
-    comes `late` seconds late, at 80 + late, and fails, is retried only if the retry, 40 s on, still lands
+    comes `late` seconds late, at 40 + late, and fails, is retried only if the retry, 40 s on (80 + late), still lands
     before 120 s: 39 s late it is, 40 s late the runner stops. The heartbeat's sleep and clock are scripted,
     so how late the renewal is decides it, not the machine."""
     clock = StepClock()
