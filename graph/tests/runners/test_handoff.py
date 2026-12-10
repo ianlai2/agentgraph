@@ -1,0 +1,205 @@
+"""8.2 support: implementer and verifier wrappers that hand work off by branch and SHA (D11)."""
+
+from __future__ import annotations
+
+import json
+import os
+import stat
+import subprocess
+import threading
+from pathlib import Path
+
+import pytest
+
+from agentgraph.core import (
+    AgentInput,
+    InvalidAction,
+    Limits,
+    Node,
+    PreconditionMissing,
+    RunContext,
+    RunResult,
+    check_graph,
+)
+from agentgraph.core.prompt import render_prompt
+from agentgraph.runners.handoff import HANDOFF, VERDICT, ImplementerHandoff, VerifierHandoff
+from agentgraph.runners.headless import HeadlessRunner
+
+
+def git(repo: Path, *args: str) -> str:
+    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=True).stdout.strip()
+
+
+@pytest.fixture
+def repo(tmp_path):
+    r = tmp_path / "repo"
+    r.mkdir()
+    git(r, "init", "-q", "-b", "main")
+    git(r, "config", "user.email", "t@example.invalid")
+    git(r, "config", "user.name", "t")
+    (r / "model.py").write_text("W = 1\n")
+    git(r, "add", ".")
+    git(r, "commit", "-qm", "v1")
+    return r
+
+
+class Inner:
+    """A runner that records what it saw and does `fn` in its working directory."""
+
+    name, vendor, permission = "inner-cli", "acme", "edit"
+
+    def __init__(self, fn=None, action=None):
+        self.fn, self.action, self.seen = fn, action or {"notes": "ok"}, []
+
+    def run(self, inp, ctx):
+        self.seen.append(ctx)
+        if self.fn:
+            self.fn(Path(ctx.workdir))
+        return RunResult(dict(self.action), {"session_id": "s1"})
+
+    def command(self, ctx, scratch):
+        return HeadlessRunner("claude-cli", None, "edit", exe=["claude"]).command(ctx, scratch)
+
+
+def inp(artifacts=None):
+    return AgentInput("r1", "goal", "a", "sys", [{"from": "user", "content": "go"}], artifacts or {}, [], False)
+
+
+def test_implementer_commits_and_hands_off_branch_and_sha(repo):
+    inner = Inner(lambda wd: (wd / "model.py").write_text("W = 2\n"))
+    res = ImplementerHandoff(inner, "toy-change").run(inp(), RunContext("r1", "impl", 1, str(repo)))
+    wt = repo / ".worktrees" / "toy-change"
+    assert Path(inner.seen[0].workdir) == wt
+    h = json.loads(next(a["content"] for a in res.action["artifacts"] if a["key"] == HANDOFF))
+    assert h == {"branch": "toy-change", "sha": git(wt, "rev-parse", "HEAD")}
+    assert git(repo, "show", f"{h['sha']}:model.py") == "W = 2"
+    assert git(repo, "log", "-1", "--format=%an <%ae>", h["sha"]) == "agentgraph <agentgraph@localhost>"
+    assert res.meta["sha"] == h["sha"] and res.meta["session_id"] == "s1"
+    assert git(repo, "rev-parse", "main") != h["sha"], "the main checkout is untouched"
+
+
+def test_implementer_with_no_changes_hands_off_the_branch_head(repo):
+    res = ImplementerHandoff(Inner(), "toy-change").run(inp(), RunContext("r1", "impl", 1, str(repo)))
+    h = json.loads(res.action["artifacts"][0]["content"])
+    assert h["sha"] == git(repo, "rev-parse", "main")
+
+
+def test_verifier_runs_in_a_read_only_checkout_of_the_handed_off_sha(repo):
+    ImplementerHandoff(Inner(lambda wd: (wd / "model.py").write_text("W = 3\n")), "c1").run(
+        inp(), RunContext("r1", "impl", 1, str(repo))
+    )
+    sha = git(repo / ".worktrees" / "c1", "rev-parse", "HEAD")
+    seen = {}
+
+    def look(wd: Path):
+        seen["head"] = git(wd, "rev-parse", "HEAD")
+        seen["text"] = (wd / "model.py").read_text()
+        seen["writable"] = bool((wd / "model.py").stat().st_mode & (stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH))
+
+    verdict = {"key": VERDICT, "content": "pass: tests green"}
+    inner = Inner(look, action={"send": [{"to": "coord", "content": "ok"}], "artifacts": [verdict]})
+    arts = {HANDOFF: json.dumps({"branch": "c1", "sha": sha})}
+    res = VerifierHandoff(inner).run(inp(arts), RunContext("r1", "ver", 1, str(repo)))
+    assert seen == {"head": sha, "text": "W = 3\n", "writable": False}
+    assert res.meta["sha"] == sha and res.meta["verdict"] == "pass"
+
+
+@pytest.mark.parametrize(
+    ("artifacts", "error"),
+    [
+        ({}, PreconditionMissing),
+        ({HANDOFF: "not json"}, InvalidAction),
+        ({HANDOFF: json.dumps({"branch": "c1", "sha": "zzz; rm -rf /"})}, InvalidAction),
+    ],
+    ids=["missing", "garbled", "hostile-sha"],
+)
+def test_verifier_refuses_a_bad_handoff_before_checking_anything_out(repo, artifacts, error):
+    """A missing handoff is a missing precondition (never retried); a bad one is an invalid action."""
+    inner = Inner()
+    with pytest.raises(error) as got:
+        VerifierHandoff(inner).run(inp(artifacts), RunContext("r1", "ver", 1, str(repo)))
+    assert type(got.value) is error
+    assert inner.seen == [] and not (repo / ".worktrees").exists()
+
+
+def test_the_verifier_declares_the_handoff_it_needs():
+    """The orchestrator reads this to refuse sends to the verifier, and calls of it, without a handoff."""
+    assert VerifierHandoff(Inner()).requires == {HANDOFF: ["branch", "sha"]}
+
+
+def test_wrappers_share_the_cancel_event(repo):
+    cancel = threading.Event()
+    inner = Inner()
+    ImplementerHandoff(inner, "c2").run(inp(), RunContext("r1", "impl", 1, str(repo), cancel=cancel))
+    assert inner.seen[0].cancel is cancel  # a timeout, lease loss or shutdown still reaches the real CLI
+
+
+def test_wrappers_keep_the_safety_gates():
+    """The vendor gate and the full-permission opt-in read these attributes off the runner."""
+    impl = ImplementerHandoff(Inner(), "c3")
+    ver = VerifierHandoff(Inner())
+    assert (impl.name, impl.vendor, impl.permission) == ("inner-cli", "acme", "edit")
+    assert impl.command(RunContext("<dry-run>", "impl"), "<scratch>").argv[0] == "claude"
+    nodes = [
+        Node("impl", impl, "I", ["ver"], role="implementer"),
+        Node("ver", ver, "V", ["impl"], role="verifier", can_finish=True),
+    ]
+    with pytest.raises(ValueError, match="vendor"):
+        check_graph(nodes, Limits())
+    check_graph(nodes, Limits(allow_same_vendor=True))
+
+    full = Inner()
+    full.permission = "full"
+    with pytest.raises(ValueError, match="full"):
+        check_graph([Node("impl", ImplementerHandoff(full, "c4"), "I", can_finish=True)], Limits())
+
+
+def test_a_verdict_that_is_neither_pass_nor_fail_is_recorded_as_unclear(repo):
+    sha = git(repo, "rev-parse", "HEAD")
+    inner = Inner(action={"artifacts": [{"key": VERDICT, "content": "looks fine to me"}]})
+    res = VerifierHandoff(inner).run(
+        inp({HANDOFF: json.dumps({"branch": "main", "sha": sha})}), RunContext("r1", "ver", 1, str(repo))
+    )
+    assert res.meta["verdict"] == "unclear"
+
+
+def test_env_has_no_personal_identity_leak(repo, monkeypatch):
+    monkeypatch.setenv("GIT_AUTHOR_NAME", "Someone Real")
+    monkeypatch.setenv("GIT_AUTHOR_EMAIL", "someone@example.com")
+    res = ImplementerHandoff(Inner(lambda wd: (wd / "x.py").write_text("x = 1\n")), "c5").run(
+        inp(), RunContext("r1", "impl", 1, str(repo))
+    )
+    sha = res.meta["sha"]
+    assert git(repo, "log", "-1", "--format=%an <%ae> / %cn <%ce>", sha) == (
+        "agentgraph <agentgraph@localhost> / agentgraph <agentgraph@localhost>"
+    )
+    assert os.environ["GIT_AUTHOR_NAME"] == "Someone Real"  # the caller's environment is untouched
+
+
+@pytest.mark.parametrize(("check", "gate"), [("import sys; sys.exit(0)", "pass"), ("import sys; sys.exit(3)", "fail")])
+def test_verifier_runs_the_test_gate_itself_and_shows_the_agent(repo, check, gate):
+    """The test result is objective: code runs it in the checkout, the agent only judges."""
+    import sys
+
+    (repo / "check.py").write_text(check + "\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "gate")
+    sha = git(repo, "rev-parse", "HEAD")
+    calls = []
+
+    class Spy(Inner):
+        def run(self, inp, ctx):
+            calls.append(inp)
+            return super().run(inp, ctx)
+
+    inner = Spy(action={"artifacts": [{"key": VERDICT, "content": "pass: fine"}]})
+    cmd = [sys.executable, "check.py"]
+    res = VerifierHandoff(inner, test_command=cmd).run(
+        inp({HANDOFF: json.dumps({"branch": "main", "sha": sha})}), RunContext("r1", "ver", 1, str(repo))
+    )
+    assert res.meta["gate_result"] == gate
+    shown = calls[0].artifacts["gate"]
+    assert shown.splitlines()[1] == f"exit {0 if gate == 'pass' else 3}"
+    # C24: the prompt inlines only artifacts the inbox names, so the gate and handoff must be named
+    prompt = render_prompt(calls[0])
+    assert f"--- artifact `gate` ---\n{shown}" in prompt and f"--- artifact `{HANDOFF}` ---" in prompt

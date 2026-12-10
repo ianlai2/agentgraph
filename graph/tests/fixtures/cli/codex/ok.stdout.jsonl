@@ -1,0 +1,4 @@
+{"type": "thread.started", "thread_id": "0198f1c2-7a55-7d20-9a3b-1f2e3d4c5b6a"}
+{"type": "turn.started"}
+{"type": "item.completed", "item": {"id": "item_0", "type": "agent_message", "text": "{\"notes\": \"planned\", \"send\": [{\"to\": \"coder\", \"content\": \"write it\"}], \"artifacts\": [], \"final\": \"\"}"}}
+{"type": "turn.completed", "usage": {"input_tokens": 1200, "cached_input_tokens": 800, "output_tokens": 60}}

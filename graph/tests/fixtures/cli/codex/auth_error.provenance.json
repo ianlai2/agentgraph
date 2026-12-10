@@ -1,0 +1,24 @@
+{
+ "provenance": "real-unauthenticated",
+ "captured": "2026-12-09T06:47Z",
+ "env": "D10 allowlist, HOME set to an empty temp dir",
+ "cli": "codex",
+ "version": "0.175.0",
+ "argv": [
+  "codex",
+  "exec",
+  "--json",
+  "--ignore-user-config",
+  "--ignore-rules",
+  "--skip-git-repo-check",
+  "-s",
+  "read-only",
+  "-C",
+  "<dir>",
+  "-o",
+  "<tmp>/last.txt",
+  "-"
+ ],
+ "exit": 1,
+ "result": "argv accepted; 401 Unauthorized events on stdout -> auth_error"
+}

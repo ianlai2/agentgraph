@@ -1,0 +1,24 @@
+Task 6.3: Docker image built and checked by hand, 2026-12-09T07:15Z, commit 1690e90 + working tree.
+
+Sandbox caveat: this cloud container intercepts TLS, so pip inside the build cannot verify PyPI.
+The image was built from a derived Dockerfile that differs from graph/deploy/Dockerfile only here:
+
+  13c13,14
+  < RUN pip install --no-cache-dir .
+  ---
+  > COPY --from=ca ca-bundle.crt /tmp/proxy-ca.crt
+  > RUN PIP_CERT=/tmp/proxy-ca.crt pip install --no-cache-dir . && rm /tmp/proxy-ca.crt
+
+  docker build -f Dockerfile.proxy --build-context ca=/root/.ccr -t agentgraph-test .   (from graph/)  -> exit 0
+  docker run -d -p 18080:8080 agentgraph-test
+  curl -sf http://127.0.0.1:18080/healthz                                                 -> ok
+  container log:
+    agentgraph [scripted] db=/data/agentgraph.db
+    console: http://0.0.0.0:8080   (sign in with the token: <redacted>)
+    notifications: off (set NTFY_TOPIC to enable)
+  docker exec <id> graph --help                                                            -> usage: graph [-h] [--db DB] ...
+  docker stop -t 10 <id>   (SIGTERM)                                                       -> log ends "stopped", exit=0
+
+Now scripted: graph/scripts/docker_smoke.sh does all of the above (BUILD_CA=/root/.ccr/ca-bundle.crt here:
+healthz ok, graph CLI in image ok, SIGTERM stopped exit 0), and the ubuntu `docker` CI job runs it
+without BUILD_CA. Windows CI does not build the image (no Linux containers there). Live mode in the image is not supported: the agent CLIs are not installed in it.

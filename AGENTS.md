@@ -1,0 +1,155 @@
+# AGENTS.md
+
+Instructions for every coding agent that works in this repo: Claude Code, Codex,
+OpenCode, Gemini CLI, Gemini Code Assist, Antigravity, Jules, Copilot, and any
+other agent. `CLAUDE.md` and `.gemini/settings.json` point here, so this file is
+the single source of truth. Instructions in this file take precedence over skill
+defaults (Superpowers says so itself).
+
+## Project
+
+- **What it is:** agentgraph, a durable agent-graph orchestrator. A SQLite mailbox
+  routes work between agents, and each agent is a terminal coding agent (Claude
+  Code, Codex, Gemini CLI, OpenCode) driven headless through its CLI, never through
+  an LLM API.
+- **Stack:** Python 3.11+, stdlib only at runtime; dev tools via `uv` (pytest,
+  ruff, pyright, import-linter). The product lives in `graph/`, which is
+  self-contained so it can be vendored.
+- **Install:** `cd graph && uv sync --locked`
+- **Test (all):** `graph/scripts/check.sh` (ruff, format, pyright, import-linter,
+  pytest, named mutants), then `uv run --project graph --with pyyaml==6.0.2 pytest tests/repo`
+- **Test (one file):** `cd graph && uv run pytest tests/core/test_leases.py`
+- **Lint / typecheck:** `cd graph && uv run ruff check . && uv run ruff format --check . && uv run pyright && uv run lint-imports`
+- **Build / run:** `cd graph && uv run graph serve` (console on
+  http://127.0.0.1:8765), `uv run graph start --goal "..." --entry planner`,
+  `uv run graph --dry-run start ...` to see the exact agent command lines
+- **Never do:** call an LLM API or SDK from `graph/`; give child agents API keys or
+  session tokens; answer the graph's questions to a human yourself; import
+  runners, console, CLI or notify code from `agentgraph.core`; merge or deploy
+  without the user
+
+### Rules and their enforcement
+
+Every rule here is checked mechanically. `tests/repo/test_rules_table.py`
+fails if an enforcement in this table no longer exists. Kinds: `test:` a pytest
+node (path from the repo root), `ruff:` a lint rule in `graph/pyproject.toml`,
+`importlinter:` a layering contract, `ci:` a job in a workflow under `.github/workflows/`,
+`script:` a file that must exist.
+
+| Rule | Enforcement |
+|---|---|
+| agentgraph never calls LLM APIs; agents are driven through vendor CLIs | `ruff:TID251`; `test:graph/tests/test_guardrails.py::test_sdk_import_banned`; `test:graph/tests/test_guardrails.py::test_sdk_ban_proven_on_real_case` |
+| `agentgraph.core` knows nothing of runners, console, CLI, notify or serve | `importlinter:core is stdlib-only`; `test:graph/tests/test_guardrails.py::test_core_layering` |
+| `graph/` passes its own checks when copied out alone | `ci:vendored` |
+| Every test is shown failing on deliberately broken code | `script:graph/scripts/prove_tests.py`; `test:graph/tests/test_prove_tests.py::test_every_test_file_has_a_mutant_or_a_reason` |
+| Linux and Windows both pass | `ci:graph` |
+| CI cancels superseded runs and pushes run only for `main`; every PR push runs every job, the Windows leg among them, drafts included; a PR whose changes against its base are only docs skips the code jobs, and the range is always the PR base, never the last push; main always runs them; an edit of the PR text runs only the report check, in its own workflow, so no skipped job can stand in for a red one; each rule is read from the parsed workflows, the changes job's script is run on a real history, and each rule has a mutant | `test:tests/repo/test_ci_cost.py::test_ci_keeps_its_cost_rules`; `test:tests/repo/test_ci_cost.py::test_each_rule_fails_on_its_mutant`; `test:tests/repo/test_ci_cost.py::test_the_rules_catch_the_workflow_that_ran_out_of_minutes`; `test:tests/repo/test_ci_cost.py::test_an_edit_of_the_pr_text_can_no_longer_turn_a_red_head_green` |
+| A PR report says "Ready to merge: yes" only beside a green CI run of the PR's head, every job in it and every one of them run, not skipped | `ci:report`; `script:scripts/check_report.py`; `test:tests/repo/test_check_report.py::test_ready_without_a_full_run_is_refused`; `test:tests/repo/test_check_report.py::test_ready_needs_the_heads_run_green_on_every_full_job`; `test:tests/repo/test_check_report.py::test_only_the_verdict_line_counts`; `test:tests/repo/test_check_report.py::test_ci_refuses_a_ready_report_it_cannot_check`; `test:tests/repo/test_check_report.py::test_ci_checks_reports_online`; `test:tests/repo/test_check_report.py::test_a_job_that_ran_no_step_is_never_green` |
+| The deploy image builds, answers `/healthz` and stops cleanly | `ci:docker`; `script:graph/scripts/docker_smoke.sh` |
+| Child agents never inherit API keys or session tokens | `test:graph/tests/runners/test_env.py::test_secrets_are_not_inherited_even_when_allowlisted`; `test:graph/tests/runners/test_env.py::test_a_real_child_sees_only_the_allowlist` |
+| Prompts never travel on the command line | `test:graph/tests/runners/test_cli_specs.py::test_prompt_goes_on_stdin_or_an_attached_file` |
+| A runner's whole process tree dies on timeout or cancel, and nothing else does | `test:graph/tests/runners/test_procs.py::test_timeout_kills_the_tree`; `test:graph/tests/runners/test_procs.py::test_only_the_runners_own_tree_is_killed` |
+| `full` permission needs an explicit opt-in | `test:graph/tests/runners/test_permissions.py::test_full_without_opt_in_is_refused` |
+| A verifier uses a different vendor from the implementer it checks | `test:graph/tests/core/test_vendor_gate.py::test_same_vendor_verifier_refused` |
+| Questions to the human are only ever answered by a human | `test:graph/tests/core/test_human_gate.py::test_question_to_human_is_never_claimed_by_an_agent` |
+| A stale worker cannot complete work it lost the lease on | `test:graph/tests/core/test_leases.py::test_stale_worker_cannot_complete_reclaimed_work` |
+| Runs stop at their budgets | `test:graph/tests/core/test_budgets.py::test_call_budget`; `test:graph/tests/core/test_budgets.py::test_gpu_hours_budget` |
+| An agent is never messaged or called without the input it declares (a verifier needs a `handoff`); a missing input is never retried and spends no call | `test:graph/tests/core/test_preconditions.py::test_a_send_to_a_node_whose_input_is_missing_is_rejected_by_name`; `test:graph/tests/core/test_preconditions.py::test_a_node_is_never_invoked_without_its_input_and_no_call_is_spent`; `test:graph/tests/core/test_preconditions.py::test_a_runner_that_finds_its_input_missing_is_not_retried`; `test:graph/tests/runners/test_handoff.py::test_the_verifier_declares_the_handoff_it_needs` |
+| A verifier sees exactly the handed-off commit, read-only | `test:graph/tests/runners/test_worktree.py::test_verifier_sees_exactly_the_handed_off_sha` |
+| `features/` maps every spec requirement to code and tests | `test:tests/repo/test_features_map.py::test_every_requirement_is_mapped` |
+| Skill copies for each harness are real files with the same content | `test:tests/repo/test_skills.py::test_skill_copies_are_identical_real_files` |
+| OpenSpec changes and specs validate | `ci:openspec` |
+
+Not mechanically enforced (judgement, checked in review): review with a
+different provider from the author; the Corrections log and twice rule in each
+change's `notes.md`.
+
+## How work happens here
+
+This repo is worked on by several different models and agents, often one after
+another on the same change. **The repo is the memory, not the chat.**
+
+- `openspec/specs/` is how the system behaves right now.
+- `openspec/changes/<change-id>/` is work in progress: `proposal.md`,
+  `design.md`, `specs/` (spec deltas), `tasks.md` (the progress tracker), and
+  optionally `plan.md` and `notes.md` (see below).
+
+Two tools, two jobs:
+
+- **OpenSpec** owns *what* we build and the plan: proposals, specs, tasks,
+  archive.
+- **Superpowers** owns *how* we build it: TDD, debugging, review, verification.
+
+### Lifecycle
+
+| Phase | OpenSpec | Superpowers (if installed in your harness) | Output |
+|---|---|---|---|
+| 1. Explore (optional) | `openspec-explore` | `brainstorming` | Decisions go into the change, not a separate doc |
+| 2. Propose | `openspec-propose` | — | `openspec/changes/<id>/` with proposal, design, spec deltas, tasks. **Stop for human review.** |
+| 3. Detailed plan (big changes only) | — | `writing-plans` | `openspec/changes/<id>/plan.md` |
+| 4. Implement | `openspec-apply-change` | `test-driven-development`, plus `subagent-driven-development` (or `executing-plans` if your harness has no subagents), `systematic-debugging` when stuck | Code, with `tasks.md` ticked as you go |
+| 5. Verify | `openspec-verify-change` | `verification-before-completion`, `requesting-code-review` | Green tests, review findings fixed |
+| 6. Finish | `openspec-archive-change` | `finishing-a-development-branch` | Specs updated, change archived, branch merged or PR opened |
+
+How to invoke these differs by agent. See the table in `README.md`.
+
+### Superpowers overrides for this repo
+
+These override the Superpowers skill defaults:
+
+1. **Don't write to `docs/superpowers/`.** Brainstorming results go into the
+   change's `proposal.md` / `design.md` (via `openspec-propose`, or by editing
+   them). `writing-plans` saves to `openspec/changes/<id>/plan.md`.
+2. **One plan.** `tasks.md` is the progress tracker. If `plan.md` exists, each
+   of its tasks says which `tasks.md` item it implements, and you tick
+   `tasks.md`, not `plan.md`.
+3. **Read before you ask.** If a change folder already exists, read it before
+   brainstorming, and don't re-ask questions it already answers.
+4. **Small stuff skips ceremony.** Typos, one-line fixes, dependency bumps and
+   config tweaks don't need an OpenSpec change or brainstorming. They still need
+   a test where one makes sense, and verification.
+5. **Worktrees go in `.worktrees/`**, which is gitignored.
+
+### No Superpowers in your harness?
+
+Follow the same discipline by hand: write a failing test first and watch it
+fail, write the smallest code that passes, run the full suite before claiming
+anything is done, and show the command output as evidence.
+
+## Handoff protocol (switching models or agents)
+
+**Starting a session:**
+
+1. Run `openspec list` to see the changes in progress.
+2. Read the change's `proposal.md`, `design.md`, `tasks.md` and `notes.md`
+   (and `plan.md` if present) before touching code.
+3. Run the test suite so you know the baseline.
+
+**Ending a session, or when you are about to run out of context:**
+
+1. Tick every finished task in `tasks.md`. Only tick a task once its test
+   passes.
+2. Add an entry to the end of `openspec/changes/<id>/notes.md`:
+
+   ```markdown
+   ## YYYY-MM-DD — <agent / model>
+   - Done: …
+   - Next: … (the exact next task)
+   - Watch out: … (failing tests, surprises, decisions made and why)
+   ```
+
+3. Commit, with the change id in the message (e.g. `add-auth: task 3.2 token refresh`).
+
+## Review
+
+Review with a **different provider** from the one that wrote the code when you
+can. That catches more than a model reviewing its own work. Review against the
+change's spec deltas, not just the diff.
+
+## Conventions
+
+- Commit messages: `<change-id>: <what>`, or `chore: …` / `fix: …` for work
+  outside a change.
+- Don't commit secrets, `.env` files, or anything under `.worktrees/`.
+- Generated agent files (`.agents/skills/openspec-*`, `.claude/skills/openspec-*`)
+  are managed by `openspec update`. Don't hand-edit them.

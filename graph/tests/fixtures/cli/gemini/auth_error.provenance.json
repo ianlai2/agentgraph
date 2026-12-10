@@ -1,0 +1,23 @@
+{
+ "provenance": "real-unauthenticated",
+ "captured": "2026-12-09T06:47Z",
+ "env": "D10 allowlist, HOME set to an empty temp dir",
+ "cli": "gemini",
+ "version": "0.73.0",
+ "argv": [
+  "gemini",
+  "-p",
+  "Follow the instructions on stdin.",
+  "-o",
+  "json",
+  "-e",
+  "none",
+  "--allowed-mcp-server-names",
+  "none",
+  "--approval-mode",
+  "plan",
+  "--skip-trust"
+ ],
+ "exit": 41,
+ "result": "argv accepted; JSON error with code 41 on stderr -> auth_error. Without --skip-trust the approval mode is overridden to 'default' in an untrusted folder."
+}

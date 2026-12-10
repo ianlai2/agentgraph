@@ -1,0 +1,6 @@
+{
+ "provenance": "derived-from-real",
+ "cli": "claude",
+ "source": "ok.json",
+ "result": "ok.json with an Action that sends a message"
+}

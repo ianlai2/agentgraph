@@ -1,0 +1,197 @@
+# orchestration-core Specification
+
+## Purpose
+
+Moves work between agents in a graph durably and safely. Messages survive
+crashes and are retried within limits. Every run ends in a known state that a
+human can steer.
+
+## Requirements
+
+### Requirement: Edges restrict who may message whom
+An agent SHALL only send messages to agents listed as its edges, or to `human` when `human` is one of its edges. Only agents marked as able to finish may end a run with a final answer. An action that breaks either rule SHALL be rejected as a whole, and none of its effects SHALL be written.
+
+#### Scenario: Message to a non-neighbour is rejected
+- **GIVEN** agent `coder` has edges `[reviewer]`
+- **WHEN** `coder` returns an action that sends a message to `planner`
+- **THEN** no message, artifact or final answer from that action is stored, and the incoming messages are retried
+
+#### Scenario: Non-finisher cannot finish
+- **GIVEN** agent `reviewer` is not allowed to finish
+- **WHEN** it returns an action with a non-empty final answer
+- **THEN** the action is rejected and the run stays running
+
+### Requirement: Messages are leased, and a lease is renewed while work continues
+A worker SHALL lease every message it takes. While its runner is still working, it SHALL renew the lease before expiry. If the worker stops renewing, the messages SHALL become claimable again once the lease expires. A renewal or completion from a worker whose lease was reclaimed SHALL have no effect.
+
+#### Scenario: Long run keeps its lease
+- **GIVEN** a lease of 1 second and a runner that takes 3 seconds
+- **WHEN** the worker is healthy
+- **THEN** no other worker claims those messages during the 3 seconds, and the runner is invoked exactly once
+
+#### Scenario: Crashed worker's messages are retried
+- **GIVEN** a worker leased messages and then stopped renewing
+- **WHEN** the lease expires
+- **THEN** another worker claims and processes the same messages
+
+#### Scenario: Stale worker cannot complete reclaimed work
+- **GIVEN** worker A's lease expired, and worker B reclaimed the same messages
+- **WHEN** worker A's runner finally returns an action
+- **THEN** worker A's action is discarded, neither its messages nor its artifacts are written, and only worker B's outcome marks the messages done
+
+### Requirement: Failed work is retried with backoff and then dead-lettered
+When a runner fails, the messages SHALL be retried after a delay that doubles with each attempt, up to the lease length. After the maximum number of attempts, the messages SHALL be marked dead and kept with the last error. A retry SHALL be shown why the previous attempt at the same messages was rejected.
+
+#### Scenario: Retry succeeds
+- **GIVEN** a runner that fails once and then succeeds, and a maximum of 3 attempts
+- **WHEN** a message is processed
+- **THEN** it ends as done after 2 attempts, with no earlier retry than the backoff delay
+
+#### Scenario: Retries exhausted
+- **GIVEN** a runner that always fails, and a maximum of 2 attempts
+- **WHEN** a message is processed
+- **THEN** the message is marked dead with the error recorded, and no further attempt is made
+
+#### Scenario: A retry is told why
+- **GIVEN** an agent whose action was rejected because a message it sent lacked a required artifact
+- **WHEN** the same messages are retried
+- **THEN** the agent's input and prompt carry the rejection, naming the missing artifact
+
+### Requirement: An agent is never woken without the input it needs
+A runner MAY declare the artifacts (and JSON fields) it needs. The orchestrator SHALL reject an action that messages such an agent while they are missing, naming what is missing, and SHALL NOT invoke the agent without them: its messages are dead-lettered at once, spending no call. A runner that finds its input missing SHALL fail as `precondition_missing`, which is never retried.
+
+#### Scenario: Message to the verifier before any handoff
+- **GIVEN** a verifier that needs a `handoff` artifact with `branch` and `sha`
+- **WHEN** an agent messages the verifier without one, or with one that lacks `sha`
+- **THEN** the action is rejected as `invalid_action` with an error naming the missing artifact or field, and the verifier is not invoked
+
+#### Scenario: Verifier started without a handoff
+- **GIVEN** a run whose entry is that verifier and no `handoff` artifact
+- **WHEN** the verifier's message is claimed
+- **THEN** the message is dead after one attempt with the reason, the run's call count stays 0, no run record is written, and the run ends as stalled
+
+#### Scenario: A role sees in full the artifacts its prompt names
+- **GIVEN** an agent whose system prompt names artifacts as `handoff` and `verdict`, and a board with those and others
+- **WHEN** its prompt is rendered for a message that names none of them
+- **THEN** `handoff` and `verdict` are inlined in full, and the other artifacts appear only in the index
+
+#### Scenario: A missing precondition is not retried
+- **GIVEN** a runner that fails with `precondition_missing`
+- **WHEN** its message is processed with a maximum of 5 attempts
+- **THEN** it is invoked once and the message is dead
+
+### Requirement: Runs stop at their budgets
+Each run SHALL have limits on messages sent (hops), runner invocations, tokens (when runners report them) and GPU-hours used. A run that would exceed any of them SHALL end as failed, with the limit named in its result. GPU-hours SHALL be enforced while a job is still running, not only when it completes.
+
+#### Scenario: Call budget exhausted
+- **GIVEN** a run with a limit of 2 invocations and agents that keep messaging each other
+- **WHEN** a third invocation would start
+- **THEN** the run ends as failed with a result naming the call budget, and pending messages are cancelled
+
+#### Scenario: GPU-hours budget exhausted
+- **GIVEN** a run with a limit of 1.0 GPU-hour
+- **WHEN** completed jobs report 1.2 GPU-hours in total
+- **THEN** the run ends as failed with a result naming the GPU-hours budget
+
+#### Scenario: GPU-hours budget reached by a running job
+- **GIVEN** a run with 0.5 GPU-hours left and a running job declared with 2 GPUs
+- **WHEN** the job's elapsed GPU-hours reach the remaining budget
+- **THEN** the job's process tree is killed, the outcome is `budget_exceeded`, and the run ends as failed naming the GPU-hours budget
+
+#### Scenario: Hop budget exhausted
+- **GIVEN** a run with a limit of 3 messages and two agents that keep messaging each other
+- **WHEN** a send would make the fourth message
+- **THEN** the run ends as failed with a result naming the hop budget
+
+#### Scenario: Token budget exhausted
+- **GIVEN** a run with a limit of 1000 tokens and a runner that reports 600 tokens per invocation
+- **WHEN** the second invocation is recorded
+- **THEN** the run ends as failed with a result naming the token budget
+
+### Requirement: Quiet runs are reported as stalled
+A running run with no pending or in-flight messages and no final answer SHALL be marked stalled after the stall timeout. Its result SHALL count the dead-lettered messages. A run waiting on a question to `human` SHALL NOT be marked stalled.
+
+#### Scenario: Run stalls after dead-lettering
+- **GIVEN** the only pending message of a run is dead-lettered
+- **WHEN** the stall timeout passes
+- **THEN** the run is stalled and its result counts 1 dead-lettered message
+
+#### Scenario: Waiting on the human is not a stall
+- **GIVEN** a run whose only pending message is a question to `human`
+- **WHEN** the stall timeout passes
+- **THEN** the run remains running
+
+### Requirement: Repeated sends do not duplicate work
+A retried action that produces the same message SHALL NOT enqueue it twice. An agent SHALL NOT ask `human` a question identical to one that is still unanswered in the same run.
+
+#### Scenario: Duplicate question suppressed
+- **GIVEN** an unanswered question "Ship it?" from `planner` in a run
+- **WHEN** any agent in that run sends "Ship it?" to `human` again
+- **THEN** only one unanswered question exists
+
+### Requirement: Humans can steer a run
+An operator SHALL be able to start a run, send an instruction to any agent, answer a question, and pause, resume or cancel a run. Paused runs SHALL NOT be claimed by workers. Sending an instruction to a stalled run SHALL revive it. Steering an ended run SHALL be refused.
+
+#### Scenario: Pause holds work
+- **GIVEN** a paused run with a queued message
+- **WHEN** workers poll
+- **THEN** the message stays queued until the run is resumed
+
+#### Scenario: A question to the human waits for the human
+- **GIVEN** an agent that sends a question to `human`
+- **WHEN** workers poll for any length of time
+- **THEN** no worker claims the question, no agent answers it, and the run stays `running` until an operator instruction arrives
+
+#### Scenario: Answer clears the question
+- **GIVEN** an unanswered question to `human`
+- **WHEN** the operator sends an instruction to that run
+- **THEN** the question is marked answered and the instruction is delivered
+
+#### Scenario: A message to an agent no worker serves is refused
+- **GIVEN** a database where a graph has registered its agents
+- **WHEN** an operator starts a run at, or sends an instruction to, an agent not among them
+- **THEN** the request is refused naming the agent, and no message is queued
+
+### Requirement: Cancelling discards in-flight output
+When a run is cancelled while an agent is working, the agent's eventual action SHALL be discarded, and it SHALL NOT create messages or artifacts.
+
+#### Scenario: Action after cancel is discarded
+- **GIVEN** an agent is mid-invocation
+- **WHEN** the run is cancelled and the agent then returns an action with a message
+- **THEN** no new message or artifact exists for that run
+
+### Requirement: Every runner invocation is recorded
+Each invocation SHALL append a run record, with the columns listed in design D5, to a runs database that is separate from the disposable mailbox database. Each record SHALL carry one outcome class: `ok`, `invalid_action`, `edge_violation`, `runner_error`, `auth_error`, `rate_limited`, `timeout`, `budget_exceeded`, `precondition_missing`, `cancelled` or `lease_lost` (the action was discarded because another worker had reclaimed the lease).
+
+#### Scenario: Records outlive the mailbox
+- **GIVEN** a finished run with run records
+- **WHEN** the mailbox database file is deleted
+- **THEN** the run records are still readable from the runs database
+
+#### Scenario: Invalid output is classified
+- **GIVEN** a runner whose output is not a valid action
+- **WHEN** it is invoked
+- **THEN** a run record with outcome `invalid_action` is stored, and the messages are retried
+
+#### Scenario: A call in flight at shutdown is recorded
+- **GIVEN** an agent mid-call when the workers stop
+- **WHEN** the worker stops
+- **THEN** a run record with outcome `cancelled` is stored for that call, so there is one record per counted call
+
+#### Scenario: Verdicts and test gates are recorded
+- **GIVEN** a verifier that runs behind the handoff wrapper with a test command
+- **WHEN** it is invoked
+- **THEN** its run record carries the SHA it actually checked out, the test gate's result (`pass` or `fail`) and the verifier's verdict (`pass`, `fail` or `unclear`)
+
+### Requirement: Verifiers use a different vendor from implementers
+An agent with the verifier role SHALL use a different vendor from every agent with the implementer role in the same graph. A graph that breaks this rule SHALL fail to load, unless the documented same-vendor override is set explicitly. When the override is set, every run record SHALL show that the override was in effect.
+
+#### Scenario: Same-vendor verifier refused
+- **GIVEN** an implementer and a verifier that both use vendor `anthropic`
+- **WHEN** the graph is loaded without the override
+- **THEN** loading fails with an error naming both agents and the override
+
+#### Scenario: Override allowed and recorded
+- **GIVEN** the same graph, loaded with the same-vendor override set
+- **WHEN** a run executes
+- **THEN** the run proceeds, and each run record shows the override was in effect

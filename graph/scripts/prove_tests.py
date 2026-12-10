@@ -1,0 +1,752 @@
+"""Prove the core tests catch regressions (design D7).
+
+Each named mutant is a small source patch that breaks one behaviour. For each, this script makes a
+fresh copy of graph/, applies the patch there (never to the real tree), and runs the test that is
+supposed to catch it. A mutant must be *killed*: its test must fail.
+
+- Every patch target must occur exactly once in its file; otherwise the mutant is reported as
+  `missing` (the code moved and the mutant needs updating), separately from a surviving mutant.
+- The unmutated copy must pass every target test first (`baseline`), so a failure means the mutant.
+
+Usage: python scripts/prove_tests.py [--only NAME ...] [--jobs N]
+Exit code: 0 only if every mutant is killed and none is missing.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from pathlib import Path
+
+GRAPH = Path(__file__).resolve().parents[1]
+ORC = "agentgraph/core/orchestrator.py"
+CTL = "agentgraph/core/control.py"
+TYPES = "agentgraph/core/types.py"
+PROCS = "agentgraph/runners/procs.py"
+ENV = "agentgraph/runners/env.py"
+HEADLESS = "agentgraph/runners/headless.py"
+SPECS_ = "agentgraph/runners/cli_specs.py"
+RSPECS = "agentgraph/runners/specs.py"
+JOB = "agentgraph/runners/job.py"
+WT = "agentgraph/runners/worktree.py"
+CLI = "agentgraph/cli.py"
+TOY = "agentgraph/examples/toy_ml_graph.py"
+SCRIPTED = "agentgraph/runners/scripted.py"
+HANDOFF_ = "agentgraph/runners/handoff.py"
+VERIFY = "scripts/verify_graph.py"
+DEMO = "agentgraph/examples/demo_graph.py"
+HEADLESS_ = "agentgraph/runners/headless.py"
+CONSOLE = "agentgraph/console/server.py"
+NOTIFY = "agentgraph/notify.py"
+CONTROL = "agentgraph/core/control.py"
+DOCKERFILE = "deploy/Dockerfile"
+
+
+@dataclass
+class Mutant:
+    name: str
+    test: str  # pytest node id, relative to graph/
+    edits: list[tuple[str, str, str]] = field(default_factory=list)  # (file, target, replacement)
+    platform: str | None = None  # "posix" or "win32": only meaningful (and only run) there
+
+
+MUTANTS = [
+    Mutant(
+        "edges-not-checked",
+        "tests/core/test_edges.py::test_message_to_non_neighbour_is_rejected",
+        [(ORC, 'if s["to"] not in node.can_message:', "if False:")],
+    ),
+    Mutant(
+        "anyone-may-finish",
+        "tests/core/test_edges.py::test_non_finisher_cannot_finish",
+        [(ORC, 'if action.get("final") and not node.can_finish:', "if False:")],
+    ),
+    Mutant(
+        "no-heartbeat",
+        "tests/core/test_leases.py::test_long_run_keeps_its_lease_and_runs_once",
+        [(ORC, "every = self.limits.lease_seconds / 3", "every = self.limits.lease_seconds * 100")],
+    ),
+    Mutant(
+        "expired-lease-never-reclaimed",
+        "tests/core/test_leases.py::test_crashed_workers_messages_are_retried",
+        [
+            (
+                ORC,
+                "\" (m.status='queued' OR (m.status='leased' AND m.lease_until<?))\"",
+                "\" (m.status='queued' AND m.lease_until<?)\"",
+            ),
+        ],
+    ),
+    Mutant(
+        "no-fencing",
+        "tests/core/test_leases.py::test_stale_worker_cannot_complete_reclaimed_work",
+        [(ORC, "if done.rowcount != 1:", "if False:")],
+    ),
+    Mutant(
+        "lost-lease-not-noticed",
+        "tests/core/test_leases.py::test_lost_lease_cancels_the_runner",
+        [(ORC, "if renewed < len(fence):", "if False:")],
+    ),
+    Mutant(
+        "no-backoff",
+        "tests/core/test_retry.py::test_retry_waits_with_exponential_backoff",
+        [(ORC, "delay = min(self.limits.lease_seconds, self.limits.retry_base * 2 ** (token - 1))", "delay = 0")],
+    ),
+    Mutant(
+        "never-dead-letter",
+        "tests/core/test_retry.py::test_retries_exhausted_dead_letters",
+        [(ORC, "if not retry or token >= self.limits.max_attempts:", "if token >= self.limits.max_attempts + 100:")],
+    ),
+    Mutant(
+        "ignore-call-budget",
+        "tests/core/test_budgets.py::test_call_budget",
+        [(ORC, 'if run["calls"] >= self.limits.max_calls:', "if False:")],
+    ),
+    Mutant(
+        "ignore-hop-budget",
+        "tests/core/test_budgets.py::test_hop_budget",
+        [(ORC, "if hops > self.limits.max_hops:", "if False:")],
+    ),
+    Mutant(
+        "ignore-token-budget",
+        "tests/core/test_budgets.py::test_token_budget",
+        [(ORC, 'if lim.max_tokens is not None and run["tokens"] >= lim.max_tokens:', "if False:")],
+    ),
+    Mutant(
+        "ignore-gpu-budget",
+        "tests/core/test_budgets.py::test_gpu_hours_budget",
+        [(ORC, 'if lim.max_gpu_hours is not None and run["gpu_hours"] >= lim.max_gpu_hours:', "if False:")],
+    ),
+    Mutant(
+        "no-stall-detection",
+        "tests/core/test_stall.py::test_run_stalls_after_dead_lettering",
+        [(ORC, 'if not live and now - run["updated"] > self.limits.stall_seconds:', "if False:")],
+    ),
+    Mutant(
+        "human-wait-counts-as-stall",
+        "tests/core/test_stall.py::test_waiting_on_the_human_is_not_a_stall",
+        [
+            (
+                ORC,
+                "\"SELECT COUNT(*) c FROM messages WHERE run_id=? AND status IN ('queued','leased')\", (run[\"id\"],)",
+                "\"SELECT COUNT(*) c FROM messages WHERE run_id=? AND status IN ('queued','leased') AND recipient!='human'\", (run[\"id\"],)",
+            )
+        ],
+    ),
+    Mutant(
+        "duplicate-questions-allowed",
+        "tests/core/test_idempotency.py::test_duplicate_question_suppressed",
+        [(ORC, 's["to"] == HUMAN\n', 'False and s["to"] == HUMAN\n')],
+    ),
+    Mutant(
+        "pause-ignored",
+        "tests/core/test_control.py::test_pause_holds_work_until_resume",
+        [(ORC, "r.status='running' AND", "r.status IN ('running','paused') AND")],
+    ),
+    Mutant(
+        "stalled-run-not-revived",
+        "tests/core/test_control.py::test_instruction_revives_a_stalled_run",
+        [(CTL, 'if st["status"] == "stalled":', "if False:")],
+    ),
+    Mutant(
+        "answer-leaves-question-open",
+        "tests/core/test_control.py::test_answer_clears_the_question",
+        [(CTL, "if sender == HUMAN:", "if False:")],
+    ),
+    Mutant(
+        "cancel-does-not-discard",
+        "tests/core/test_cancel.py::test_action_after_cancel_is_discarded",
+        [(ORC, 'return "cancelled", woken, st["hops"]', "pass")],
+    ),
+    Mutant(
+        "invalid-output-misclassified",
+        "tests/core/test_run_records.py::test_invalid_output_is_classified_and_retried",
+        [
+            (
+                TYPES,
+                'class InvalidAction(RunnerFailure):\n    outcome = "invalid_action"',
+                'class InvalidAction(RunnerFailure):\n    outcome = "runner_error"',
+            )
+        ],
+    ),
+    Mutant(
+        "records-in-mailbox",
+        "tests/core/test_run_records.py::test_records_outlive_the_mailbox",
+        [
+            (
+                ORC,
+                'runs_db = runs_db or os.path.join(os.path.dirname(os.path.abspath(db_path)), "runs.db")',
+                "runs_db = db_path",
+            )
+        ],
+    ),
+    Mutant(
+        "no-vendor-gate",
+        "tests/core/test_vendor_gate.py::test_same_vendor_verifier_refused",
+        [(ORC, "if vendor[v.name] is not None and vendor[v.name] == vendor[i.name]:", "if False:")],
+    ),
+    Mutant(
+        "override-not-recorded",
+        "tests/core/test_vendor_gate.py::test_override_allowed_and_recorded",
+        [(ORC, "same_vendor_override=self.limits.allow_same_vendor,", "same_vendor_override=False,")],
+    ),
+    Mutant(
+        "agents-answer-the-human",
+        "tests/core/test_human_gate.py::test_question_to_human_is_never_claimed_by_an_agent",
+        [
+            (ORC, '" WHERE m.recipient=? AND', "\" WHERE (m.recipient=? OR m.recipient='human') AND"),
+            (
+                ORC,
+                '" WHERE recipient=? AND run_id=? AND"',
+                "\" WHERE (recipient=? OR recipient='human') AND run_id=? AND\"",
+            ),
+        ],
+    ),
+]
+
+MUTANTS += [
+    Mutant(
+        "no-process-group",
+        "tests/runners/test_procs.py::test_timeout_kills_the_tree",
+        [(PROCS, 'kwargs["start_new_session"] = True', 'kwargs["start_new_session"] = False')],
+        platform="posix",
+    ),
+    Mutant(
+        "no-job-object",
+        "tests/runners/test_procs.py::test_timeout_kills_the_tree",
+        [
+            (PROCS, "info.BasicLimitInformation.LimitFlags = 0x2000", "info.BasicLimitInformation.LimitFlags = 0"),
+            (PROCS, "                self.job.terminate()", "                pass"),
+        ],
+        platform="win32",
+    ),
+    Mutant(
+        "no-output-cap",
+        "tests/runners/test_procs.py::test_output_is_capped_and_decoded",
+        [(PROCS, "if size <= cap:", "if True:")],
+    ),
+    Mutant(
+        "secrets-inherited",
+        "tests/runners/test_env.py::test_secrets_are_not_inherited_even_when_allowlisted",
+        [(ENV, "        if k in DENY:\n            continue\n", "")],
+    ),
+    Mutant(
+        "no-redaction",
+        "tests/runners/test_env.py::test_redaction_of_token_shapes_and_secret_values",
+        [(ENV, 'out = _TOKEN_SHAPES.sub("[redacted]", out)', "out = out")],
+    ),
+    Mutant(
+        "prompt-not-on-stdin",
+        "tests/runners/test_headless.py::test_hostile_goal_goes_on_stdin_only",
+        [(HEADLESS, "stdin_path=inv.stdin_path,", "stdin_path=None,")],
+    ),
+    Mutant(
+        "auth-not-classified",
+        "tests/runners/test_headless.py::test_auth_failures_are_classified",
+        [(HEADLESS, "if AUTH.search(blob):", "if False:")],
+    ),
+    Mutant(
+        "rate-limit-not-classified",
+        "tests/runners/test_headless.py::test_rate_limits_are_classified",
+        [(HEADLESS, "if RATE.search(blob):", "if False:")],
+    ),
+    Mutant(
+        "sessions-not-kept",
+        "tests/runners/test_resume.py::test_second_claude_invocation_resumes",
+        [(HEADLESS, "self._sessions[(ctx.run_id, ctx.agent)] = p.session_id", "pass")],
+    ),
+    Mutant(
+        "session-ids-not-validated",
+        "tests/runners/test_cli_specs.py::test_malformed_session_id_starts_fresh",
+        [(SPECS_, "resume = valid_session(cli, session_id)", "resume = bool(session_id)")],
+    ),
+    Mutant(
+        "full-without-opt-in",
+        "tests/runners/test_permissions.py::test_full_without_opt_in_is_refused",
+        [(ORC, 'if "full" in levels and not limits.allow_full:', "if False:")],
+    ),
+    Mutant(
+        "missing-cli-not-caught",
+        "tests/runners/test_specs.py::test_missing_cli_fails_naming_agent_and_cli",
+        [(RSPECS, "if not exe:", "if False:")],
+    ),
+    Mutant(
+        "gpu-budget-only-after-the-job",
+        "tests/runners/test_job.py::test_gpu_budget_reached_mid_job_kills_it",
+        [
+            (
+                JOB,
+                "if ctx.gpu_hours_remaining is not None and self.gpus and gpu_hours() >= ctx.gpu_hours_remaining:",
+                "if False:",
+            )
+        ],
+    ),
+    Mutant(
+        "orphans-left-running",
+        "tests/runners/test_job.py::test_orphan_is_killed_before_the_retry_starts",
+        [(JOB, "if kill_orphan(ctx.workdir):", "if False:")],
+    ),
+    Mutant(
+        "verifier-checkout-writable",
+        "tests/runners/test_worktree.py::test_verifier_sees_exactly_the_handed_off_sha",
+        [(WT, "_set_writable(path, False)", "pass")],
+    ),
+    Mutant(
+        "verifier-gets-wrong-sha",
+        "tests/runners/test_worktree.py::test_verifier_sees_exactly_the_handed_off_sha",
+        [
+            (
+                WT,
+                '_git(self.repo, "worktree", "add", "--detach", str(path), full)',
+                '_git(self.repo, "worktree", "add", "--detach", str(path), "HEAD")',
+            )
+        ],
+    ),
+    Mutant(
+        "cleanup-removes-everything",
+        "tests/runners/test_worktree.py::test_cleanup_removes_only_what_the_graph_created",
+        [
+            (
+                WT,
+                "for p in self._created():",
+                'for p in [ln.split()[0] for ln in _git(self.repo, "worktree", "list").splitlines()[1:]]:',
+            )
+        ],
+    ),
+    Mutant(
+        "dry-run-start-writes",
+        "tests/cli/test_dry_run.py::test_dry_run_start_writes_nothing",
+        [
+            (
+                CLI,
+                '    if args.dry_run:\n        print_plan(plan(nodes), args.json, f"start',
+                '    if False:\n        print_plan(plan(nodes), args.json, f"start',
+            )
+        ],
+    ),
+    Mutant(
+        "dry-run-steering-writes",
+        "tests/cli/test_dry_run.py::test_dry_run_steering_writes_nothing",
+        [
+            (
+                CLI,
+                '    if args.dry_run:\n        print(f"dry run: would',
+                '    if False:\n        print(f"dry run: would',
+            )
+        ],
+    ),
+    Mutant(
+        "dry-run-argv-not-the-workers",
+        "tests/cli/test_dry_run.py::test_dry_run_prints_the_same_argv_the_worker_uses",
+        [(CLI, 'workdir=n.workdir), "<scratch>").argv', 'workdir=n.workdir), "<scratch>").argv[:-1]')],
+    ),
+    Mutant(
+        "unknown-entry-accepted",
+        "tests/cli/test_commands.py::test_unknown_entry_is_refused",
+        [(CLI, "if entry is not None and entry not in", "if False and entry not in")],
+    ),
+    Mutant(
+        "status-creates-the-db",
+        "tests/cli/test_status.py::test_status_without_a_database",
+        [
+            (
+                CLI,
+                '    if not os.path.exists(path):\n        return None\n    con = sqlite3.connect(f"file:{Path(path).as_posix()}?mode=ro"',
+                '    con = sqlite3.connect(f"file:{Path(path).as_posix()}?mode=rwc"',
+            )
+        ],
+    ),
+    Mutant(
+        "serve-without-workers",
+        "tests/cli/test_serve.py::test_serve_runs_workers_console_and_stops_cleanly",
+        [(CLI, "    orc.start()\n", "")],
+    ),
+    Mutant(
+        "serve-ignores-sigint",
+        "tests/cli/test_serve.py::test_serve_runs_workers_console_and_stops_cleanly",
+        [(CLI, "add_signal_handler(sig, stop.set)", "add_signal_handler(sig, lambda: None)")],
+        platform="posix",
+    ),
+    Mutant(
+        "console-reads-without-token",
+        "tests/test_console_api.py::test_api_needs_the_token",
+        [
+            (
+                CONSOLE,
+                "if not self._authed():\n                    return self._json(401",
+                "if False:\n                    return self._json(401",
+            )
+        ],
+    ),
+    Mutant(
+        "console-accepts-form-posts",
+        "tests/test_console_api.py::test_api_needs_the_token",
+        [(CONSOLE, ' or self.headers.get("Content-Type") != "application/json"', "")],
+    ),
+    Mutant(
+        "unknown-agent-accepted",
+        "tests/test_console_api.py::test_unknown_agent_is_refused",
+        [(CONTROL, "if known and name not in known and name != HUMAN:", "if False:")],
+    ),
+    Mutant(
+        "notify-scans-past-its-mark",
+        "tests/test_notify.py::test_an_event_written_during_a_poll_is_reported_exactly_once",
+        [(NOTIFY, "e.id>? AND e.id<=? AND", "e.id>? AND e.id<=?+1e18 AND")],
+    ),
+    Mutant(
+        "notify-replays-on-restart",
+        "tests/test_notify.py::test_restart_does_not_replay_old_notifications",
+        [(NOTIFY, 'last_msg = db.execute("SELECT COALESCE(MAX(id),0) FROM messages").fetchone()[0]', "last_msg = 0")],
+    ),
+    Mutant(
+        "dockerfile-copies-missing-path",
+        "tests/test_deploy.py::test_every_path_the_dockerfile_copies_exists",
+        [(DOCKERFILE, "COPY agentgraph ./agentgraph", "COPY src ./agentgraph")],
+    ),
+    Mutant(
+        "headless-session-not-recorded",
+        "tests/runners/test_contract.py::test_scripted_and_headless_interchangeable",
+        [(HEADLESS_, '            "session_id": p.session_id,', '            "session_id": None,')],
+    ),
+    Mutant(
+        "legacy-spec-gets-a-generic-error",
+        "tests/test_migration.py::test_old_spec_names_the_new_form",
+        [(RSPECS, "if kind in LEGACY:", "if False:")],
+    ),
+    Mutant(
+        "path-checked-before-spec-form",
+        "tests/test_migration.py::test_old_models_env_fails_at_graph_load",
+        [(DEMO, "        parse_spec(name, spec)\n", "        pass\n")],
+    ),
+    Mutant(
+        "verify-drives-past-a-question",
+        "tests/test_verify_graph.py::test_a_question_for_the_human_stops_the_drive_unanswered",
+        [(VERIFY, "            if asks:\n                break", "            if False:\n                break")],
+    ),
+    Mutant(
+        "verify-ignores-failing-tests",
+        "tests/test_verify_graph.py::test_failing_tests_fail_the_verification",
+        [(VERIFY, '            doc["tests"] is None or doc["tests"]["exit_code"] == 0,\n', "            True,\n")],
+    ),
+    Mutant(
+        "verify-leaves-the-mailbox",
+        "tests/test_verify_graph.py::test_the_mailbox_is_removed_unless_kept",
+        [(VERIFY, "            shutil.rmtree(tmp, ignore_errors=True)\n", "")],
+    ),
+    Mutant(
+        "graph-chatter-corrupts-json",
+        "tests/cli/test_dry_run.py::test_dry_run_json_is_pure_json_and_the_flag_works_after_the_command",
+        [(CLI, "contextlib.redirect_stdout(sys.stderr)", "contextlib.nullcontext()")],
+    ),
+    Mutant(
+        "shutdown-drops-the-in-flight-record",
+        "tests/core/test_run_records.py::test_a_call_in_flight_at_shutdown_is_still_recorded",
+        [
+            (
+                ORC,
+                '        except asyncio.CancelledError:  # workers stopping: record the call, then let the task end\n            outcome, err, stopping = "cancelled", "workers stopped while the runner was working", True\n',
+                "",
+            )
+        ],
+    ),
+    Mutant(
+        "start-traceback-on-unknown-agent",
+        "tests/cli/test_commands.py::test_start_against_a_database_of_another_graph",
+        [
+            (
+                CLI,
+                "    except ValueError as e:  # e.g. the database was registered",
+                "    except KeyError as e:  # e.g. the database was registered",
+            )
+        ],
+    ),
+    Mutant(
+        "custom-graph-gets-demo-limits",
+        "tests/cli/test_serve.py::test_a_custom_graph_gets_live_limits_not_the_demos",
+        [(CLI, 'if mode(args) == "scripted" and not args.graph:', 'if mode(args) == "scripted":')],
+    ),
+    Mutant(
+        "demo-never-retries",
+        "tests/test_demo_scripted.py::test_the_demo_shows_a_retry_and_always_finishes",
+        [(SCRIPTED, "ctx.attempt <= self.fail_first_attempts or ", "")],
+    ),
+    Mutant(
+        "handoff-commits-as-the-caller",
+        "tests/runners/test_handoff.py::test_env_has_no_personal_identity_leak",
+        [(HANDOFF_, "if k not in _GIT_IDENTITY_ENV}", "}")],
+    ),
+    Mutant(
+        "verifier-checks-out-head-not-the-sha",
+        "tests/runners/test_handoff.py::test_verifier_runs_in_a_read_only_checkout_of_the_handed_off_sha",
+        [
+            (
+                HANDOFF_,
+                "path = self._repo(ctx).verifier(sha)",
+                'path = self._repo(ctx).verifier(_git(Path(ctx.workdir or "."), "rev-parse", "main"))',
+            )
+        ],
+    ),
+    Mutant(
+        "verifier-trusts-a-garbled-handoff",
+        "tests/runners/test_handoff.py::test_verifier_refuses_a_bad_handoff_before_checking_anything_out",
+        [(HANDOFF_, "if not isinstance(sha, str) or not SHA.fullmatch(sha):", "if not sha:")],
+    ),
+    Mutant(
+        "gate-result-from-the-agent",
+        "tests/runners/test_handoff.py::test_verifier_runs_the_test_gate_itself_and_shows_the_agent",
+        [(HANDOFF_, '"gate_result": gate,', '"gate_result": "pass",')],
+    ),
+    Mutant(
+        "wrapper-hides-the-vendor",
+        "tests/runners/test_handoff.py::test_wrappers_keep_the_safety_gates",
+        [(HANDOFF_, "self.vendor: str = inner.vendor", "self.vendor: str = str(id(self))")],
+    ),
+    Mutant(
+        "raw-output-unredacted",
+        "tests/runners/test_headless.py::test_raw_output_is_kept_redacted_when_asked",
+        [(HEADLESS_, "write_bytes(redact(stdout, limit=len(stdout) + 1).encode(", "write_bytes((stdout).encode(")],
+    ),
+    Mutant(
+        "toy-graph-without-handoff",
+        "tests/runners/test_toy_graph.py::test_rehearsal_of_the_real_run",
+        [(TOY, 'ImplementerHandoff(make("implementer", "edit"), change)', 'make("implementer", "edit")')],
+    ),
+    # C23 graph-topology: a node's input is a precondition checked in code, never retried.
+    Mutant(
+        "send-to-a-node-without-its-input",
+        "tests/core/test_preconditions.py::test_a_send_to_a_node_whose_input_is_missing_is_rejected_by_name",
+        [(ORC, "if missing := _missing(target, board):", 'if missing := "":')],
+    ),
+    Mutant(
+        "precondition-ignores-missing-fields",
+        "tests/core/test_preconditions.py::test_a_send_to_a_node_whose_input_is_missing_is_rejected_by_name",
+        [
+            (
+                ORC,
+                "if absent := [f for f in fields if not (isinstance(doc.get(f), str) and doc[f])]:",
+                "if absent := []:",
+            )
+        ],
+    ),
+    Mutant(
+        "node-invoked-without-its-input",
+        "tests/core/test_preconditions.py::test_a_node_is_never_invoked_without_its_input_and_no_call_is_spent",
+        [(ORC, "if missing := _missing(node, arts):", 'if missing := "":')],
+    ),
+    Mutant(
+        "missing-input-retried-before-the-call",
+        "tests/core/test_preconditions.py::test_a_node_is_never_invoked_without_its_input_and_no_call_is_spent",
+        [(ORC, "fence, err, retry=False)", "fence, err, retry=True)")],
+    ),
+    Mutant(
+        "missing-input-retried-after-the-call",
+        "tests/core/test_preconditions.py::test_a_runner_that_finds_its_input_missing_is_not_retried",
+        [(ORC, "retry=outcome != PreconditionMissing.outcome)", "retry=True)")],
+    ),
+    Mutant(
+        "retry-not-told-why",
+        "tests/core/test_preconditions.py::test_a_retry_is_told_why_the_previous_attempt_was_rejected",
+        [(ORC, '"\\n".join(dict.fromkeys(m["error"] for m in batch if m["error"])),', '"",')],
+    ),
+    Mutant(
+        "prompt-hides-the-retry-error",
+        "tests/core/test_preconditions.py::test_a_retry_is_told_why_the_previous_attempt_was_rejected",
+        [("agentgraph/core/prompt.py", "if inp.retry_error", "if False")],
+    ),
+    Mutant(
+        "verifier-declares-no-input",
+        "tests/runners/test_handoff.py::test_the_verifier_declares_the_handoff_it_needs",
+        [(HANDOFF_, '= {HANDOFF: ["branch", "sha"]}', "= {}")],
+    ),
+    Mutant(
+        "missing-handoff-is-retryable",
+        "tests/runners/test_handoff.py::test_verifier_refuses_a_bad_handoff_before_checking_anything_out",
+        [
+            (
+                HANDOFF_,
+                'raise PreconditionMissing(f"no {HANDOFF!r} artifact',
+                'raise InvalidAction(f"no {HANDOFF!r} artifact',
+            )
+        ],
+    ),
+    Mutant(
+        "verifier-prompt-hides-the-gate",
+        "tests/runners/test_handoff.py::test_verifier_runs_the_test_gate_itself_and_shows_the_agent",
+        [(HANDOFF_, "inbox=[note, *inp.inbox]", "inbox=inp.inbox")],
+    ),
+    Mutant(
+        "role-prompt-dependencies-not-inlined",
+        "tests/runners/test_toy_graph.py::test_every_role_sees_in_full_the_artifacts_its_decision_depends_on",
+        [("agentgraph/core/prompt.py", ' or f"`{k}`" in inp.system}', "}")],
+    ),
+    Mutant(
+        "serve-ignores-the-call-budget",
+        "tests/cli/test_serve.py::test_serve_takes_a_call_budget",
+        [(CLI, "limits.max_calls = args.max_calls", "pass")],
+    ),
+    Mutant(
+        "dogfood-runs-without-a-clone",
+        "tests/runners/test_dogfood_graph.py::test_the_dogfood_graph_needs_a_clone",
+        [("agentgraph/examples/dogfood_graph.py", "    if not workdir:", "    if False:")],
+        platform="posix",  # the dogfood tests skip on Windows (the gate runs through sh)
+    ),
+    Mutant(
+        "dogfood-gate-runs-the-wrong-test",
+        "tests/runners/test_dogfood_graph.py::test_rehearsal_of_the_dogfood_run",
+        [
+            (
+                "agentgraph/examples/dogfood_graph.py",
+                "-p no:cacheprovider {TEST}",
+                "-p no:cacheprovider graph/no_such_test.py",
+            )
+        ],
+        platform="posix",  # the dogfood tests skip on Windows (the gate runs through sh)
+    ),
+    Mutant(
+        "readme-example-drops-the-result",
+        "tests/test_readme_graph.py::test_readme_example_runs_and_ends_done",
+        [("README.md", 'print(result["status"], result["result"])', 'print(result["status"])')],
+    ),
+    Mutant(
+        "stop-during-cleanup-drops-the-record",
+        "tests/core/test_run_records.py::test_a_stop_during_call_cleanup_still_records_the_call",
+        [
+            (
+                ORC,
+                "            except asyncio.CancelledError:  # stopped while winding down",
+                "            except ZeroDivisionError:  # stopped while winding down",
+            )
+        ],
+    ),
+    Mutant(
+        "stop-after-apply-drops-the-final",
+        "tests/core/test_run_records.py::test_a_stop_during_call_cleanup_still_records_the_call",
+        [(ORC, 'if stopping and outcome != "ok":', "if stopping:")],
+    ),
+    Mutant(
+        "coordinator-can-wake-the-verifier",
+        "tests/runners/test_toy_graph.py::test_only_the_implementer_can_wake_the_verifier",
+        [
+            (
+                TOY,
+                'COORDINATOR, ["implementer"], can_finish=True',
+                'COORDINATOR, ["implementer", "verifier"], can_finish=True',
+            )
+        ],
+    ),
+]
+
+# Test files with no mutant, and why. tests/test_prove_tests.py::test_every_test_file_has_a_mutant
+# fails when a new test file is in neither list (Corrections C9 and C12: a test that passes on broken
+# code is only caught by breaking the code on purpose).
+EXEMPT = {
+    "tests/test_guardrails.py": "breaks the code itself: each test adds a violating import and expects the check to fail",
+    "tests/test_prove_tests.py": "tests the prover, with its own fake mutants",
+    "tests/test_smoke.py": "import smoke; any break in it fails every other test first",
+}
+
+IGNORE = shutil.ignore_patterns(".venv", "__pycache__", ".pytest_cache", ".ruff_cache", "*.db", "*.db-*")
+
+
+@dataclass
+class Result:
+    name: str
+    status: str  # killed | survived | missing | error
+    detail: str = ""
+
+
+def _copy(src: Path) -> Path:
+    work = Path(tempfile.mkdtemp(prefix="prove-")) / "graph"
+    shutil.copytree(src, work, ignore=IGNORE)
+    return work
+
+
+def _pytest(work: Path, *tests: str) -> subprocess.CompletedProcess[str]:
+    env = {**os.environ, "PYTHONPATH": str(work), "PYTHONDONTWRITEBYTECODE": "1"}
+    cmd = [sys.executable, "-m", "pytest", "-x", "-q", "-p", "no:cacheprovider", "--timeout=60", *tests]
+    return subprocess.run(cmd, cwd=work, env=env, capture_output=True, text=True, timeout=600)
+
+
+def _apply(work: Path, m: Mutant) -> str | None:
+    """Apply a mutant's edits; return an error message if any target isn't there exactly once."""
+    for rel, target, repl in m.edits:
+        path = work / rel
+        if not path.exists():
+            return f"{rel} does not exist"
+        text = path.read_text(encoding="utf-8")
+        n = text.count(target)
+        if n != 1:
+            return f"target occurs {n} times in {rel}: {target!r}"
+        path.write_text(text.replace(target, repl), encoding="utf-8")
+    return None
+
+
+def run_mutant(src: Path, m: Mutant) -> Result:
+    work = _copy(src)
+    try:
+        missing = _apply(work, m)
+        if missing:
+            return Result(m.name, "missing", missing)
+        proc = _pytest(work, m.test)
+        if proc.returncode == 0:
+            return Result(m.name, "survived", f"{m.test} still passes")
+        if proc.returncode in (1,):
+            return Result(m.name, "killed", m.test)
+        return Result(m.name, "error", f"pytest exit {proc.returncode}: {proc.stdout[-400:]}{proc.stderr[-400:]}")
+    finally:
+        shutil.rmtree(work.parent, ignore_errors=True)
+
+
+def baseline(src: Path, mutants: list[Mutant]) -> Result:
+    work = _copy(src)
+    try:
+        probe = subprocess.run(
+            [sys.executable, "-c", "import agentgraph; print(agentgraph.__file__)"],
+            cwd=work,
+            env={**os.environ, "PYTHONPATH": str(work)},
+            capture_output=True,
+            text=True,
+        )
+        if not probe.stdout.strip().startswith(str(work)):
+            return Result("baseline", "error", f"copy does not import its own agentgraph: {probe.stdout}{probe.stderr}")
+        proc = _pytest(work, *sorted({m.test for m in mutants}))
+        if proc.returncode != 0:
+            return Result("baseline", "error", f"unmutated tests fail:\n{proc.stdout[-1500:]}")
+        return Result("baseline", "ok")
+    finally:
+        shutil.rmtree(work.parent, ignore_errors=True)
+
+
+def prove(mutants: list[Mutant], src: Path = GRAPH, jobs: int = 4) -> tuple[int, list[Result]]:
+    base = baseline(src, mutants)
+    if base.status != "ok":
+        return 2, [base]
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        results = list(pool.map(lambda m: run_mutant(src, m), mutants))
+    bad = [r for r in results if r.status != "killed"]
+    return (1 if bad else 0), results
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--only", nargs="*", help="run only these mutant names")
+    ap.add_argument("--jobs", type=int, default=4)
+    args = ap.parse_args(argv)
+    here = "win32" if sys.platform == "win32" else "posix"
+    chosen = [m for m in MUTANTS if (not args.only or m.name in args.only) and m.platform in (None, here)]
+    code, results = prove(chosen, GRAPH, args.jobs)
+    for r in results:
+        print(f"{r.status:9} {r.name:32} {r.detail}")
+    counts = {s: sum(r.status == s for r in results) for s in ("killed", "survived", "missing", "error")}
+    print(" ".join(f"{k}={v}" for k, v in counts.items()), f"of {len(chosen)} mutants")
+    return code
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

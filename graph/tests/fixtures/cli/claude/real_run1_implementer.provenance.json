@@ -1,0 +1,9 @@
+{
+  "provenance": "real",
+  "cli": "claude",
+  "version": "2.1.340",
+  "captured": "2026-12-09T08:06Z",
+  "source": "8.2 real run 1 (failed, graph-topology), the implementer's first call, kept raw by AGENTGRAPH_RAW_DIR (redacted)",
+  "env": "D10 allowlist only; no session tokens: nested claude -p auth worked",
+  "result": "exit 0; session 45dfb892-2e49-4f5a-8a86-8439c828a195"
+}

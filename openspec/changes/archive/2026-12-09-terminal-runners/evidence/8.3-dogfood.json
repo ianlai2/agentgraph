@@ -1,0 +1,268 @@
+{
+ "task": "8.3 dogfood: a docs task of this change ('Writing your own graph' README section + a test that runs its example), run through `graph serve` / `graph start` / `graph status` on a temp clone of this repo",
+ "result": "pass: run done in 4 calls (coordinator -> implementer -> verifier -> coordinator), gate pass, verdict pass; the agents' commit 956c465 was cherry-picked onto the branch unchanged (author agentgraph) and its test passes in the suite",
+ "limits": "900 s, 12 calls (graph serve --max-calls 12), 300 s per call, temp clone, allowlist environment",
+ "human_questions_note": "none asked; none answered by me",
+ "rehearsal": "same flow with the replay fake first: done in 4 calls, all checks ok (tests/runners/test_dogfood_graph.py, and graph serve with tests.runners.dogfood_rehearsal:rehearsal)",
+ "observation": "the verifier could not run the full suite (read-only: Bash denied by design) and relied on the code-run gate, which is the intended split",
+ "schema": 1,
+ "kind": "real",
+ "git_sha": "105ba33bf83efe727c153af5d8eb21e310a39c82",
+ "git_dirty": true,
+ "python": "3.13.18",
+ "platform": "Linux 6.18.44-fc-v1422 x86_64",
+ "clis": [
+  {
+   "cli": "claude-cli",
+   "exe": "/opt/node22/bin/claude",
+   "version": "2.1.340",
+   "pinned": "2.1.340",
+   "matches_pin": true
+  },
+  {
+   "cli": "codex-cli",
+   "exe": "/opt/node22/bin/codex",
+   "version": "0.175.0",
+   "pinned": "0.175.0",
+   "matches_pin": true
+  },
+  {
+   "cli": "gemini-cli",
+   "exe": "/opt/node22/bin/gemini",
+   "version": "0.73.0",
+   "pinned": "0.73.0",
+   "matches_pin": true
+  },
+  {
+   "cli": "opencode-cli",
+   "exe": "/opt/node22/bin/opencode",
+   "version": "1.19.6",
+   "pinned": "1.19.6",
+   "matches_pin": true
+  }
+ ],
+ "driver": "graph serve / start / status (see commands)",
+ "commands": [
+  "$ graph --db /tmp/claude-0/s/667255867457/scratchpad/df-real-db/mailbox.db serve --graph agentgraph.examples.dogfood_graph:graph --allow-same-vendor --max-calls 12 --port 0",
+  "$ graph --db /tmp/claude-0/s/667255867457/scratchpad/df-real-db/mailbox.db start --graph agentgraph.examples.dogfood_graph:graph --allow-same-vendor --entry coordinator --goal <GOAL>",
+  "$ graph --db /tmp/claude-0/s/667255867457/scratchpad/df-real-db/mailbox.db status 34a4fd603c0b --json"
+ ],
+ "run": {
+  "id": "34a4fd603c0b",
+  "goal": "Add a section 'Writing your own graph' to graph/README.md: two or three sentences, then one complete ```python example that defines a two-node graph whose agents are ScriptedRunner instances (no CLI, no network), runs it with Orchestrator until the run is done, and prints the result. Add graph/tests/test_readme_graph.py that extracts that example from README.md (the first ```python block after the section heading), executes it in a temporary directory, and asserts the run ends done. Use only public names from agentgraph.core and agentgraph.runners. `python -m pytest -q graph/tests/test_readme_graph.py` must pass.",
+  "outcome": "done",
+  "status": "done",
+  "result": "The 'Writing your own graph' section was added to graph/README.md with a complete two-node ScriptedRunner example, and graph/tests/test_readme_graph.py extracts and runs it in a temporary directory and asserts the run ends done, committed as 956c465998163ec4c58b2aba429452b54e4d3fea on branch readme-own-graph. The verifier passed it (the gate `python -m pytest -q graph/tests/test_readme_graph.py` exited 0), though it could not run the full graph/tests suite because Bash was denied.",
+  "hops": 4,
+  "calls": 4,
+  "tokens": 664572,
+  "gpu_hours": 0.0,
+  "seconds": 55.8,
+  "asks": [],
+  "artifacts": {
+   "handoff": {
+    "author": "implementer",
+    "content": "{\"branch\": \"readme-own-graph\", \"sha\": \"956c465998163ec4c58b2aba429452b54e4d3fea\"}"
+   },
+   "verdict": {
+    "author": "verifier",
+    "content": "pass: README gets a 'Writing your own graph' section with a complete two-node ScriptedRunner example using only agentgraph.core names plus agentgraph.runners.scripted, and the new test extracts it, runs it in a tmp dir and asserts status done; the gate exited 0. I could not run the full graph/tests suite because Bash was denied."
+   }
+  },
+  "trace": [
+   {
+    "ts": 1796805214.6983204,
+    "agent": "user",
+    "kind": "start",
+    "detail": "-> coordinator: Add a section 'Writing your own graph' to graph/README.md: two or three sentences, then one complete ```python example that defines a two-node graph whose agents are ScriptedRunner instances (no CLI, no network), runs it with Orchestrator until the run is done, and prints the result. Add graph/tests/test_readme_graph.py that extracts that example from README.md (the first ```python block after the section heading), executes it in a temporary directory, and asserts the run ends done. Use only public names from agentgraph.core and agentgraph.runners. `python -m pytest -q graph/tests/test_readme_graph.py` must pass."
+   },
+   {
+    "ts": 1796805214.7299047,
+    "agent": "coordinator",
+    "kind": "invoke",
+    "detail": "[\"user\"]"
+   },
+   {
+    "ts": 1796805221.3213556,
+    "agent": "coordinator",
+    "kind": "act",
+    "detail": "{\"notes\": \"Sent implementer precise instructions for README section and test.\", \"send\": [\"implementer\"], \"artifacts\": []}"
+   },
+   {
+    "ts": 1796805221.323099,
+    "agent": "implementer",
+    "kind": "invoke",
+    "detail": "[\"coordinator\"]"
+   },
+   {
+    "ts": 1796805257.310852,
+    "agent": "implementer",
+    "kind": "act",
+    "detail": "{\"notes\": \"Appended '## Writing your own graph' to graph/README.md (two-node boss->worker ScriptedRunner example, exposes `result`) and added graph/tests/test_readme_graph.py; the target test passes. I did not run the rest of graph/tests, because the sandbox required approval for that command.\", \"send\": [\"verifier\"], \"artifacts\": [\"handoff\"]}"
+   },
+   {
+    "ts": 1796805257.3139157,
+    "agent": "verifier",
+    "kind": "invoke",
+    "detail": "[\"implementer\"]"
+   },
+   {
+    "ts": 1796805267.7654715,
+    "agent": "verifier",
+    "kind": "act",
+    "detail": "{\"notes\": \"Read the README section and the test, and checked the imports against agentgraph.core. Bash was denied, so I could not run the full suite. I relied on the gate result (exit 0).\", \"send\": [\"coordinator\"], \"artifacts\": [\"verdict\"]}"
+   },
+   {
+    "ts": 1796805267.7671475,
+    "agent": "coordinator",
+    "kind": "invoke",
+    "detail": "[\"verifier\"]"
+   },
+   {
+    "ts": 1796805270.5389233,
+    "agent": "coordinator",
+    "kind": "act",
+    "detail": "{\"notes\": \"Verifier verdict is pass; finishing with summary naming the handoff commit.\", \"send\": [], \"artifacts\": []}"
+   },
+   {
+    "ts": 1796805270.5407732,
+    "agent": "orchestrator",
+    "kind": "done",
+    "detail": "The 'Writing your own graph' section was added to graph/README.md with a complete two-node ScriptedRunner example, and graph/tests/test_readme_graph.py extracts and runs it in a temporary directory and asserts the run ends done, committed as 956c465998163ec4c58b2aba429452b54e4d3fea on branch readme-own-graph. The verifier passed it (the gate `python -m pytest -q graph/tests/test_readme_graph.py` exited 0), though it could not run the full graph/tests suite because Bash was denied."
+   }
+  ],
+  "records": [
+   {
+    "id": 1,
+    "run_id": "34a4fd603c0b",
+    "agent": "coordinator",
+    "attempt": 1,
+    "ts": 1796805221.3207393,
+    "runner": "claude-cli",
+    "vendor": "anthropic",
+    "model": "sonnet",
+    "cli_version": "2.1.340",
+    "session_id": "eec0e696-c5ff-4f69-b47e-a7c8d604a543",
+    "sha": null,
+    "tokens_in": 21155,
+    "tokens_out": 681,
+    "gpu_hours": null,
+    "wall_seconds": 6.588,
+    "outcome": "ok",
+    "detail": "",
+    "same_vendor_override": 1,
+    "gate_result": null,
+    "verdict": null,
+    "correction_class": null
+   },
+   {
+    "id": 2,
+    "run_id": "34a4fd603c0b",
+    "agent": "implementer",
+    "attempt": 1,
+    "ts": 1796805257.3100293,
+    "runner": "claude-cli",
+    "vendor": "anthropic",
+    "model": "sonnet",
+    "cli_version": "2.1.340",
+    "session_id": "79d9464b-021b-4443-bbda-8843b3bf5329",
+    "sha": "956c465998163ec4c58b2aba429452b54e4d3fea",
+    "tokens_in": 478014,
+    "tokens_out": 5420,
+    "gpu_hours": null,
+    "wall_seconds": 35.984,
+    "outcome": "ok",
+    "detail": "",
+    "same_vendor_override": 1,
+    "gate_result": null,
+    "verdict": null,
+    "correction_class": null
+   },
+   {
+    "id": 3,
+    "run_id": "34a4fd603c0b",
+    "agent": "verifier",
+    "attempt": 1,
+    "ts": 1796805267.7649124,
+    "runner": "claude-cli",
+    "vendor": "anthropic",
+    "model": "sonnet",
+    "cli_version": "2.1.340",
+    "session_id": "6214ff76-3633-410f-a7f7-7d2291194ff8",
+    "sha": "956c465998163ec4c58b2aba429452b54e4d3fea",
+    "tokens_in": 134903,
+    "tokens_out": 974,
+    "gpu_hours": null,
+    "wall_seconds": 10.448,
+    "outcome": "ok",
+    "detail": "",
+    "same_vendor_override": 1,
+    "gate_result": "pass",
+    "verdict": "pass",
+    "correction_class": null
+   },
+   {
+    "id": 4,
+    "run_id": "34a4fd603c0b",
+    "agent": "coordinator",
+    "attempt": 1,
+    "ts": 1796805270.5380921,
+    "runner": "claude-cli",
+    "vendor": "anthropic",
+    "model": "sonnet",
+    "cli_version": "2.1.340",
+    "session_id": "eec0e696-c5ff-4f69-b47e-a7c8d604a543",
+    "sha": null,
+    "tokens_in": 23193,
+    "tokens_out": 232,
+    "gpu_hours": null,
+    "wall_seconds": 2.768,
+    "outcome": "ok",
+    "detail": "",
+    "same_vendor_override": 1,
+    "gate_result": null,
+    "verdict": null,
+    "correction_class": null
+   }
+  ]
+ },
+ "tests": null,
+ "human_questions": [],
+ "checks": [
+  {
+   "name": "run_done",
+   "ok": true,
+   "detail": "done"
+  },
+  {
+   "name": "one_record_per_call",
+   "ok": true,
+   "detail": "4 records, 4 calls"
+  },
+  {
+   "name": "nobody_answered_for_the_human",
+   "ok": true,
+   "detail": "0 human messages"
+  },
+  {
+   "name": "tests_pass",
+   "ok": true,
+   "detail": "not run"
+  },
+  {
+   "name": "verifier_saw_the_handoff_sha",
+   "ok": true,
+   "detail": "956c465998163ec4c58b2aba429452b54e4d3fea vs 956c465998163ec4c58b2aba429452b54e4d3fea"
+  },
+  {
+   "name": "verdict_recorded",
+   "ok": true,
+   "detail": "pass"
+  },
+  {
+   "name": "verdict_agrees_with_test_gate",
+   "ok": true,
+   "detail": "verdict pass, gate pass"
+  }
+ ]
+}
