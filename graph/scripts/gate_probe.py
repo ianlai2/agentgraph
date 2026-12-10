@@ -32,6 +32,7 @@ beyond this configuration.
 
     uv run python scripts/gate_probe.py ROOT     # ROOT: an empty directory; runs the baseline, prints JSON
     uv run python scripts/gate_probe.py --backend podman ROOT   # the rootless podman gate (image pulled first)
+    uv run python scripts/gate_probe.py --backend podman --cache DIR ROOT   # with a cache from `build_cache`
 """
 
 from __future__ import annotations
@@ -443,14 +444,19 @@ def _verifier_gate(plan: Plan, command: list[str], sandbox: Any) -> str:
 
 def main(argv: list[str]) -> int:
     gates = {"host": todays_gate, "podman": podman_gate}
-    if len(argv) == 4 and argv[1] == "--backend" and argv[2] in gates:
+    if len(argv) == 6 and argv[1:3] == ["--backend", "podman"] and argv[3] == "--cache":
+        from agentgraph.runners.sandbox import PodmanSandbox
+
+        cache = Path(argv[4])
+        gate, root = (lambda plan: sandbox_gate(plan, lambda keep: PodmanSandbox(keep=keep, cache=cache))), argv[5]
+    elif len(argv) == 4 and argv[1] == "--backend" and argv[2] in gates:
         gate, root = gates[argv[2]], argv[3]
     elif len(argv) == 2:
         gate, root = todays_gate, argv[1]
     else:
         print(__doc__, file=sys.stderr)
         return 2
-    if gate is podman_gate:
+    if gate is not todays_gate:
         from agentgraph.runners.sandbox import PodmanSandbox
 
         print(json.dumps({"identity": PodmanSandbox().identity().key()}), file=sys.stderr)

@@ -10,7 +10,16 @@ from agentgraph.core.orchestrator import ISOLATED_GATES
 from agentgraph.core.types import RunContext
 from agentgraph.runners.handoff import VerifierHandoff
 from agentgraph.runners.procs import ProcResult
-from agentgraph.runners.sandbox import FIXED_ENV, IMAGE, GateSandbox, HostSandbox, Identity, PodmanSandbox
+from agentgraph.runners.sandbox import (
+    FIXED_ENV,
+    GATE_USER,
+    IMAGE,
+    GateSandbox,
+    HostSandbox,
+    Identity,
+    PodmanSandbox,
+    build_cache,
+)
 
 PY = sys.executable
 
@@ -188,3 +197,56 @@ def test_the_podman_identity_names_mode_version_os_and_image(tmp_path):
     assert ident == Identity("podman-rootless", "5.7.0", f"{platform.system()} {platform.release()}", IMAGE)
     assert PodmanSandbox(call=_Podman(rootless="false").call).identity().backend == "podman-rootful"
     assert PodmanSandbox(call=_Podman(image_there=False).call).identity().image == ""
+
+
+# --- 2.4: the dependency cache, built from the base's lockfile in a container of its own
+
+
+def test_the_cache_is_built_from_wheels_only_with_hashes_and_no_host_mounts_but_its_output(tmp_path):
+    """D2's cache build: the base's pinned requirements read-only, the cache directory the only writable
+    mount, no capabilities, no host proxy variables, no environment from the host, and pip installs only
+    hash-pinned wheels, so no package's install script runs."""
+    pm = _Podman()
+    out = tmp_path / "cache"
+    build_cache(b"pytest==8.3.4 --hash=sha256:" + b"0" * 64 + b"\n", out, call=pm.call, run=pm.run)
+    (argv,) = pm.ran
+    flags = argv[: argv.index(IMAGE)]
+    mounts = [flags[i + 1] for i, f in enumerate(flags) if f == "--mount"]
+    assert len(mounts) == 2 and mounts[0].endswith(",dst=/in,ro") and mounts[1] == f"type=bind,src={out},dst=/deps"
+    for flag in ("--rm", "--read-only", "--http-proxy=false", "--pull"):
+        assert flag in flags, flag
+    assert flags[flags.index("--cap-drop") + 1] == "ALL" and flags[flags.index("--user") + 1] == GATE_USER
+    assert "--network" not in flags, "the build needs the registries; it is the gate that has no network"
+    env = dict(flags[i + 1].split("=", 1) for i, f in enumerate(flags) if f == "--env")
+    assert env == FIXED_ENV
+    script = argv[-1]
+    for part in ("--require-hashes", "--no-deps", "--only-binary=:all:", "-r /in/requirements.txt"):
+        assert part in script, part
+
+
+def test_a_gate_with_a_cache_mounts_it_read_only_and_finds_its_tools_first(tmp_path):
+    pm = _Podman()
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    PodmanSandbox(call=pm.call, run=pm.run, cache=cache).run(
+        ["python", "-m", "pytest"], _checkout(tmp_path), timeout=60, cap=1024, cancelled=lambda: False
+    )
+    flags = _flags(pm.ran[0])
+    mounts = [flags[i + 1] for i, f in enumerate(flags) if f == "--mount"]
+    assert mounts[1:] == [f"type=bind,src={cache},dst=/deps,ro"]
+    env = dict(flags[i + 1].split("=", 1) for i, f in enumerate(flags) if f == "--env")
+    assert env == {**FIXED_ENV, "PATH": "/deps/venv/bin:" + FIXED_ENV["PATH"]}
+
+
+def test_a_handed_off_lockfile_that_differs_from_the_bases_makes_the_gate_not_isolated(tmp_path):
+    """D2: the cache holds what the base's lockfile names; a run whose lockfile differs would need packages
+    the cache does not hold, installed with the network, so that run's gate is not isolated."""
+    co = _checkout(tmp_path)
+    (co / "uv.lock").write_bytes(b"version = 1\n")
+    box = PodmanSandbox(call=_Podman().call, lockfile="uv.lock", base_lock=b"version = 1\n")
+    assert box.covers(co)
+    (co / "uv.lock").write_bytes(b"version = 1\n# one more package\n")
+    assert not box.covers(co)
+    (co / "uv.lock").unlink()
+    assert not box.covers(co)
+    assert PodmanSandbox(call=_Podman().call).covers(co), "a gate with no lockfile to match is not limited"

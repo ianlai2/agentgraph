@@ -122,10 +122,25 @@ class PodmanSandbox:
         call: Call = _call,
         run: Callable[..., ProcResult] = run_tree,
         keep: Callable[[Path], None] | None = None,
+        cache: Path | None = None,
+        lockfile: str | None = None,
+        base_lock: bytes | None = None,
     ):
         self.image, self.podman, self.memory, self.pids = image, podman, memory, pids
         self._call, self._run = call, run
         self.keep = keep  # the probe's hook: read the copy once the gate ends, before it is removed
+        self.cache = cache  # 2.4: built by `build_cache` from the base's lockfile, mounted read-only at /deps
+        self.lockfile, self.base_lock = lockfile, base_lock
+
+    def covers(self, checkout: Path) -> bool:
+        """D2: whether the cache holds what this checkout's lockfile names, read as bytes against the base's.
+        A run it does not cover is not isolated (the wiring reads this, section 3)."""
+        if self.lockfile is None:
+            return True
+        try:
+            return (checkout / self.lockfile).read_bytes() == self.base_lock
+        except OSError:
+            return False
 
     def identity(self) -> Identity:
         rc, version = self._call([self.podman, "version", "--format", "{{.Client.Version}}"])
@@ -150,7 +165,11 @@ class PodmanSandbox:
             "--mount", f"type=bind,src={copy},dst=/work",
             "--workdir", "/work", "--pull", "never",
         ]  # fmt: skip
-        for k, v in FIXED_ENV.items():
+        env = dict(FIXED_ENV)
+        if self.cache is not None:
+            flags += ["--mount", f"type=bind,src={self.cache},dst=/deps,ro"]
+            env["PATH"] = "/deps/venv/bin:" + env["PATH"]
+        for k, v in env.items():
             flags += ["--env", f"{k}={v}"]
         return [*flags, self.image, *command]
 
@@ -178,3 +197,52 @@ class PodmanSandbox:
                 self._call([self.podman, "rm", "-f", "-i", name])
                 # The copy now belongs to a subordinate id the host user cannot delete as itself.
                 self._call([self.podman, "unshare", "rm", "-rf", str(copy)])
+
+
+# D2's cache build: hash-pinned wheels only (no sdist, so no package's install script runs), no dependency
+# resolution beyond the pinned list, into a venv the gate finds first on its PATH.
+_BUILD = (
+    "python -m venv /deps/venv && /deps/venv/bin/pip install --no-cache-dir --disable-pip-version-check"
+    " --require-hashes --no-deps --only-binary=:all: -r /in/requirements.txt"
+)
+
+
+def build_cache(
+    requirements: bytes,
+    out: Path,
+    *,
+    image: str = IMAGE,
+    podman: str = "podman",
+    call: Call = _call,
+    run: Callable[..., ProcResult] = run_tree,
+    timeout: float = 900.0,
+) -> ProcResult:
+    """Fill `out` from the base's hash-pinned requirements (for a uv project, `uv export --frozen` of the
+    base's `uv.lock`) in a container of its own: the registries over the network, the requirements read-only,
+    `out` the only writable mount, no host credentials or environment. `out` stays owned by the container's
+    user; the gate mounts it read-only."""
+    name = f"agentgraph-cache-{secrets.token_hex(6)}"
+    out.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="agentgraph-cache-") as scratch:
+        (Path(scratch) / "requirements.txt").write_bytes(requirements)
+        call([podman, "unshare", "chown", "-R", GATE_USER, str(out)])
+        argv = [
+            podman, "run", "--rm", "--name", name, "--http-proxy=false",
+            "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", GATE_USER,
+            "--pids-limit", "512", "--memory", "2g", "--tmpfs", "/tmp:rw,size=512m,mode=1777",
+            "--mount", f"type=bind,src={scratch},dst=/in,ro",
+            "--mount", f"type=bind,src={out},dst=/deps",
+            "--pull", "never",
+        ]  # fmt: skip
+        for k, v in FIXED_ENV.items():
+            argv += ["--env", f"{k}={v}"]
+        try:
+            return run(
+                [*argv, image, "sh", "-c", _BUILD],
+                env={k: v for k in _CLIENT_ENV if (v := os.environ.get(k)) is not None},
+                timeout=timeout,
+                cancelled=lambda: False,
+                cap=256 * 1024,
+            )
+        finally:
+            call([podman, "rm", "-f", "-i", name])

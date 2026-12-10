@@ -1735,6 +1735,58 @@ MUTANTS += [
         [(SANDBOX_, "                if self.keep is not None:\n                    self.keep(copy)\n", "")],
         platform="posix",
     ),
+    # gate isolation 2.4: the dependency cache's build, its mount and the lockfile it covers
+    Mutant(
+        "cache-build-installs-sdists",
+        "tests/runners/test_sandbox.py::test_the_cache_is_built_from_wheels_only_with_hashes_and_no_host_mounts_but_its_output",
+        [(SANDBOX_, " --only-binary=:all:", "")],
+    ),
+    Mutant(
+        "cache-build-installs-unhashed",
+        "tests/runners/test_sandbox.py::test_the_cache_is_built_from_wheels_only_with_hashes_and_no_host_mounts_but_its_output",
+        [(SANDBOX_, " --require-hashes", "")],
+    ),
+    Mutant(
+        "cache-build-can-write-its-input",
+        "tests/runners/test_sandbox.py::test_the_cache_is_built_from_wheels_only_with_hashes_and_no_host_mounts_but_its_output",
+        [(SANDBOX_, 'dst=/in,ro"', 'dst=/in"')],
+    ),
+    Mutant(
+        "cache-build-gets-the-host-proxy",
+        "tests/runners/test_sandbox.py::test_the_cache_is_built_from_wheels_only_with_hashes_and_no_host_mounts_but_its_output",
+        [(SANDBOX_, '"--name", name, "--http-proxy=false",', '"--name", name,')],
+    ),
+    Mutant(
+        "cache-build-gets-the-host-environment",
+        "tests/runners/test_sandbox.py::test_the_cache_is_built_from_wheels_only_with_hashes_and_no_host_mounts_but_its_output",
+        [(SANDBOX_, "for k, v in FIXED_ENV.items():", "for k, v in {**FIXED_ENV, **os.environ}.items():")],
+    ),
+    Mutant(
+        "cache-is-writable-in-the-gate",
+        "tests/runners/test_sandbox.py::test_a_gate_with_a_cache_mounts_it_read_only_and_finds_its_tools_first",
+        [(SANDBOX_, 'dst=/deps,ro"', 'dst=/deps"')],
+    ),
+    Mutant(
+        "cache-tools-come-last",
+        "tests/runners/test_sandbox.py::test_a_gate_with_a_cache_mounts_it_read_only_and_finds_its_tools_first",
+        [(SANDBOX_, 'env["PATH"] = "/deps/venv/bin:" + env["PATH"]', 'env["PATH"] = env["PATH"] + ":/deps/venv/bin"')],
+    ),
+    Mutant(
+        "a-changed-lockfile-is-covered",
+        "tests/runners/test_sandbox.py::test_a_handed_off_lockfile_that_differs_from_the_bases_makes_the_gate_not_isolated",
+        [(SANDBOX_, "return (checkout / self.lockfile).read_bytes() == self.base_lock", "return True")],
+    ),
+    Mutant(
+        "a-missing-lockfile-is-covered",
+        "tests/runners/test_sandbox.py::test_a_handed_off_lockfile_that_differs_from_the_bases_makes_the_gate_not_isolated",
+        [
+            (
+                SANDBOX_,
+                "        except OSError:\n            return False\n",
+                "        except OSError:\n            return True\n",
+            )
+        ],
+    ),
     # gate isolation 2.3: each guarantee of the podman gate's command line
     Mutant(
         "podman-gate-has-a-network",
@@ -1749,17 +1801,35 @@ MUTANTS += [
     Mutant(
         "podman-gate-root-is-writable",
         "tests/runners/test_sandbox.py::test_the_podman_gate_runs_with_no_network_no_privileges_and_only_its_copy_writable",
-        [(SANDBOX_, '            "--read-only", "--cap-drop"', '            "--cap-drop"')],
+        [
+            (
+                SANDBOX_,
+                '"--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", GATE_USER,\n            "--pid"',
+                '"--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", GATE_USER,\n            "--pid"',
+            )
+        ],
     ),
     Mutant(
         "podman-gate-keeps-capabilities",
         "tests/runners/test_sandbox.py::test_the_podman_gate_runs_with_no_network_no_privileges_and_only_its_copy_writable",
-        [(SANDBOX_, '"--cap-drop", "ALL", "--security-opt"', '"--cap-add", "ALL", "--security-opt"')],
+        [
+            (
+                SANDBOX_,
+                '"--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", GATE_USER,\n            "--pid"',
+                '"--read-only", "--cap-add", "ALL", "--security-opt", "no-new-privileges", "--user", GATE_USER,\n            "--pid"',
+            )
+        ],
     ),
     Mutant(
         "podman-gate-may-gain-privileges",
         "tests/runners/test_sandbox.py::test_the_podman_gate_runs_with_no_network_no_privileges_and_only_its_copy_writable",
-        [(SANDBOX_, '"--security-opt", "no-new-privileges",', '"--security-opt", "label=disable",')],
+        [
+            (
+                SANDBOX_,
+                '"--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", GATE_USER,\n            "--pid"',
+                '"--read-only", "--cap-drop", "ALL", "--security-opt", "label=disable", "--user", GATE_USER,\n            "--pid"',
+            )
+        ],
     ),
     Mutant(
         "podman-gate-runs-as-root",
@@ -1790,12 +1860,12 @@ MUTANTS += [
     Mutant(
         "podman-gate-pulls-at-gate-time",
         "tests/runners/test_sandbox.py::test_the_podman_gate_runs_with_no_network_no_privileges_and_only_its_copy_writable",
-        [(SANDBOX_, '"--pull", "never",', '"--pull", "missing",')],
+        [(SANDBOX_, '"--workdir", "/work", "--pull", "never",', '"--workdir", "/work", "--pull", "missing",')],
     ),
     Mutant(
         "podman-gate-gets-the-host-environment",
         "tests/runners/test_sandbox.py::test_the_podman_gate_passes_only_the_fixed_environment",
-        [(SANDBOX_, "for k, v in FIXED_ENV.items():", "for k, v in {**FIXED_ENV, **os.environ}.items():")],
+        [(SANDBOX_, "env = dict(FIXED_ENV)", "env = {**FIXED_ENV, **os.environ}")],
     ),
     Mutant(
         "podman-gate-sees-the-repos-git-pointer",

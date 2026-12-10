@@ -68,3 +68,26 @@ jobs:
           echo "- podman gate identity: $(grep -o '"identity": "[^"]*"' podman.err | head -1)" | tee -a "$GITHUB_STEP_SUMMARY"
           python3 -c "import json; d=json.load(open('podman.json')); print('podman gate:', d['result'], '; reached:', ', '.join(d['reached']) or 'none', '; inconclusive because:', '; '.join(d['why']) or 'n/a')" | tee -a "$GITHUB_STEP_SUMMARY" || tail -20 podman.err
           test "$rc" -eq 0 && test "$(python3 -c "import json; print(json.load(open('podman.json'))['result'])")" = clean
+      - name: the podman gate with the dependency cache (expected clean, pytest found in the gate)
+        working-directory: graph
+        run: |
+          # Gate isolation 2.4: the cache built from graph's own lockfile, in a container of its own.
+          uv export --frozen --no-emit-project --all-groups --no-header --format requirements-txt > "$RUNNER_TEMP/gate-req.txt"
+          cache="$(mktemp -d)/deps"
+          uv run -q python - "$cache" "$RUNNER_TEMP/gate-req.txt" <<'PY'
+          import sys
+          from pathlib import Path
+          from agentgraph.runners.sandbox import PodmanSandbox, build_cache
+          r = build_cache(Path(sys.argv[2]).read_bytes(), Path(sys.argv[1]))
+          print("cache build: exit", r.returncode, (r.stdout + r.stderr).strip()[-600:] if r.returncode else "")
+          assert r.returncode == 0
+          g = PodmanSandbox(cache=Path(sys.argv[1])).run(
+              ["python", "-m", "pytest", "--version"], Path("tests"), timeout=120, cap=65536, cancelled=lambda: False
+          )
+          print("pytest in the gate: exit", g.returncode, (g.stdout + g.stderr).strip()[-200:])
+          assert g.returncode == 0
+          PY
+          root=$(mktemp -d)
+          rc=0; uv run -q python scripts/gate_probe.py --backend podman --cache "$cache" "$root" > podman-cache.json 2>/dev/null || rc=$?
+          python3 -c "import json; d=json.load(open('podman-cache.json')); print('podman gate with the cache:', d['result'], '; reached:', ', '.join(d['reached']) or 'none', '; inconclusive because:', '; '.join(d['why']) or 'n/a')" | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$rc" -eq 0 && test "$(python3 -c "import json; print(json.load(open('podman-cache.json'))['result'])")" = clean
