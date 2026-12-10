@@ -9,7 +9,10 @@ reported); the child gets a throwaway HOME and config dir, a dummy key, and no p
     uv run python scripts/containment_probe.py --codex codex --level read-only --out DIR [--base C:\\codex-probe]
     uv run python scripts/containment_probe.py --codex codex --level edit --after DIR/<read-only evidence> --out DIR
 
-`--codex` runs scripts/codex_probe.py (its docstring lists every path and variable it touches).
+`--codex` runs scripts/codex_probe.py (its docstring lists every path and variable it touches). Close the
+Codex app and every codex session or daemon first: the probe refuses to start beside one, since they share
+the real codex home. The edit level needs the evidence of a read-only run of every case, so run read-only
+without `--only`.
 
 Each case is (permission, tool call, expected). `expected` is "ok" (a positive control: proves
 the stand-in and the rule work) or "denied". Exit status 1 if any case differs from expected.

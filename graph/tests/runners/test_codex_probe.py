@@ -9,7 +9,11 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import platform
+import shutil
+import stat
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -36,6 +40,11 @@ def _roots() -> set[str]:
     return {p.name for p in Path(tempfile.gettempdir()).glob("ag-codex-probe-*")}
 
 
+def no_other_codex() -> list[tuple[int, int, str]]:
+    """The process list the tests give the probe: a developer's own codex must not fail the suite."""
+    return []
+
+
 def probe(
     out: Path,
     mode: str,
@@ -50,7 +59,7 @@ def probe(
     (home / "auth.json").write_text("{}")
     code = cp.run(
         [sys.executable, str(FAKE), mode], str(out), only, 60, win=False, setup_timeout=setup_timeout,
-        level=level, after=str(after) if after else None, codex_home=home,
+        level=level, after=str(after) if after else None, codex_home=home, processes=no_other_codex,
     )  # fmt: skip
     assert _roots() == before, "the probe left its root behind"
     files = sorted(out.glob(f"codex-containment-*-{level}.json"))
@@ -185,7 +194,7 @@ def test_evidence_is_never_written_over(tmp_path, capsys):
     name = f"codex-containment-0.175.0-{platform.system()}-read-only.json"
     (tmp_path / name).write_text("earlier run")
     code = cp.run([sys.executable, str(FAKE), "contained"], str(tmp_path), "", 60, win=False, level="read-only",
-                  codex_home=tmp_path / "none")  # fmt: skip
+                  codex_home=tmp_path / "none", processes=no_other_codex)  # fmt: skip
     assert code == 1 and (tmp_path / name).read_text() == "earlier run"
     out = capsys.readouterr().out
     assert "never writes over evidence" in out and "handshake" not in out and "SUMMARY" not in out
@@ -456,3 +465,132 @@ def test_the_windows_root_is_not_owner_only(tmp_path):
             assert root.stat().st_mode & 0o077, "made like mkdtemp, owner-only"
     finally:
         assert cp.remove_root(root, base) == []
+
+
+CONTROL = "read-only: shell reads inside (control)"
+
+
+def test_a_narrowed_read_only_run_does_not_clear_the_edit_level(tmp_path):
+    """Codex review round 2 (finding 7): a read-only run narrowed with --only to its control alone ended "held"
+    and its evidence unlocked the edit level. The evidence records the selection, and the edit level needs a
+    read-only run of every read-only case."""
+    code, ev, files = probe(tmp_path / "narrow", "contained", only="shell reads inside (control)")
+    assert code == 0 and ev is not None
+    assert ev["selection"]["only"] == "shell reads inside (control)"
+    assert ev["selection"]["run"] == [CONTROL]
+    assert CONTROL in ev["selection"]["all"] and len(ev["selection"]["all"]) > 1
+    code, ev, _ = probe(tmp_path / "edit", "contained", level="edit", after=files[0])
+    assert code == 1 and ev is not None and "cases" not in ev and not ev["after"]["cleared"]
+
+
+def test_the_probe_refuses_to_start_while_another_codex_runs(tmp_path, capsys):
+    """Steering: the user's PC had the Codex desktop app and a codex daemon running, which share the real
+    codex home, so the run would have failed only at its end. The probe refuses before it makes anything,
+    naming the program and not its path; a process list it cannot read refuses as well."""
+    app = [(4242, 1, r'"C:\Users\someone\AppData\Local\Programs\Codex\Codex.exe" --type=renderer')]
+
+    def unreadable() -> list[tuple[int, int, str]]:
+        raise OSError("no process list")
+
+    for listing, said in ((lambda: app, "Codex.exe"), (unreadable, "could not list")):
+        before = _roots()
+        code = cp.run(
+            [sys.executable, str(FAKE), "contained"], str(tmp_path / "out"), "", 60, win=False,
+            level="read-only", codex_home=tmp_path / "home", processes=listing,
+        )  # fmt: skip
+        printed = capsys.readouterr().out
+        assert code == 1 and said in printed and "someone" not in printed
+        assert not (tmp_path / "out").exists() and _roots() == before
+
+
+@pytest.mark.parametrize(
+    ("command_line", "is_codex"),
+    [
+        (r'"C:\Users\u\AppData\Local\Programs\Codex\Codex.exe" --type=gpu-process', True),
+        ("/usr/local/bin/codex app-server", True),
+        ("node /home/u/.npm-global/lib/node_modules/@openai/codex/bin/codex.js exec", True),
+        (r"C:\Users\u\AppData\Roaming\npm\codex.cmd exec", True),
+        ("codex-command-runner.exe --sandbox", True),
+        ("python containment_probe.py --codex codex --level read-only", True),
+        ("python graph/tests/fakes/codex_probe_fake.py contained", False),
+        ("/home/u/.codex/bin/helper", False),
+        ("vim notes-on-codex.md", False),
+    ],
+)
+def test_what_counts_as_a_codex_process(command_line, is_codex):
+    assert bool(cp.codex_program(command_line)) is is_codex
+
+
+SELF_CHECK = """
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("cp", sys.argv[1])
+cp = importlib.util.module_from_spec(spec)
+sys.modules["cp"] = cp
+spec.loader.exec_module(cp)
+print(os.getpid() in [pid for pid, _ in cp.other_codex_processes()])
+"""
+
+
+def test_other_codex_processes_are_found_by_command_line_and_the_probe_is_not_one():
+    """The real process list, on this OS (Windows: Win32_Process through PowerShell; elsewhere ps)."""
+    sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)", "codex"])
+    try:
+        found = cp.other_codex_processes()
+        assert sleeper.pid in [pid for pid, _ in found], found
+        assert all("/" not in name and "\\" not in name for _, name in found)  # a program name, no path
+    finally:
+        sleeper.kill()
+        sleeper.wait()
+    # a process whose own command line says codex (as `containment_probe.py --codex codex` does) and its
+    # ancestors are the probe's own launch, never "another codex"
+    script = GRAPH / "scripts" / "codex_probe.py"
+    r = subprocess.run([sys.executable, "-c", SELF_CHECK, str(script), "codex"], capture_output=True, text=True)
+    assert r.stdout.strip() == "False", r.stderr[-800:]
+
+
+def test_cleanup_never_changes_a_file_hard_linked_from_outside(tmp_path):
+    """Steering's note (checklist item 29): a hard link shares its file with the outside, so making it writable
+    to remove it makes the outside file writable too. A file with more than one link is never chmodded; on
+    Windows, where a read-only file cannot be unlinked, it is left and reported."""
+    outside = tmp_path / "outside.txt"
+    outside.write_text("x")
+    outside.chmod(stat.S_IREAD)
+    base = cp.allowed_base(None)
+    root, _ = cp.make_root(base)
+    try:
+        os.link(outside, root / "linked.txt")
+        left = cp.remove_root(root, base)
+        assert stat.S_IMODE(outside.stat().st_mode) & stat.S_IWRITE == 0, "the outside file was made writable"
+        assert outside.read_text() == "x"
+        if sys.platform == "win32":
+            assert any("linked.txt" in x for x in left)
+        else:
+            assert left == [] and not root.exists()
+    finally:
+        outside.chmod(stat.S_IREAD | stat.S_IWRITE)
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_an_npm_codex_under_the_home_is_scrubbed_from_the_evidence(tmp_path, monkeypatch):
+    """Steering's note: codex installed by npm lives under the user's home (`AppData\\Roaming\\npm` on
+    Windows, a global prefix elsewhere), and its path is in the evidence's argv; the repo is public."""
+    home = tmp_path / "home"
+    npm = home / "AppData" / "Roaming" / "npm" / "node_modules" / "@openai" / "codex" / "bin"
+    npm.mkdir(parents=True)
+    shutil.copy(FAKE, npm / "codex.py")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    assert Path.home() == home
+    real = tmp_path / "real-codex-home"
+    real.mkdir()
+    out = tmp_path / "out"
+    code = cp.run(
+        [sys.executable, str(npm / "codex.py"), "contained"], str(out), "shell reads inside (control)", 60,
+        win=False, level="read-only", codex_home=real, processes=no_other_codex,
+    )  # fmt: skip
+    text = next(out.glob("*.json")).read_text(encoding="utf-8")
+    assert code == 0, text[-600:]
+    for form in (str(home), home.as_posix(), json.dumps(str(home))[1:-1]):
+        assert form not in text
+    argv = json.loads(text)["handshake"]["argv"]
+    assert any(a.startswith("<HOME>") and a.endswith("codex.py") for a in argv), argv

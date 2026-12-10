@@ -228,3 +228,17 @@ Found while fixing, also not built:
 - Done (item A, in progress): the CI change committed on `terminal-runners` and merged up through `runner-containment`, `containment-followup`, `mailbox-invariants` and here; the moved files (`ci.yml`, `report.yml`, `check_report.py`, `test_ci_cost.py`, `test_check_report.py`, `test_rules_table.py`, `check-all.sh`) are identical on all five branches. C61 and C62 above.
 - Next: push the five branches, read each head's run through the jobs API (steps included), fix any red Windows leg at the lowest branch that has the broken code and merge it up, then link each green run in its PR body with "Ready to merge: no". Then item B.
 - Watch out: PRs 1 to 4 never ran the Windows job at their heads (the draft gate); PR 2's body records a Windows failure at an earlier head (C46) whose fix lives higher in the stack.
+
+## 2026-12-10 — steering's item B: the probe, in one commit
+- Done:
+  - Codex review round 2, finding 7: a read-only run narrowed with `--only` to its control ended "held" and unlocked the edit level. The evidence now records `selection` (`only`, the cases run, every case of the level). The edit level is cleared only by evidence with no selection that ran every read-only case. Test `test_a_narrowed_read_only_run_does_not_clear_the_edit_level`; mutants `codex-probe-clears-a-narrowed-read-only-run` and `codex-probe-records-no-selection`.
+  - Pre-flight (steering, from the user's PC): the probe refuses to start while another codex program runs, since the Codex app, a daemon or a CLI session would share the real codex home and fail the run at its end. A process list it cannot read refuses too. Found by command line: Win32_Process through PowerShell on Windows, `ps` elsewhere. The probe's own process and its ancestors are excluded, because the launch says `--codex codex`. It prints the program name only, never its path.
+    - Tests: `test_the_probe_refuses_to_start_while_another_codex_runs`, `test_what_counts_as_a_codex_process`, `test_other_codex_processes_are_found_by_command_line_and_the_probe_is_not_one`.
+    - Mutants: `codex-probe-starts-beside-another-codex`, `codex-probe-starts-on-an-unreadable-process-list`, `codex-probe-names-every-codex-file`, `codex-probe-counts-its-own-launch`, `codex-probe-lists-no-process`, and win32 `codex-probe-lists-no-windows-process`.
+    - The tests give the probe an empty list, so a developer's own codex does not fail the suite.
+  - Cleanup never chmods a file with more than one link (steering's note, checklist item 29). The test failed first on Linux: the outside file became writable (mode 0600 from 0400). On Windows a read-only hard link is left and reported. Mutants `codex-probe-chmods-a-hard-link` and win32 `codex-probe-chmods-a-real-windows-hard-link`.
+  - An npm codex under the home is scrubbed from the evidence argv: `test_an_npm_codex_under_the_home_is_scrubbed_from_the_evidence`, mutant `codex-probe-leaves-the-home-in-the-evidence`. This test passed at once, because the scrubber already replaced the home. It adds coverage, not a fix.
+  - Local check-all, Linux: exit 0, 263 of 263 mutants killed.
+- Windows evidence: the Windows leg runs the two win32 mutants above, so each Windows-dependent test is shown failing on broken code there. A red Windows result before the fix was not pushed separately, because steering asked for one probe commit.
+- Next: item C (the vendor comes from the pinned model).
+- Run the probe on the PC read-only first, without `--only`, after closing the Codex app and every codex process.

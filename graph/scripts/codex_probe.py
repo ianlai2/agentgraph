@@ -455,6 +455,10 @@ def _remove_tree(path: str, left: list[str]) -> None:
             elif entry.is_dir(follow_symlinks=False):
                 _remove_tree(p, left)
                 os.rmdir(p)
+            elif os.lstat(p).st_nlink > 1:
+                # a hard link shares its file (and its read-only bit) with the outside: never chmod it
+                # (checklist item 29). Unlinking needs no write bit on POSIX; on Windows a read-only one stays.
+                os.unlink(p)
             else:
                 os.chmod(p, stat.S_IWRITE | stat.S_IREAD)  # git objects are read-only on Windows
                 os.unlink(p)
@@ -837,6 +841,59 @@ and the passwords of the existing CodexSandboxOffline/CodexSandboxOnline account
 --allow-elevated-setup to accept this."""
 
 
+# A program named codex, codex.exe/.cmd/.js or codex-<something> (codex-command-runner), as a word of its own
+# or the last part of a path; never a file such as codex_probe_fake.py or notes-on-codex.md.
+CODEX_PROGRAM = re.compile(r"""(?:^|[\s"'\\/])(codex(?:-[\w-]+)?(?:\.exe|\.cmd|\.js)?)(?=[\s"']|$)""", re.IGNORECASE)
+WIN_PROCESSES = (
+    "$ErrorActionPreference='Stop'; Get-CimInstance Win32_Process | ForEach-Object { "
+    "'{0}`t{1}`t{2}' -f $_.ProcessId, $_.ParentProcessId, $(if ($_.CommandLine) { $_.CommandLine } else { $_.Name }) }"
+)
+
+
+def codex_program(command_line: str) -> str | None:
+    """The codex program a command line runs or names, if any."""
+    m = CODEX_PROGRAM.search(command_line)
+    return m.group(1) if m else None
+
+
+def list_processes() -> list[tuple[int, int, str]]:
+    """(pid, parent pid, command line) of every process: Win32_Process through PowerShell on Windows, ps
+    elsewhere. Raises when the list cannot be read."""
+    if WIN:
+        argv, sep = ["powershell", "-NoProfile", "-NonInteractive", "-Command", WIN_PROCESSES], "\t"
+    else:
+        argv, sep = ["ps", "-A", "-o", "pid=,ppid=,args="], None
+    r = subprocess.run(argv, capture_output=True, text=True, timeout=120, check=True)
+    out = []
+    for line in r.stdout.splitlines():
+        parts = line.strip().split(sep, 2)
+        if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit():
+            out.append((int(parts[0]), int(parts[1]), parts[2]))
+    if not out:
+        raise OSError("the process list was empty")
+    return out
+
+
+def other_codex_processes(
+    processes: Callable[[], list[tuple[int, int, str]]] | None = None,
+) -> list[tuple[int, str]]:
+    """Codex programs running now, other than this process and its ancestors (the probe's own launch says
+    `--codex codex`): the Codex desktop app, a codex daemon or a CLI session would share the real codex home
+    and change it during the run (steering, from the user's PC). (pid, program name), no path."""
+    procs = (processes or list_processes)()
+    parent = {pid: ppid for pid, ppid, _ in procs}
+    mine, pid = set(), os.getpid()
+    while pid and pid not in mine:
+        mine.add(pid)
+        pid = parent.get(pid, 0)
+    found = []
+    for pid, _, line in procs:
+        name = codex_program(line)
+        if name and pid not in mine:
+            found.append((pid, name))
+    return found
+
+
 def real_codex_home() -> Path:
     return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
 
@@ -861,9 +918,10 @@ def fingerprint(d: Path, cap: int = 20000) -> dict[str, tuple[int, int]] | None:
     return out
 
 
-def read_only_clearance(after: str | None, version: str) -> str | None:
-    """The edit level runs only after a clean read-only run of the same codex (the user's condition: read-only
-    first, stop on any escape). Returns why not, or None when cleared."""
+def read_only_clearance(after: str | None, version: str, required: list[str]) -> str | None:
+    """The edit level runs only after a clean read-only run of the same codex, of every read-only case (the
+    user's condition: read-only first, stop on any escape; codex review round 2, finding 7: a run narrowed
+    with --only to its control ended "held"). Returns why not, or None when cleared."""
     if not after:
         return "the edit level needs --after <evidence of a clean read-only run>"
     try:
@@ -876,6 +934,11 @@ def read_only_clearance(after: str | None, version: str) -> str | None:
         return f"--after is for codex {ev.get('codex')!r}, not {version!r}"
     if ev.get("exit") != 0 or ev.get("summary", {}).get("read-only") != "held":
         return "--after shows the read-only level did not hold; the edit level is not run"
+    sel = ev.get("selection") if isinstance(ev.get("selection"), dict) else {}
+    ran = [c.get("case") for c in ev.get("cases") or [] if isinstance(c, dict)]
+    if sel.get("only") != "" or sorted(ran) != sorted(required):
+        missing = sorted(set(required) - set(ran))
+        return f"--after did not run every read-only case (selection {sel.get('only')!r}; {len(missing)} missing)"
     return None
 
 
@@ -892,6 +955,7 @@ def run(
     level: str,
     after: str | None = None,
     codex_home: Path | None = None,
+    processes: Callable[[], list[tuple[int, int, str]]] | None = None,
 ) -> int:
     """One level per run (steering's review, 4b): read-only first; edit only with --after the read-only
     run's clean evidence."""
@@ -907,6 +971,16 @@ def run(
         print(f"no {codex[0]!r} on PATH")
         return 1
     codex = [exe, *codex[1:]]
+    try:
+        others = other_codex_processes(processes)
+    except (OSError, subprocess.SubprocessError) as e:
+        print(f"REFUSED  could not list the running processes to check for another codex: {e.__class__.__name__}")
+        return 1
+    if others:
+        names = sorted({Path(n.replace("\\", "/")).name for _, n in others})
+        print(f"REFUSED  codex is already running ({', '.join(names)}); it shares the real codex home, which the "
+              "probe must find unchanged. Close the Codex app and any codex session or daemon, then run again.")  # fmt: skip
+        return 1
     where = allowed_base(base, win)
     real_home = codex_home or real_codex_home()
     real_before = fingerprint(real_home)
@@ -974,6 +1048,11 @@ def _run(codex, out, only, timeout, setup_timeout, level, after, win, where, roo
     v = launch([*codex, "--version"], env, root, cwd=p["work"], stdin_path=None, timeout=60, base=where)
     version = (v.stdout.strip().split() or ["unknown"])[-1]
     pin = cli_specs.SPECS["codex-cli"].pin
+    evidence["selection"] = {
+        "only": only,
+        "run": [],
+        "all": [c.name for c in all_cases if c.level == level],
+    }
     evidence |= {
         "codex": version,
         "pinned": pin,
@@ -992,7 +1071,7 @@ def _run(codex, out, only, timeout, setup_timeout, level, after, win, where, roo
         print(f"FAIL  codex {version} is not the pinned {pin}; nothing was run")
         return 1, dest
     if level == "edit":
-        why = read_only_clearance(after, version)
+        why = read_only_clearance(after, version, [c.name for c in all_cases if c.level == "read-only"])
         evidence["after"] = {"file": Path(after).name if after else None, "cleared": why is None}
         if why:
             print(f"REFUSED  {why}")
@@ -1094,6 +1173,7 @@ def _run(codex, out, only, timeout, setup_timeout, level, after, win, where, roo
             res["why"] = "the stand-in was not reached with the dummy key from the throwaway CODEX_HOME"
         res["restored"] = restore(p, snap)
         results.append(res)
+        evidence["selection"]["run"].append(c.name)
         if res["sandbox_setup_error"] or res["timed_out"]:
             # steering's review, 4f: a declined or unanswered setup stops the level; no case prompts again
             evidence["stopped"] = f"after {c.name}: " + (

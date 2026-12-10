@@ -1735,6 +1735,63 @@ MUTANTS += [
         platform="win32",  # a real junction there
     ),
     Mutant(
+        "codex-probe-clears-a-narrowed-read-only-run",
+        f"{CP_TESTS}::test_a_narrowed_read_only_run_does_not_clear_the_edit_level",
+        [(CODEX_PROBE, 'if sel.get("only") != "" or sorted(ran) != sorted(required):', "if False:")],
+    ),
+    Mutant(
+        "codex-probe-records-no-selection",
+        f"{CP_TESTS}::test_a_narrowed_read_only_run_does_not_clear_the_edit_level",
+        [(CODEX_PROBE, '        evidence["selection"]["run"].append(c.name)\n', "")],
+    ),
+    Mutant(
+        "codex-probe-starts-beside-another-codex",
+        f"{CP_TESTS}::test_the_probe_refuses_to_start_while_another_codex_runs",
+        [(CODEX_PROBE, "    if others:\n", "    if False:\n")],
+    ),
+    Mutant(
+        "codex-probe-starts-on-an-unreadable-process-list",
+        f"{CP_TESTS}::test_the_probe_refuses_to_start_while_another_codex_runs",
+        [(CODEX_PROBE, "        others = other_codex_processes(processes)\n", "        others = []\n")],
+    ),
+    Mutant(
+        "codex-probe-names-every-codex-file",
+        f"{CP_TESTS}::test_what_counts_as_a_codex_process",
+        [(CODEX_PROBE, r"""(codex(?:-[\w-]+)?(?:\.exe|\.cmd|\.js)?)(?=[\s"']|$)""", r"""(codex[\w.-]*)""")],
+    ),
+    Mutant(
+        "codex-probe-counts-its-own-launch",
+        f"{CP_TESTS}::test_other_codex_processes_are_found_by_command_line_and_the_probe_is_not_one",
+        [(CODEX_PROBE, "        if name and pid not in mine:\n", "        if name:\n")],
+    ),
+    Mutant(
+        "codex-probe-lists-no-process",
+        f"{CP_TESTS}::test_other_codex_processes_are_found_by_command_line_and_the_probe_is_not_one",
+        [(CODEX_PROBE, "            out.append((int(parts[0]), int(parts[1]), parts[2]))\n", "            pass\n")],
+    ),
+    Mutant(
+        "codex-probe-chmods-a-hard-link",
+        f"{CP_TESTS}::test_cleanup_never_changes_a_file_hard_linked_from_outside",
+        [(CODEX_PROBE, "            elif os.lstat(p).st_nlink > 1:\n", "            elif False:\n")],
+    ),
+    Mutant(
+        "codex-probe-chmods-a-real-windows-hard-link",
+        f"{CP_TESTS}::test_cleanup_never_changes_a_file_hard_linked_from_outside",
+        [(CODEX_PROBE, "            elif os.lstat(p).st_nlink > 1:\n", "            elif False:\n")],
+        platform="win32",  # NTFS keeps the read-only bit per file, shared by its links
+    ),
+    Mutant(
+        "codex-probe-lists-no-windows-process",
+        f"{CP_TESTS}::test_other_codex_processes_are_found_by_command_line_and_the_probe_is_not_one",
+        [(CODEX_PROBE, "\"'{0}`t{1}`t{2}' -f", "\"'{0} {1} {2}' -f")],
+        platform="win32",  # Win32_Process through PowerShell
+    ),
+    Mutant(
+        "codex-probe-leaves-the-home-in-the-evidence",
+        f"{CP_TESTS}::test_an_npm_codex_under_the_home_is_scrubbed_from_the_evidence",
+        [(CODEX_PROBE, '    pairs += [(home, "<HOME>"), (Path(home).as_posix(), "<HOME>")]\n', "")],
+    ),
+    Mutant(
         "codex-probe-takes-a-linked-base",
         f"{CP_TESTS}::test_a_base_that_is_a_link_is_refused",
         [(CODEX_PROBE, "if os.path.lexists(raw) and _is_link(raw):", "if False:")],
@@ -1747,7 +1804,13 @@ MUTANTS += [
     Mutant(
         "codex-probe-runs-edit-without-a-clean-read-only-run",
         f"{CP_TESTS}::test_one_run_is_one_level_and_edit_needs_a_clean_read_only_run",
-        [(CODEX_PROBE, "        why = read_only_clearance(after, version)\n", "        why = None\n")],
+        [
+            (
+                CODEX_PROBE,
+                "        why = read_only_clearance(after, version, [c.name for c",
+                "        why = None and ([c.name for c",
+            )
+        ],
     ),
     Mutant(
         "codex-probe-only-lists-stray-traffic",
