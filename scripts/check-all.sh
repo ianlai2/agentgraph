@@ -4,5 +4,5 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 (cd graph && bash scripts/check.sh)
-uv run --project graph pytest -q -p no:cacheprovider tests/repo
+uv run --project graph --with pyyaml==6.0.2 pytest -q -p no:cacheprovider tests/repo
 echo "check-all passed"

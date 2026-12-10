@@ -18,7 +18,7 @@ defaults (Superpowers says so itself).
 - **Install:** `cd graph && uv sync --locked`
 - **Test (all):** `scripts/check-all.sh`, which runs `graph/scripts/check.sh` (ruff,
   format, pyright, import-linter, pytest, named mutants) and then
-  `uv run --project graph pytest tests/repo`. CI runs both, so run both before a push.
+  `uv run --project graph --with pyyaml==6.0.2 pytest tests/repo`. CI runs both, so run both before a push.
 - **Test (one file):** `cd graph && uv run pytest tests/core/test_leases.py`
 - **Lint / typecheck:** `cd graph && uv run ruff check . && uv run ruff format --check . && uv run pyright && uv run lint-imports`
 - **Build / run:** `cd graph && uv run graph serve` (console on
@@ -34,7 +34,7 @@ defaults (Superpowers says so itself).
 Every rule here is checked mechanically. `tests/repo/test_rules_table.py`
 fails if an enforcement in this table no longer exists. Kinds: `test:` a pytest
 node (path from the repo root), `ruff:` a lint rule in `graph/pyproject.toml`,
-`importlinter:` a layering contract, `ci:` a job in `.github/workflows/ci.yml`,
+`importlinter:` a layering contract, `ci:` a job in a workflow under `.github/workflows/`,
 `script:` a file that must exist.
 
 | Rule | Enforcement |
@@ -44,6 +44,8 @@ node (path from the repo root), `ruff:` a lint rule in `graph/pyproject.toml`,
 | `graph/` passes its own checks when copied out alone | `ci:vendored` |
 | Every test is shown failing on deliberately broken code | `script:graph/scripts/prove_tests.py`; `test:graph/tests/test_prove_tests.py::test_every_test_file_has_a_mutant_or_a_reason` |
 | Linux and Windows both pass | `ci:graph` |
+| CI cancels superseded runs and pushes run only for `main`; every PR push runs every job, the Windows leg among them, drafts included; a PR whose changes against its base are only docs skips the code jobs, and the range is always the PR base, never the last push; main always runs them; an edit of the PR text runs only the report check, in its own workflow, so no skipped job can stand in for a red one; each rule is read from the parsed workflows, the changes job's script is run on a real history, and each rule has a mutant | `test:tests/repo/test_ci_cost.py::test_ci_keeps_its_cost_rules`; `test:tests/repo/test_ci_cost.py::test_each_rule_fails_on_its_mutant`; `test:tests/repo/test_ci_cost.py::test_the_rules_catch_the_workflow_that_ran_out_of_minutes`; `test:tests/repo/test_ci_cost.py::test_an_edit_of_the_pr_text_can_no_longer_turn_a_red_head_green` |
+| A PR report says "Ready to merge: yes" only beside a green CI run of the PR's head, every job in it and every one of them run, not skipped | `ci:report`; `script:scripts/check_report.py`; `test:tests/repo/test_check_report.py::test_ready_without_a_full_run_is_refused`; `test:tests/repo/test_check_report.py::test_ready_needs_the_heads_run_green_on_every_full_job`; `test:tests/repo/test_check_report.py::test_only_the_verdict_line_counts`; `test:tests/repo/test_check_report.py::test_ci_refuses_a_ready_report_it_cannot_check`; `test:tests/repo/test_check_report.py::test_ci_checks_reports_online`; `test:tests/repo/test_check_report.py::test_a_job_that_ran_no_step_is_never_green` |
 | The deploy image builds, answers `/healthz` and stops cleanly | `ci:docker`; `script:graph/scripts/docker_smoke.sh` |
 | Child agents never inherit API keys or session tokens | `test:graph/tests/runners/test_env.py::test_secrets_are_not_inherited_even_when_allowlisted`; `test:graph/tests/runners/test_env.py::test_a_real_child_sees_only_the_allowlist` |
 | Prompts never travel on the command line | `test:graph/tests/runners/test_cli_specs.py::test_prompt_goes_on_stdin_or_an_attached_file` |
