@@ -6,7 +6,12 @@ scripts/containment_probe.py; see openspec/changes/runner-containment/evidence/.
 
 from __future__ import annotations
 
+import subprocess
+import sys
+
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from agentgraph.runners import cli_specs
 from agentgraph.runners.cli_specs import SHELL_TOOLS, scope_problems
@@ -199,6 +204,81 @@ def test_an_ordinary_test_command_still_builds(tmp_path, cmd):
     cli_specs.build(
         "claude-cli", exe=["claude"], scratch=str(tmp_path), workdir=str(tmp_path), permission="edit", test_command=cmd
     )
+
+
+def test_an_interpreter_invocation_with_nothing_to_run_is_refused():
+    """Codex round 8, row 4: the option reader passed words that ran out before a script or a module, so
+    `Bash(python -u:*)` let `-c <code>` follow, and `-m` with no module let any module follow."""
+    for wide in (
+        "Bash(python -u:*)",
+        "Bash(python3 -I -u:*)",
+        "Bash(python -W ignore:*)",
+        "Bash(python -m:*)",
+        "Bash(python -Im:*)",
+        "Bash(py -3.12:*)",
+        "Bash(node --no-warnings:*)",
+        "Bash(node --import tsx:*)",
+        "Bash(uv run python:*)",
+        "Bash(uv run ruby:*)",
+    ):
+        assert "nothing to run" in (scope_problems(wide) or ""), wide
+    for fine in ("Bash(python -u t.py:*)", "Bash(python -Im pytest:*)", "Bash(node --no-warnings t.js:*)"):
+        assert scope_problems(fine) is None, fine
+
+
+PY_FLAGS, PY_TAKES = cli_specs.PYTHON_OPTIONS
+PY_WORDS = st.one_of(
+    st.sampled_from(sorted(PY_FLAGS)).map(lambda w: [w]),
+    st.sampled_from(sorted(PY_TAKES)).map(lambda w: [w, "default"]),
+    st.sampled_from(sorted(PY_TAKES)).map(lambda w: [w + ("=default" if w.startswith("--") else "default")]),
+    st.lists(st.sampled_from("bBdEiIOPqsSuvx"), min_size=2, max_size=3).map(lambda cs: ["-" + "".join(cs)]),
+    st.just(["-m", "mod"]),
+    st.just(["-mmod"]),
+    st.just(["-m"]),
+    st.just(["t.py"]),
+    st.just(["-c", "x"]),
+    st.just(["-"]),
+    st.just(["-Z"]),
+    st.just(["default"]),
+)
+# What a rule's `:*` lets follow its words: inline code, a filler that an option might take, a script.
+SUFFIXES = (["-c", "x"], ["default", "-c", "x"], ["-"], ["-e", "x"], ["x.py"], ["-m", "x"])
+
+
+def _rule(prog: str, words: list[str]) -> str:
+    return f"Bash({prog} {' '.join(words)}:*)"
+
+
+@settings(max_examples=400, derandomize=True, deadline=None)
+@given(st.sampled_from(["python", "node"]), st.lists(PY_WORDS, min_size=1, max_size=5).map(lambda ws: sum(ws, [])))
+def test_a_scoped_interpreter_rule_stays_scoped_whatever_follows_it(prog, words):
+    """Codex rounds 6, 7 and 8 found one form each of a rule whose words leave the interpreter still
+    reading options. A rule is a prefix: whatever may follow an accepted rule must be accepted too, or the
+    rule let it in. Generated option sequences find the next form here rather than in a review."""
+    if scope_problems(_rule(prog, words)) is None:
+        for tail in SUFFIXES:
+            assert scope_problems(_rule(prog, words + tail)) is None, (words, tail)
+
+
+@settings(max_examples=60, derandomize=True, deadline=None)
+@given(st.lists(PY_WORDS, min_size=1, max_size=4).map(lambda ws: sum(ws, [])))
+def test_an_accepted_python_rule_never_runs_inline_code_in_the_real_interpreter(tmp_path_factory, words):
+    """The table is checked against the interpreter itself: an accepted rule, followed by `-c`, must not
+    run that code. Cannot observe: an option this Python does not have but another version does."""
+    if scope_problems(_rule("python", words)) is not None:
+        return
+    work = tmp_path_factory.mktemp("rule")
+    (work / "t.py").write_text("")
+    (work / "mod.py").write_text("")
+    r = subprocess.run(
+        [sys.executable, *words, "-c", "print('inline-ran')"],
+        cwd=work,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        stdin=subprocess.DEVNULL,
+    )
+    assert "inline-ran" not in r.stdout, words
 
 
 def test_an_inline_code_flag_attached_or_bundled_is_still_refused():

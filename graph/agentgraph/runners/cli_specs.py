@@ -230,6 +230,9 @@ def program_name(word: str) -> str:
     return name.removesuffix(".exe")
 
 
+NOTHING_TO_RUN = "names nothing to run (no script or module), so code can follow it"
+
+
 def _inline_flag(prog: str, rest: list[str]) -> str | None:
     """Why `prog rest...` may run code given inline, or None. The interpreter's own options are read with
     its table up to the module flag or the first word that is no option (the script); what follows them
@@ -245,7 +248,7 @@ def _inline_flag(prog: str, rest: list[str]) -> str | None:
         if not word.startswith("-"):
             return None  # the script: the rest is its arguments
         if word == module:
-            return None
+            return None if next(words, None) is not None else NOTHING_TO_RUN  # the module takes the rest
         if family == "py" and re.fullmatch(r"-(\d[\d.]*(-32|-64|-arm64)?|V:\S+)", word):
             continue  # the launcher's version selector
         if word.startswith("--"):
@@ -264,15 +267,15 @@ def _inline_flag(prog: str, rest: list[str]) -> str | None:
         for k, ch in enumerate(word[1:], 1):  # bundled or attached: `-Ic code`, `-cimport os`, `-Wignored.py`
             if f"-{ch}" in INLINE_FLAGS:
                 return f"{word} runs code given inline"
-            if module and f"-{ch}" == module:
-                return None  # `-mpytest`: the module takes the rest
+            if module and f"-{ch}" == module:  # `-mpytest`, or `-Im pytest`: the module takes the rest
+                return None if k < len(word) - 1 or next(words, None) is not None else NOTHING_TO_RUN
             if f"-{ch}" in takes:
                 if k == len(word) - 1:
                     next(words, None)  # `-W ignore`: its argument is the next word
                 break  # `-Wignore`: the rest of the word is its argument
             if f"-{ch}" not in flags:
                 return f"{word} is an option this check cannot read"
-    return None
+    return NOTHING_TO_RUN  # codex round 8, row 4: `python -u:*` would let `-c <code>` follow
 
 
 def scope_problems(rule: str) -> str | None:

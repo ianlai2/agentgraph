@@ -2690,6 +2690,61 @@ MUTANTS += [
         ],
     ),
     Mutant(
+        "an-interpreter-with-nothing-to-run-passes",
+        "tests/runners/test_containment.py::test_an_interpreter_invocation_with_nothing_to_run_is_refused",
+        [
+            (
+                "agentgraph/runners/cli_specs.py",
+                "    return NOTHING_TO_RUN  # codex round 8, row 4",
+                "    return None  # codex round 8, row 4",
+            )
+        ],
+    ),
+    Mutant(
+        "the-generated-rules-miss-nothing-to-run",
+        "tests/runners/test_containment.py::test_a_scoped_interpreter_rule_stays_scoped_whatever_follows_it",
+        [
+            (
+                "agentgraph/runners/cli_specs.py",
+                "    return NOTHING_TO_RUN  # codex round 8, row 4",
+                "    return None  # codex round 8, row 4",
+            )
+        ],
+    ),
+    Mutant(
+        "the-interpreter-runs-what-a-rule-let-follow",
+        "tests/runners/test_containment.py::test_an_accepted_python_rule_never_runs_inline_code_in_the_real_interpreter",
+        [
+            (
+                "agentgraph/runners/cli_specs.py",
+                "    return NOTHING_TO_RUN  # codex round 8, row 4",
+                "    return None  # codex round 8, row 4",
+            )
+        ],
+    ),
+    Mutant(
+        "a-module-flag-with-no-module-passes",
+        "tests/runners/test_containment.py::test_an_interpreter_invocation_with_nothing_to_run_is_refused",
+        [
+            (
+                "agentgraph/runners/cli_specs.py",
+                "return None if next(words, None) is not None else NOTHING_TO_RUN  # the module takes the rest",
+                "return None  # the module takes the rest",
+            )
+        ],
+    ),
+    Mutant(
+        "a-bundled-module-flag-with-no-module-passes",
+        "tests/runners/test_containment.py::test_an_interpreter_invocation_with_nothing_to_run_is_refused",
+        [
+            (
+                "agentgraph/runners/cli_specs.py",
+                "return None if k < len(word) - 1 or next(words, None) is not None else NOTHING_TO_RUN",
+                "return None",
+            )
+        ],
+    ),
+    Mutant(
         "strict-skips-ignores-a-module-skipped-at-collection",
         "tests/test_guardrails.py::test_a_skip_at_collection_or_an_xfail_is_undeclared_too",
         [("tests/strict_skips.py", "def pytest_collectreport(", "def _collectreport_unused(")],
