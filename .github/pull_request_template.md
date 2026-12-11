@@ -75,7 +75,7 @@ word (tests/repo/test_pr_body.py compares them). -->
 - Results state where they were verified (CI run, local, which OS). A red check with zero steps is "not run", not a failure. | Answer: | Evidence:
 - A pre-registered seed list has no repeated seed; a list with a repeat is refused. | Answer: | Evidence:
 - Host-side file operations on a handed-off tree (permission changes, cleanup, copies) never follow a symbolic link or junction out of that tree. | Answer: | Evidence:
-- A PR is called ready only when a full CI run, Windows job included, is green at its head SHA and is linked in the PR body. | Answer: | Evidence:
+- A PR is called ready only when a full CI run, Windows job included, is green on attempt 1 at its head SHA and is linked in the PR body; a green that needed a re-run never counts: a red that turned green on a re-run is a flake, recorded under the failure protocol with its fix pushed, and the new head must be green on attempt 1. | Answer: | Evidence:
 - A check counts as green only when its job ran every required step at the head SHA and ended in success. A skipped, cancelled, timed-out or superseded job is 'not run'. A later run never replaces a failed check of the same name unless it ran the same jobs. | Answer: | Evidence:
 - Any rule that decides which jobs to skip compares the head with the PR's base, never with the previous push; when the comparison cannot be made, every job runs. | Answer: | Evidence:
 - Every prevention test states, in the test and in the PR, what it cannot observe (for example other processes, another operating system, code outside the tests). | Answer: | Evidence:

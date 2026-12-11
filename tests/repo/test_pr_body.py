@@ -21,7 +21,7 @@ assert _spec and _spec.loader
 cpb = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(cpb)
 
-CANONICAL_SHA = "113c9bfbd91df152e9ae6e2943e1e772c7e9a384"  # agentic-starter, branch embed-graph
+CANONICAL_SHA = "ed16d515c0152ec3a672ec929a6963a42b0cf9e0"  # agentic-starter, branch embed-graph
 CANONICAL = f"https://raw.githubusercontent.com/ianlai2/agentic-starter/{CANONICAL_SHA}/scripts/governance.py"
 AWAITING_PIN: tuple[int, ...] = ()  # items decided by the owner whose canonical copy has not landed yet
 
