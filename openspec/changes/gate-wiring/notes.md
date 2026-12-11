@@ -109,3 +109,66 @@
   - What the cache's integrity rests on is now written in design D2b.
 - Next: group 4 (the required end-to-end job with its two leaking variants, the docs, the migration note), then stop for the second review.
 - Before the push: `prove_tests.py --changed origin/gate-isolation`: 364 of 364 killed. The full suite with `--strict-skips` passes.
+
+## 2026-12-11 — migration note for the next re-vendor: `graph/` since gate isolation (gate wiring, all four groups)
+
+The template reads this note. Each API below has the line its caller changes.
+
+### `GateChoice` (`agentgraph.runners.sandbox`)
+- `GateChoice(backend="host" | "podman", cache=None)` is the operator's one choice of where every gate and job runs agent-written code. A bad combination is refused when it is built; building it starts no container.
+- `.sandbox()`: a `HostSandbox`, or a `PodmanSandbox`. With a cache, it is the cache's recorded requirements and lockfile (`cache_record`).
+- `.interpreter()`: the backend's own Python, which is the image's `python` for podman and never the host's path.
+- `.probe()`: the package's kernel probe for podman, and `None` for host.
+- Caller change: build the choice once from `--gate-backend` / `--gate-cache` (or `AGENTGRAPH_GATE_BACKEND`, the flag winning), and pass `choice.sandbox()` and `choice.probe()` to every gate and job. Write a gate's command as `[choice.interpreter(), ...]`, never `sys.executable`.
+
+### The `gate` parameter
+- `load_graph` passes the choice only to a graph callable that declares `gate`. A podman choice with a graph that declares none is refused before anything runs.
+- Caller change: the template's graph callable takes `gate: GateChoice | None = None`, and its `live_child` takes `--gate-backend`.
+
+### `gate_facts(sandbox, checkout, probe, cancelled)` (`agentgraph.runners.handoff`)
+- It is the one writer of a gate's isolation facts: `gate_isolation`, `gate_kernel`, `gate_kernel_probe`, `gate_probe_reached`, and now `gate_reason`.
+- It is read at gate time from the sandbox the command ran in, and runs the probe first on an uncovered kernel release. `cancelled` is the run's cancel or lease-lost check, which stops the probe's whole tree.
+- A gate that writes these keys by hand is not supported.
+- Caller change: `experiment_graph.gates.VerifierGate` records `meta.update(gate_facts(choice.sandbox(), checkout, choice.probe(), cancelled))`. It does not run its test command when `gate_probe_reached` is non-empty.
+
+### The reasons, the commands and the event
+- A gate not isolated says why in one fixed reason, none exactly when it is isolated:
+  - `host sandbox`, `not Linux`, `podman missing`, `podman rootful`;
+  - `no entry for this identity: none is recorded`, or `no entry for this identity (the nearest entry differs in <fields>)`;
+  - `the cache does not cover this checkout`;
+  - `kernel <release> not covered and no probe wired`, or `kernel <release> not covered: its probe was <result>`.
+- The orchestrator logs it as the `gate_not_isolated` event (`GATE_NOT_ISOLATED_EVENT`) and puts it in the human gate's question. The stored gate result keeps "inconclusive (gate not isolated)".
+- New CLI commands: `graph gate-status [--gate-backend --gate-cache --json]`, and `graph gate-cache build --base REF --requirements PATH --lockfile PATH [--repo DIR] DIR`, which refuses a cache inside or holding the state directory, a repository or a worktree. The dry run prints `gate: ...` for every verifier.
+- Caller change: the template's docs list these reasons, and its operator builds a cache with `gate-cache build`, never by hand.
+
+### The three places where verifier text or verdict-combining code sits (for the owner's rule)
+The rule: the verifier judges the change only; whether the gate is isolated is the gate's to report, never a ground to fail.
+1. `agentgraph/runners/handoff.py`: the note agentgraph gives every verifier, `JUDGE_THE_CHANGE_ONLY`.
+2. `agentgraph/core/orchestrator.py`:
+   - the gate constants (`GATE_NOT_ISOLATED`, `GATE_NOT_ISOLATED_EVENT`, `NO_ENTRY`, `NO_PROBE`);
+   - `PASSABLE`;
+   - `_latest_gate`;
+   - `_await_acceptance`, where a pass on a gate that is not isolated becomes a human question, never a fail.
+3. `agentgraph/examples/toy_ml_graph.py`: the bundled toy verifier's prompt ("Judge the change only..."), which the dogfood graph reuses.
+- Caller change: the template's own verifier prompts carry the same sentence. Its rule in the template is agentic-starter's to own.
+
+## 2026-12-11 — group 4 (4.1 to 4.3), test-first
+- Done:
+  - `graph/scripts/gate_e2e.py` and the required `gate-e2e` CI job (design D6, "As built (4.1)").
+  - The README's gate section and "Getting an isolated gate".
+  - The AGENTS.md row and the features rows.
+  - The migration note above.
+- Failing first:
+  - the judges' tests, before `gate_e2e.py` existed (ImportError);
+  - an empty gate report, because the mailbox does not store the gate artifact (the report is now read from the replay log);
+  - a "Ran 1 test" marker that the toy suite's three tests never print (the change's own test now prints its marker).
+- Mutants: 17 `e2e-*` mutants. `e2e-the-honest-probe-need-not-be-clean` survived at first, because the test's only bad probe was also caught by `gate_isolated`. A covered release with no probe now kills it.
+- Fixed before committing, from a review of the uncommitted work:
+  - The judges ran after the entry patch was gone. They read `ISOLATED_GATES` too, so the honest gate would have failed on CI, and the leak judges' "not isolated" would have been true for the wrong reason. `judge_variants` now judges each variant inside the patch.
+  - `judge_cli` accepted any reason that agreed with itself; a host gate passed it locally. `judge_podman_cli` now requires that `gate-status` reads rootless podman's identity, the one the direct gates use, and that, with no entry, its reason is exactly "none is recorded".
+  - Both tests were written with their fix, so each is shown failing on its mutant instead (four mutants, all killed).
+  - D4's list of `gate_facts` keys now includes `gate_reason`.
+- Watch out:
+  - This container has no podman, so the job's first CI run is its first real run.
+  - `gate-e2e`'s 2.0 minutes in `MEASURED` is an estimate from the gate-probe job's podman steps. It is re-measured from the first run.
+- Before the push: `prove_tests.py --changed origin/gate-isolation`: 386 of 386 killed. The full suite with `--strict-skips` passes.

@@ -42,6 +42,7 @@ EXPECTED: dict[str, set[str]] = {
     },
     "tests/runners/test_gate_probe.py::test_the_script_runs_the_packages_probe": {"win32"},
     "tests/runners/test_sandbox.py::test_gate_readiness_names_the_one_reason_a_gate_is_not_isolated_here": {"win32"},
+    "tests/test_gate_e2e.py::test_the_leaking_engine_changes_only_the_network_flag": {"win32"},
     "tests/cli/test_commands.py::test_the_dry_run_and_gate_status_say_why_each_gate_is_not_isolated_and_start_no_container": {
         "win32"
     },

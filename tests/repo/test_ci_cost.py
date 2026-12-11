@@ -30,7 +30,7 @@ from conftest import ROOT
 CI = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
 REPORT = yaml.safe_load((ROOT / ".github" / "workflows" / "report.yml").read_text(encoding="utf-8"))
 BOTH = {"ci": CI, "report": REPORT}
-CODE_JOBS = ("graph", "graph-slow", "vendored", "docker")
+CODE_JOBS = ("graph", "graph-slow", "vendored", "docker", "gate-e2e")
 EVERY_JOB = (*CODE_JOBS, "changes", "openspec")
 DOCS_ONLY = "openspec/*|*.md) ;;"
 # Measured job durations in minutes (C54: the Windows leg ran past its limit once the mutants grew).
@@ -47,6 +47,7 @@ MEASURED = {
     "graph-slow": 5.8,
     "vendored": 10.7,
     "docker": 0.2,
+    "gate-e2e": 2.0,  # an estimate from the gate-probe job's podman steps (run 48740221009); re-measured
     "openspec": 0.5,
     "changes": 0.1,
     "report": 0.1,

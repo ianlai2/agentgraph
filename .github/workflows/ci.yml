@@ -157,6 +157,33 @@ jobs:
       - name: build and smoke-test the image
         run: graph/scripts/docker_smoke.sh
 
+  gate-e2e:
+    # Gate wiring 4.1: a toy run through `graph start` and `graph serve` with the podman gate, which must stop
+    # for the human saying why the gate is not isolated (no ISOLATED_GATES entry on this branch); then with an
+    # entry patched in for this run only: the honest gate must read isolated after a clean probe, a leaking
+    # engine must be caught by the probe before any test runs, and a leaking flag must read no entry.
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10  # at least twice its measured time; first estimate, re-measured after its first run
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - name: install
+        working-directory: graph
+        run: |
+          uv sync --locked -q
+          podman pull -q "$(uv run -q python -c "from agentgraph.runners.sandbox import IMAGE; print(IMAGE)")" > /dev/null
+      - name: the gate end to end with its two leaking variants
+        working-directory: graph
+        run: |
+          rc=0; uv run -q python scripts/gate_e2e.py "$RUNNER_TEMP/e2e" > e2e.txt 2>&1 || rc=$?
+          cat e2e.txt >> "$GITHUB_STEP_SUMMARY"
+          cat e2e.txt
+          exit "$rc"
+
   openspec:
     # Runs for every push, documentation-only ones included: the specs validate, and the repo tests
     # (AGENTS.md rules, features/ map, skill copies) read the docs.

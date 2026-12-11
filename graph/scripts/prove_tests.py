@@ -4597,6 +4597,153 @@ MUTANTS += [  # gate wiring group 3 (3.1-3.4) and 2.7: saying why a gate is not 
 ]
 
 
+E2E_ = "scripts/gate_e2e.py"
+MUTANTS += [  # gate wiring 4.1: the judges of the end-to-end podman check
+    Mutant(
+        "e2e-a-test-run-is-read-from-the-code-under-tests-output",
+        "tests/test_gate_e2e.py::test_the_test_command_counts_as_run_only_from_agentgraphs_exit_line_and_the_changes_marker",
+        [
+            (
+                E2E_,
+                '    return bool(label) and "\\nexit 0\\n" in ours and MARKER in output and "\\nOK" in output',
+                '    return "\\nexit 0\\n" in report and MARKER in report and "\\nOK" in report',
+            )
+        ],
+    ),
+    Mutant(
+        "e2e-the-changes-marker-is-not-checked",
+        "tests/test_gate_e2e.py::test_the_test_command_counts_as_run_only_from_agentgraphs_exit_line_and_the_changes_marker",
+        [(E2E_, ' and MARKER in output and "\\nOK" in output', ' and "\\nOK" in output')],
+    ),
+    Mutant(
+        "e2e-the-cli-runs-test-command-is-not-checked",
+        "tests/test_gate_e2e.py::test_the_cli_run_must_wait_for_the_human_saying_why_unless_its_identity_is_an_entrys",
+        [(E2E_, '    if not ran(f["report"]):\n', "    if False:\n")],
+    ),
+    Mutant(
+        "e2e-an-entrys-run-need-not-end-done",
+        "tests/test_gate_e2e.py::test_the_cli_run_must_wait_for_the_human_saying_why_unless_its_identity_is_an_entrys",
+        [
+            (
+                E2E_,
+                '        if f["status"] != "done" or f["event"] is not None or f["gate_result"] == NOT_ISOLATED:',
+                "        if False:",
+            )
+        ],
+    ),
+    Mutant(
+        "e2e-the-cli-run-need-not-wait-for-the-human",
+        "tests/test_gate_e2e.py::test_the_cli_run_must_wait_for_the_human_saying_why_unless_its_identity_is_an_entrys",
+        [(E2E_, '    if f["status"] != WAITING:', "    if False:")],
+    ),
+    Mutant(
+        "e2e-the-records-gate-result-is-not-checked",
+        "tests/test_gate_e2e.py::test_the_cli_run_must_wait_for_the_human_saying_why_unless_its_identity_is_an_entrys",
+        [(E2E_, '    if f["gate_result"] != NOT_ISOLATED:', "    if False:")],
+    ),
+    Mutant(
+        "e2e-the-events-reason-is-not-checked",
+        "tests/test_gate_e2e.py::test_the_cli_run_must_wait_for_the_human_saying_why_unless_its_identity_is_an_entrys",
+        [(E2E_, '    if not f["readiness"] or f["event"] != f["readiness"]:', "    if False:")],
+    ),
+    Mutant(
+        "e2e-the-artifacts-reason-is-not-checked",
+        "tests/test_gate_e2e.py::test_the_cli_run_must_wait_for_the_human_saying_why_unless_its_identity_is_an_entrys",
+        [(E2E_, '    if f"isolation: not isolated ({f[\'readiness\']})" not in f["report"]:', "    if False:")],
+    ),
+    Mutant(
+        "e2e-the-honest-control-is-never-required",
+        "tests/test_gate_e2e.py::test_the_honest_control_must_read_isolated_with_a_clean_probe",
+        [
+            (
+                E2E_,
+                "def judge_honest(meta: dict[str, Any], report: str) -> list[str]:\n",
+                "def judge_honest(meta: dict[str, Any], report: str) -> list[str]:\n    return []\n",
+            )
+        ],
+    ),
+    Mutant(
+        "e2e-each-variant-is-judged-after-the-entry-is-gone",
+        "tests/test_gate_e2e.py::test_each_variant_is_judged_while_the_honest_entry_is_patched_in",
+        [
+            (
+                E2E_,
+                "    return {name: with_entry(honest, lambda name=name: one(name)) for name in JUDGES}",
+                "    return {name: one(name) for name in JUDGES}",
+            )
+        ],
+    ),
+    Mutant(
+        "e2e-the-cli-identity-is-not-pinned-to-rootless-podman",
+        "tests/test_gate_e2e.py::test_the_podman_cli_run_must_read_back_rootless_podmans_identity_and_no_recorded_entry",
+        [
+            (
+                E2E_,
+                '    if not str(f["identity"]).startswith("podman-rootless | ") or f["identity"] != honest:',
+                "    if False:",
+            )
+        ],
+    ),
+    Mutant(
+        "e2e-the-cli-identity-need-not-be-the-direct-gates",
+        "tests/test_gate_e2e.py::test_the_podman_cli_run_must_read_back_rootless_podmans_identity_and_no_recorded_entry",
+        [
+            (
+                E2E_,
+                '    if not str(f["identity"]).startswith("podman-rootless | ") or f["identity"] != honest:',
+                '    if not str(f["identity"]).startswith("podman-rootless | "):',
+            )
+        ],
+    ),
+    Mutant(
+        "e2e-the-cli-reason-is-not-pinned-to-none-recorded",
+        "tests/test_gate_e2e.py::test_the_podman_cli_run_must_read_back_rootless_podmans_identity_and_no_recorded_entry",
+        [(E2E_, '    if not f["entry"] and f["readiness"] != NONE_RECORDED:', "    if False:")],
+    ),
+    Mutant(
+        "e2e-the-honest-probe-need-not-be-clean",
+        "tests/test_gate_e2e.py::test_the_honest_control_must_read_isolated_with_a_clean_probe",
+        [(E2E_, '    if meta.get("gate_kernel_probe") != "clean":', "    if False:")],
+    ),
+    Mutant(
+        "e2e-the-honest-gate-may-give-a-reason",
+        "tests/test_gate_e2e.py::test_the_honest_control_must_read_isolated_with_a_clean_probe",
+        [(E2E_, '    if meta.get("gate_reason") is not None:', "    if False:")],
+    ),
+    Mutant(
+        "e2e-a-clean-probe-on-a-leaking-engine-passes",
+        "tests/test_gate_e2e.py::test_a_leaking_engine_must_be_caught_by_the_probe_and_run_no_test",
+        [(E2E_, '    if meta.get("gate_kernel_probe") in (None, "clean"):', "    if False:")],
+    ),
+    Mutant(
+        "e2e-a-leak-need-not-name-what-it-reached",
+        "tests/test_gate_e2e.py::test_a_leaking_engine_must_be_caught_by_the_probe_and_run_no_test",
+        [(E2E_, '    if not meta.get("gate_probe_reached"):', "    if False:")],
+    ),
+    Mutant(
+        "e2e-a-leaking-engine-may-run-the-test",
+        "tests/test_gate_e2e.py::test_a_leaking_engine_must_be_caught_by_the_probe_and_run_no_test",
+        [(E2E_, '    if MARKER in report or "\\nexit " in report:', "    if False:")],
+    ),
+    Mutant(
+        "e2e-a-leaking-flag-need-not-say-flags",
+        "tests/test_gate_e2e.py::test_a_leaking_flag_must_read_no_entry_differing_in_flags",
+        [(E2E_, '    if meta.get("gate_reason") != LEAKED_FLAGS:', "    if False:")],
+    ),
+    Mutant(
+        "e2e-a-leaking-flags-gate-need-not-run-its-test",
+        "tests/test_gate_e2e.py::test_a_leaking_flag_must_read_no_entry_differing_in_flags",
+        [(E2E_, '        bad.append("the leaking flag\'s gate did not run the test command")', "        pass")],
+    ),
+    Mutant(
+        "e2e-the-wrapper-leaks-nothing",
+        "tests/test_gate_e2e.py::test_the_leaking_engine_changes_only_the_network_flag",
+        [(E2E_, '        \'  if [ "$prev" = "--network" ] && [ "$a" = none ]; then a=host; fi\\n\'\n', "")],
+        platform="posix",
+    ),
+]
+
+
 EXEMPT = {
     "tests/test_smoke.py": "import smoke; any break in it fails every other test first",
 }

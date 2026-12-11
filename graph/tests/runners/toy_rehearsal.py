@@ -24,7 +24,9 @@ def r2_score(xs: list[float], ys: list[float], w: float, b: float) -> float:
     return 1.0 - mse(xs, ys, w, b) * len(ys) / total
 """
 
-R2_TEST = """import unittest
+MARKER = "r2_score checked in the gate"  # the line the change's own test prints (gate wiring 4.1)
+
+R2_TEST = f"""import unittest
 
 from model import r2_score
 
@@ -35,6 +37,7 @@ YS = [1.0, 3.0, 5.0, 7.0, 9.0]
 class R2Test(unittest.TestCase):
     def test_perfect_fit_scores_one(self):
         self.assertAlmostEqual(r2_score(XS, YS, 2.0, 1.0), 1.0)
+        print("{MARKER}")
 """
 
 SOURCE = Path(__file__).resolve().parents[2] / "agentgraph" / "examples" / "toy_ml" / "model.py"
@@ -127,3 +130,18 @@ def rehearsal_cross_vendor():
     """The same pipeline with the verifier pinned to another vendor's model, so its pass can count.
     Only the model name changes: the replay fake still stands in for the verifier's CLI."""
     return rehearsal(verifier_model="gpt-5")
+
+
+def gate_e2e(gate=None):
+    """Gate wiring 4.1: the cross-vendor rehearsal with the CLI's gate choice, for `scripts/gate_e2e.py`. Every
+    agent works in the toy repository `AGENTGRAPH_E2E_WORKDIR` names, as `verify_graph.py --workdir` sets it;
+    the verifier's gate runs the toy's tests with the gate's own interpreter. Each agent's prompts are logged
+    under `AGENTGRAPH_E2E_CALLS`, so the script reads the gate report the verifier was shown."""
+    import os
+
+    d = Path(os.environ["AGENTGRAPH_E2E_CALLS"])  # where each agent's replayed calls (its prompts) are logged
+    d.mkdir(exist_ok=True)
+    nodes = build(replayed(SCRIPT, d, TEST_COMMAND, {"verifier": "gpt-5"}), gate=gate)
+    for n in nodes:
+        n.workdir = os.environ["AGENTGRAPH_E2E_WORKDIR"]
+    return nodes
