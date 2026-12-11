@@ -6,9 +6,9 @@ claims the run succeeded with every job and its checking steps run (scripts/chec
 "failure" (or "cancelled", "timed out") claims it did not succeed; both on one line claim it did not succeed. `<k>/<n> mutants` or `<k> of <n> mutants` claims
 the mutant line of the graph (ubuntu-latest) job's log: killed=<k> ... of <n> mutants. A run that is still going
 cannot back a result (C68). A run that cannot be read fails the claim. A green claim on a run that needed more
-than one attempt must name the attempt and the flake's Corrections id on its line (`attempt 2 ... C85`), and
-that id's Corrections row at the head must name `fixed in <commit>`, an ancestor of the head, or it fails
-(C85, checklist item 26, codex round 9 row 9); each claim's run is printed with its attempt.
+than one attempt always fails, whatever its line names (checklist item 26, as the owner decided after codex
+round 11 row 4): the fix is pushed and a run of the new head green on attempt 1 is cited instead; each
+claim's run is printed with its attempt.
 
 Read: the PR body, and the lines the PR adds to any notes.md.
 
@@ -88,7 +88,7 @@ def _failed(job: dict) -> bool:
 
 
 def check(
-    c: Claim, fetch: Fetch, fixed: check_report.Fixed | None = None, need_at: Callable[[object], Mapping] | None = None
+    c: Claim, fetch: Fetch, need_at: Callable[[object], Mapping] | None = None
 ) -> list[str]:
     where = f"CI run {c.run}"
     try:
@@ -114,7 +114,7 @@ def check(
         unrun = sorted(set(need) - ran)
         if concl != "success" or unrun:
             out.append(f"{where} is claimed green; CI recorded {concl}, not run or not green: {unrun}: {c.line}")
-        elif why := check_report.rerun_problem(run, c.line, where, fixed):
+        elif why := check_report.rerun_problem(run, where):
             out.append(f"{why}: {c.line}")
     elif c.result in ("red", "mixed") and (concl == "success" or not any(_failed(j) for j in jobs)):
         # codex round 8, row 8: a run whose jobs ran no step shows no failure, cancelled or not
@@ -185,8 +185,7 @@ def main(argv: list[str]) -> int:
         print("claims: there are claims to check, and no GITHUB_TOKEN or GITHUB_REPOSITORY", file=sys.stderr)
         return 1
     fetch = api_fetch(str(repo), str(token)) if found else None
-    fixed = check_report.fixed_at(head) if found else None
-    bad = [p for c in found for p in check(c, fetch, fixed)] if fetch else []
+    bad = [p for c in found for p in check(c, fetch)] if fetch else []
     for c in found if fetch else []:  # the attempt of each run cited (C85): a re-run shows, whatever is claimed
         try:
             run = fetch("run", c.run)
