@@ -6,9 +6,12 @@ not failed, and its SHA the one the current handoff names. A graph with no verif
 """
 
 import json
+import re
 from dataclasses import dataclass, field
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from agentgraph.core import Node, RunResult
 
@@ -91,6 +94,8 @@ def test_a_verdict_on_an_older_handoff_does_not_count(make_orc):
     orc = graph(make_orc, verifier("pass", sha="b" * 40), finish_when_told)
     row = drive(orc, "g", "c")
     assert row["status"] != "done"
+    # refused for naming another commit, not because neither id parses (codex round 11)
+    assert any(r["outcome"] == "invalid_action" and "now names" in r["detail"] for r in records(orc, row["id"]))
 
 
 def test_a_graph_without_a_verifier_finishes_freely(make_orc):
@@ -207,11 +212,20 @@ def test_a_final_whose_handoff_names_no_commit_is_refused(make_orc, replacement)
     assert (row["status"], row["result"]) == ("done", "shipped")
 
 
-@pytest.mark.parametrize(("said", "ends"), [("a" * 7, "done"), ("a" * 40, "done"), ("a", "refused"), ("", "refused")])
-def test_a_verdict_counts_for_a_handoff_only_by_a_sha_of_seven_or_more(make_orc, said, ends):
-    """Codex round 10, row 1's sweep: a verdict counted for a handoff when either SHA was a prefix of the
-    other, so a verdict naming the one character `a` counted for every commit starting with it. A prefix
-    now counts only at seven characters or more; an empty SHA never does."""
+@pytest.mark.parametrize(
+    ("said", "ends"),
+    [
+        ("a" * 40, "done"),
+        ("a" * 7, "refused"),
+        ("a" * 39, "refused"),
+        ("A" * 40, "refused"),
+        ("a" * 40 + "\n", "refused"),
+    ],
+)
+def test_a_verdict_counts_for_a_handoff_only_by_its_full_commit_id(make_orc, said, ends):
+    """Codex round 11, row 2: round 10 let a prefix of seven characters or more count, a heuristic that still
+    let one verdict stand for many commits. Only a full 40-character lowercase hex id is a commit, on both
+    sides; a prefix, another case or a trailing newline is no commit."""
 
     def coord(inp, ctx):
         if not any(m["from"] == "v" for m in inp.inbox):
@@ -237,6 +251,61 @@ def test_a_verdict_counts_for_a_handoff_only_by_a_sha_of_seven_or_more(make_orc,
         )
 
 
+FULL = re.compile(r"[0-9a-f]{40}")
+SHA = "0123456789abcdef0123456789abcdef01234567"
+ids = st.one_of(
+    st.text(),
+    st.from_regex(r"[0-9a-fA-F]{0,42}\n?", fullmatch=True),
+    st.integers(0, 40).map(lambda n: SHA[:n]),
+    st.sampled_from([SHA, SHA.upper(), SHA + "\n", " " + SHA, SHA[:-1] + "g"]),
+    st.none(),
+    st.integers(),
+)
+
+
+full_ids = st.from_regex(r"[0-9a-f]{40}", fullmatch=True)
+ids = st.one_of(ids, full_ids)
+# Pairs drawn apart almost never agree, so equal pairs and pairs of two full ids are drawn on purpose
+pairs = st.one_of(st.tuples(ids, ids), ids.map(lambda v: (v, v)), st.tuples(full_ids, full_ids))
+
+
+@settings(max_examples=500, deadline=None, derandomize=True)
+@given(pairs)
+def test_two_commit_ids_match_only_when_both_are_the_same_full_id(pair):
+    """Codex round 11, rows 2 and 3, by design: one function reads a commit id, a full 40-character
+    lowercase hex string or nothing, and two match only when both are that and equal. Checked over arbitrary
+    strings, prefixes, other cases, padding and non-strings, not over the cases the fix was written for."""
+    from agentgraph.core.orchestrator import _same_commit, parse_commit
+
+    a, b = pair
+    ok = isinstance(a, str) and FULL.fullmatch(a) is not None
+    assert parse_commit(a) == (a if ok else None)
+    assert _same_commit(a, b) is (ok and a == b)
+
+
+@pytest.mark.parametrize(("final_approval", "ends"), [(None, "done"), ("{}", "refused"), ("not json", "refused")])
+def test_a_verifier_may_require_an_artifact_that_carries_no_commit(make_orc, final_approval, ends):
+    """Codex round 11, row 3: every artifact a verifier required was read for a SHA, so one that requires an
+    approval or a config with none could never let a run finish. Only the handoff carries the commit; any
+    other required artifact is checked for the fields it declares, as the finishing action leaves it."""
+
+    def coord(inp, ctx):
+        if not any(m["from"] == "v" for m in inp.inbox):
+            arts = {"handoff": handoff("a" * 40), "approval": json.dumps({"by": "operator"})}
+            return act(send=[("v", "verify")], artifacts=arts)
+        return act(final="shipped", artifacts={"approval": final_approval} if final_approval else None)
+
+    ver = verifier("pass")
+    ver.requires = {"handoff": ["branch", "sha"], "approval": ["by"]}
+    orc = make_orc([Node("c", Producer(coord), "", ["v"], can_finish=True), Node("v", ver, "", ["c"])])
+    row = drive(orc, "g", "c")
+    if ends == "done":
+        assert (row["status"], row["result"]) == ("done", "shipped"), dict(row)
+    else:
+        assert row["status"] != "done"
+        assert any(r["outcome"] == "invalid_action" and "approval" in r["detail"] for r in records(orc, row["id"]))
+
+
 def test_a_verifier_that_declares_no_input_cannot_back_a_final(make_orc):
     """Codex round 10, row 1's sweep: the verdict's commit was compared with each input the verifiers
     declare, so a verifier that declared none had its verdict compared with nothing and counted for any
@@ -248,4 +317,6 @@ def test_a_verifier_that_declares_no_input_cannot_back_a_final(make_orc):
     orc = graph(make_orc, Verifier(run, requires={}), finish_when_told)
     row = drive(orc, "g", "c")
     assert row["status"] != "done"
-    assert any(r["outcome"] == "invalid_action" and "declares no input" in r["detail"] for r in records(orc, row["id"]))
+    assert any(
+        r["outcome"] == "invalid_action" and "declares no 'handoff'" in r["detail"] for r in records(orc, row["id"])
+    )

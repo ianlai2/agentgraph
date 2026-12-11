@@ -594,7 +594,7 @@ MUTANTS += [
     Mutant(
         "verifier-trusts-a-garbled-handoff",
         "tests/runners/test_handoff.py::test_verifier_refuses_a_bad_handoff_before_checking_anything_out",
-        [(HANDOFF_, "if not isinstance(sha, str) or not SHA.fullmatch(sha):", "if not sha:")],
+        [(HANDOFF_, "        if sha is None:\n", "        if False:\n")],
     ),
     Mutant(
         "gate-result-from-the-agent",
@@ -1005,7 +1005,7 @@ MUTANTS += [
     Mutant(
         "verifier-accepts-a-stale-sha",
         "tests/runners/test_handoff.py::test_the_verifier_checks_the_handoff_against_the_branch_head",
-        [("agentgraph/runners/handoff.py", "if not head.startswith(sha):", "if False:")],
+        [(HANDOFF_, "if parse_commit(head) != sha:  # the full id", "if False:  # the full id")],
     ),
     Mutant(
         "version-probe-gets-the-whole-environment",
@@ -1067,7 +1067,7 @@ MUTANTS += [
     Mutant(
         "an-old-verdict-counts",
         "tests/core/test_final_gate.py::test_a_verdict_on_an_older_handoff_does_not_count",
-        [(ORC, "                if not _same_commit(have, want):", "                if False:")],
+        [(ORC, '            if not _same_commit(got["sha"], want):', "            if False:")],
     ),
     Mutant(
         "a-rejected-calls-verdict-counts",
@@ -1840,23 +1840,97 @@ MUTANTS += [
     Mutant(
         "a-final-whose-handoff-names-no-commit-goes",
         "tests/core/test_final_gate.py::test_a_final_whose_handoff_names_no_commit_is_refused",
+        [(ORC, "            if want is None:\n", "            if False:\n")],
+    ),
+    Mutant(
+        "a-commit-id-prefix-counts",
+        "tests/core/test_final_gate.py::test_two_commit_ids_match_only_when_both_are_the_same_full_id",
+        [(TYPES, '_COMMIT_ID = re.compile(r"[0-9a-f]{40}")', '_COMMIT_ID = re.compile(r"[0-9a-f]{7,40}")')],
+    ),
+    Mutant(
+        "a-commit-id-ignores-case",
+        "tests/core/test_final_gate.py::test_two_commit_ids_match_only_when_both_are_the_same_full_id",
+        [(TYPES, '_COMMIT_ID = re.compile(r"[0-9a-f]{40}")', '_COMMIT_ID = re.compile(r"[0-9a-fA-F]{40}")')],
+    ),
+    Mutant(
+        "a-commit-id-may-trail",
+        "tests/core/test_final_gate.py::test_two_commit_ids_match_only_when_both_are_the_same_full_id",
+        [(TYPES, "_COMMIT_ID.fullmatch(value)", "_COMMIT_ID.match(value)")],
+    ),
+    Mutant(
+        "an-unparsed-commit-matches-itself",
+        "tests/core/test_final_gate.py::test_two_commit_ids_match_only_when_both_are_the_same_full_id",
         [
             (
                 ORC,
-                '                if not want:\n                    return f"{key!r} names no commit',
-                '                if not want:\n                    continue\n                    return f"{key!r} names no commit',
+                "    return commit is not None and commit == parse_commit(want)",
+                "    return have == want or (commit is not None and commit == parse_commit(want))",
             )
         ],
     ),
     Mutant(
-        "a-one-character-sha-prefix-counts",
-        "tests/core/test_final_gate.py::test_a_verdict_counts_for_a_handoff_only_by_a_sha_of_seven_or_more",
-        [(ORC, "(len(short) >= 7 and full.startswith(short))", "full.startswith(short)")],
+        "a-verdict-sha-prefix-matches-the-handoff",
+        "tests/core/test_final_gate.py::test_a_verdict_counts_for_a_handoff_only_by_its_full_commit_id",
+        [
+            (
+                ORC,
+                "    commit = parse_commit(have)\n",
+                "    commit = parse_commit(want) if str(want).startswith(str(have)) else None\n",
+            )
+        ],
+    ),
+    Mutant(
+        "every-input-a-verifier-requires-must-name-a-commit",
+        "tests/core/test_final_gate.py::test_a_verifier_may_require_an_artifact_that_carries_no_commit",
+        [
+            (
+                ORC,
+                "            if missing := _missing(v, board):",
+                '            if missing := next((k for k in _requires(v) if _named_commit(board.get(k)) is None), ""):',
+            )
+        ],
+    ),
+    Mutant(
+        "a-verifiers-other-inputs-go-unchecked",
+        "tests/core/test_final_gate.py::test_a_verifier_may_require_an_artifact_that_carries_no_commit",
+        [(ORC, "            if missing := _missing(v, board):", '            if missing := "":')],
+    ),
+    Mutant(
+        "two-commit-ids-match-without-being-equal",
+        "tests/core/test_final_gate.py::test_two_commit_ids_match_only_when_both_are_the_same_full_id",
+        [
+            (
+                ORC,
+                "    return commit is not None and commit == parse_commit(want)",
+                "    return commit is not None and parse_commit(want) is not None",
+            )
+        ],
+    ),
+    Mutant(
+        "no-two-commit-ids-ever-match",
+        "tests/core/test_final_gate.py::test_two_commit_ids_match_only_when_both_are_the_same_full_id",
+        [(ORC, "    return commit is not None and commit == parse_commit(want)", "    return False")],
+    ),
+    Mutant(
+        "the-verifier-takes-a-short-sha",
+        "tests/runners/test_handoff.py::test_the_verifier_takes_only_a_full_commit_id",
+        [
+            (
+                HANDOFF_,
+                'sha = parse_commit(handoff.get("sha")) if isinstance(handoff, dict) else None',
+                'sha = handoff.get("sha") if isinstance(handoff, dict) else None',
+            )
+        ],
+    ),
+    Mutant(
+        "a-verifier-checkout-takes-a-short-sha",
+        "tests/runners/test_handoff.py::test_the_verifier_takes_only_a_full_commit_id",
+        [(WT, "        if parse_commit(sha) is None:  # a full commit id", "        if False:  # a full commit id")],
     ),
     Mutant(
         "a-verifier-with-no-input-backs-a-final",
         "tests/core/test_final_gate.py::test_a_verifier_that_declares_no_input_cannot_back_a_final",
-        [(ORC, "            if not _requires(v):  # a verifier", "            if False:  # a verifier")],
+        [(ORC, "            if HANDOFF not in _requires(v):  # a verifier", "            if False:  # a verifier")],
     ),
     Mutant(
         "a-cleanup-error-hides-a-spent-budget",
