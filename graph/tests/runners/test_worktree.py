@@ -243,36 +243,77 @@ class Ticks:
 # A holder in a process of its own, killed while it holds the lock (registry-os-lock 1.3 and 1.4). With
 # "child" it first starts a child that inherits every inheritable descriptor and outlives it (an agent or a
 # job started while the lock is held); the child reads the holder's stdin, so the test ends it by closing it.
+# With "fork" it forks a child that runs on, with no exec, reading stdin the same way; with "fork-exit" it forks
+# a child that leaves the lock's `with` by unwinding, and says how that child ended (registry-os-lock 2.1).
 HOLD = """
 import os, subprocess, sys
 from pathlib import Path
 from agentgraph.runners import worktree
 with worktree._locked(Path(sys.argv[1])):
-    child = None
+    other = 0
     if sys.argv[2] == "child":
-        child = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], close_fds=False)
-    print("held", os.getpid(), child.pid if child else 0, flush=True)
+        other = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], close_fds=False).pid
+    elif sys.argv[2] == "fork":
+        r, w = os.pipe()
+        other = os.fork()
+        if other == 0:
+            os.write(w, b"x")  # past the fork, so past its hooks
+            sys.stdin.read()
+            os._exit(0)
+        os.read(r, 1)  # the event: the child runs, its hooks done
+    elif sys.argv[2] == "fork-exit":
+        pid = os.fork()
+        if pid == 0:
+            sys.exit(0)  # unwinds through the lock's `with` in the child
+        other = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+    print("held", os.getpid(), other, flush=True)
     sys.stdin.read()
 """
+# A process between the test and the holder, as a venv's launcher is on Windows, here on every system.
+WRAP = "import subprocess, sys; subprocess.run(sys.argv[1:], stdin=sys.stdin, stdout=sys.stdout)"
 
 
-def _killed_holder(target: Path, child: bool) -> tuple[subprocess.Popen, int, int]:
-    """The holder's pid is the one it prints: on Windows a venv's `python.exe` is a launcher, so `Popen.pid`
-    is not the process that holds the lock (registry-os-lock, R1)."""
-    env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[2])}
+def _env() -> dict[str, str]:
+    return {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[2])}
+
+
+def _named(target: Path, said: list[str]) -> int:
+    """The pid the lock file names, checked against the one the holder printed."""
+    from agentgraph.runners import worktree
+
+    assert said[:1] == ["held"], said
+    named = int(target.with_name(target.name + worktree.LOCK_SUFFIX).read_text().strip())
+    assert named == int(said[1]), "the lock names the process that holds it"
+    return named
+
+
+def _kill(pid: int) -> None:
+    import signal
+
+    os.kill(pid, signal.SIGTERM if sys.platform == "win32" else signal.SIGKILL)
+
+
+def _killed_holder(target: Path, mode: str) -> tuple[subprocess.Popen, int, int]:
+    """Kills the process the lock names (codex round 17, row 1): on Windows a venv's `python.exe` is a launcher,
+    so the process the test started is not the one that holds the lock (registry-os-lock, R1), and killing the
+    launcher took the holder with it unseen. The launcher exits once the process it started has, so its end is
+    the event; the holder is then checked gone."""
+    from agentgraph.runners.procs import pid_alive
+
     holder = subprocess.Popen(
-        [sys.executable, "-c", HOLD, str(target), "child" if child else "none"],
+        [sys.executable, "-c", HOLD, str(target), mode],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         text=True,
-        env=env,
+        env=_env(),
     )
     assert holder.stdout is not None
     said = holder.stdout.readline().split()  # the event: it holds the lock
-    assert said[:1] == ["held"], said
-    holder.kill()
+    named = _named(target, said)
+    _kill(named)
     holder.wait()
-    return holder, int(said[1]), int(said[2])
+    assert not pid_alive(named), "the process the lock names is gone"
+    return holder, named, int(said[2])
 
 
 def test_two_holders_in_one_process_exclude_each_other(tmp_path):
@@ -297,7 +338,7 @@ def test_a_killed_holder_frees_the_lock_with_no_stale_lock_broken(tmp_path):
     from agentgraph.runners import worktree
 
     target = tmp_path / "registry.json"
-    _, held_by, _ = _killed_holder(target, child=False)
+    _, held_by, _ = _killed_holder(target, "none")
     lock = tmp_path / ("registry.json" + worktree.LOCK_SUFFIX)
     assert lock.read_text().strip() == str(held_by)
     with worktree._locked(target, wait=10.0):  # the system frees it once the holder is gone: an event, capped
@@ -311,13 +352,91 @@ def test_a_child_started_while_the_lock_is_held_does_not_keep_it(tmp_path):
     from agentgraph.runners.procs import pid_alive
 
     target = tmp_path / "registry.json"
-    holder, _, child = _killed_holder(target, child=True)
+    holder, _, child = _killed_holder(target, "child")
     try:
         with worktree._locked(target, wait=10.0):
             assert pid_alive(child), "the child did not outlive its holder, so this proves nothing"
     finally:
         assert holder.stdin is not None
         holder.stdin.close()  # the child reads it: closing it ends the child
+    with worktree._locked(target):  # the cause the code controls, on any system (codex round 17, item 5)
+        assert not any(os.get_inheritable(fd) for fd in worktree._HELD.values()), "the lock's descriptor is inheritable"
+
+
+def test_a_killed_process_the_lock_does_not_name_leaves_it_held(tmp_path):
+    """codex round 17, row 1, the reverse: a process between the test and the holder (a launcher) killed while
+    the holder lives leaves the lock held; only the holder's end frees it."""
+    from agentgraph.runners import worktree
+    from agentgraph.runners.procs import pid_alive
+
+    target = tmp_path / "registry.json"
+    wrapper = subprocess.Popen(
+        [sys.executable, "-c", WRAP, sys.executable, "-c", HOLD, str(target), "none"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+        env=_env(),
+    )
+    assert wrapper.stdin is not None and wrapper.stdout is not None
+    named = _named(target, wrapper.stdout.readline().split())
+    try:
+        wrapper.kill()
+        wrapper.wait()
+        assert pid_alive(named), "the holder did not outlive the process killed, so this proves nothing"
+        ticks = Ticks()
+        with pytest.raises(TimeoutError), worktree._locked(target, wait=1.0, clock=ticks, sleep=ticks.sleep):
+            pytest.fail("a process the lock does not name died and the lock was taken")
+    finally:
+        wrapper.stdin.close()  # the holder reads it: closing it ends the holder
+        assert wrapper.stdout.read() == ""  # the event: the holder's end closes its output
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="fork: POSIX")
+def test_a_child_forked_while_the_lock_is_held_does_not_keep_it(tmp_path):
+    """registry-os-lock 2.1 (codex round 17, row 4): a child forked with no exec shares the holder's open file,
+    and with it the lock; the lock's descriptor is closed in the child at the fork, so the holder's end frees
+    it while the child runs on."""
+    from agentgraph.runners import worktree
+    from agentgraph.runners.procs import pid_alive
+
+    target = tmp_path / "registry.json"
+    holder, _, child = _killed_holder(target, "fork")
+    try:
+        assert pid_alive(child), "the child did not outlive its holder, so this proves nothing"
+        ticks = Ticks()
+        with worktree._locked(target, wait=1.0, clock=ticks, sleep=ticks.sleep):
+            pass
+    finally:
+        assert holder.stdin is not None
+        holder.stdin.close()  # the child reads it: closing it ends the child
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="fork: POSIX")
+def test_a_forked_child_leaving_the_lock_never_frees_its_holders_lock(tmp_path):
+    """registry-os-lock 2.1: a forked child that leaves the lock's `with` by unwinding (an exception, `sys.exit`)
+    must not unlock the open file it shares with the holder, which would let a second holder in; it ends
+    cleanly, and the holder still holds the lock."""
+    from agentgraph.runners import worktree
+
+    target = tmp_path / "registry.json"
+    holder = subprocess.Popen(
+        [sys.executable, "-c", HOLD, str(target), "fork-exit"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+        env=_env(),
+    )
+    assert holder.stdin is not None and holder.stdout is not None
+    try:
+        said = holder.stdout.readline().split()
+        _named(target, said)
+        assert said[2] == "0", "the forked child did not end cleanly"
+        ticks = Ticks()
+        with pytest.raises(TimeoutError), worktree._locked(target, wait=1.0, clock=ticks, sleep=ticks.sleep):
+            pytest.fail("a forked child freed its holder's lock")
+    finally:
+        holder.stdin.close()
+        holder.wait()
 
 
 def test_the_lock_file_is_never_deleted(tmp_path):

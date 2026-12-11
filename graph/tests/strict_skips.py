@@ -23,6 +23,9 @@ EXPECTED: dict[str, set[str]] = {
     # POSIX process groups; Windows has its own job-object tests
     "tests/runners/test_procs.py::test_the_group_is_signalled_only_while_its_leader_is_unreaped": {"win32"},
     "tests/runners/test_job.py::test_orphan_with_another_start_time_is_not_killed": {"win32"},
+    # fork: POSIX (registry-os-lock 2.1)
+    "tests/runners/test_worktree.py::test_a_child_forked_while_the_lock_is_held_does_not_keep_it": {"win32"},
+    "tests/runners/test_worktree.py::test_a_forked_child_leaving_the_lock_never_frees_its_holders_lock": {"win32"},
     # symlinks need privileges on Windows
     "tests/runners/test_worktree.py::test_a_file_swapped_for_a_link_mid_walk_is_never_changed_through_it": {"win32"},
     "tests/runners/test_handoff.py::test_the_handoff_refuses_a_git_symlink": {"win32"},
