@@ -149,7 +149,7 @@ def _drive(orc: Orchestrator, goal: str, entry: str, under: Path) -> dict:
             tuple(r)
             for r in orc.records.db.execute("SELECT agent, attempt, outcome, substr(detail, 1, 300) FROM run_records")
         ]
-        locks = {str(p): p.read_text(errors="replace") for p in under.rglob("*.lock")}
+        locks = {str(p): p.read_text(errors="replace").strip() for p in under.rglob("*.oslock")}
         raise AssertionError(
             f"the run did not end within 30 s: events {events}; calls {calls}; locks {locks}"
         ) from None
