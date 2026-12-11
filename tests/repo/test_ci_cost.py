@@ -42,10 +42,11 @@ DOCS_ONLY = "openspec/*|*.md) ;;"
 # 7.6. Re-measured at the round 11 to 13 heads, runs 48695452434, 48698550273 and 48700862460: Windows graph
 # 4.0, 4.4 and 4.4, its slow tests 5.8, 5.1 and 5.4, ubuntu 7.7, 7.9 and 7.5, vendored 7.5, 7.6 and 7.6,
 # openspec 0.5, 0.3 and 0.3. After the harness sweep runs each target unchanged first, run 48881937841
-# (1cb42ba, 447 mutants): ubuntu 11.2, vendored 13.3, Windows graph 5.0, its slow tests 3.7. A matrix job
-# gives its time per system; each entry is the highest seen.
+# (1cb42ba, 447 mutants): ubuntu 11.2, vendored 13.3, Windows graph 5.0, its slow tests 3.7; run 48887332499
+# (ab49ddf, the first green one): ubuntu 13.1, vendored 11.1, Windows graph 5.2, its slow tests 3.9, docker
+# 0.2, openspec 0.3. A matrix job gives its time per system; each entry is the highest seen.
 MEASURED = {
-    "graph": {"ubuntu-latest": 11.2, "windows-latest": 5.0},
+    "graph": {"ubuntu-latest": 13.1, "windows-latest": 5.2},
     "graph-slow": 5.8,
     "vendored": 13.3,
     "docker": 0.2,
