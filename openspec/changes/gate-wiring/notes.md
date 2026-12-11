@@ -227,3 +227,4 @@ The rule: the verifier judges the change only; whether the gate is isolated is t
   - The banned-pattern log gains the class, with `test_design_claims` as its one rule.
   - The rest of the sweep found nothing: no notes, README, features row, task or live PR body (6, 7, 8) claims the canary.
   - The four new probe tests sit in a module skipped on Windows, and were not declared in `tests/strict_skips.py` (G8's class). `test_every_test_of_a_module_skipped_on_windows_is_declared` caught it in the dummy-entry run, before any push; they are declared.
+- 2026-12-11, the real-clock rule (run-ends 4.4) found two runs here on the real clock in `tests/core/test_gate_isolation.py` (the dogfood and identity tests built with `make_orc` and no clock); both now run on a `StepClock`, so the budget is not raised.
