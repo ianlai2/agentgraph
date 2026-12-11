@@ -66,7 +66,7 @@ def test_the_host_sandbox_runs_in_the_copy_with_a_throwaway_home(tmp_path):
 def test_the_host_sandbox_names_itself_and_is_never_isolated():
     """D4: an entry names a backend's identity; the host backend's identity is never one."""
     ident = HostSandbox().identity()
-    assert ident.backend == "host" and ident.os == f"{platform.system()} {platform.release()}"
+    assert ident.backend == "host" and (ident.os, ident.kernel) == (platform.system(), platform.release())
     assert ident.key() not in ISOLATED_GATES
 
 
@@ -78,7 +78,7 @@ def test_the_verifier_runs_its_gate_through_its_sandbox(tmp_path):
     verdict, code, report, isolation = ver._gate(tmp_path, ctx)
     assert box.calls == [([PY, "-m", "pytest"], tmp_path, 120.0, 64 * 1024)]
     assert (verdict, code) == ("pass", "0") and "all passed" in report
-    assert isolation == Identity("recording", "1", "test").key()
+    assert isolation["gate_isolation"] == Identity("recording", "1", "test").key()
 
 
 def test_a_verifier_given_no_sandbox_uses_the_host():
@@ -209,15 +209,18 @@ def test_the_podman_gate_runs_in_a_copy_without_git_and_cleans_up_however_it_end
 
 
 def test_the_podman_identity_names_mode_version_os_and_image(tmp_path):
-    """D4: the identity pins the engine's mode and version, the OS and the image digest; a rootful engine or
+    """D4: the identity pins the engine's mode and version, the OS (its name, the kernel release beside it as
+    evidence) and the image digest; a rootful engine or
     a missing image is named as such, so it can never match an entry made for the rootless one."""
     ident = PodmanSandbox(call=_Podman().call).identity()
     assert (ident.backend, ident.version, ident.os, ident.image) == (
         "podman-rootless",
         "5.7.0",
-        f"{platform.system()} {platform.release()}",
+        platform.system(),
         IMAGE,
     )
+    # the kernel rule: the release is evidence beside the identity, never part of the key an entry matches
+    assert ident.kernel == platform.release() and "| " + platform.release() not in ident.key()
     assert PodmanSandbox(call=_Podman(rootless="false").call).identity().backend == "podman-rootful"
     assert PodmanSandbox(call=_Podman(image_there=False).call).identity().image == ""
 

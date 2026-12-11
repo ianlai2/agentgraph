@@ -24,9 +24,11 @@ import dataclasses
 import json
 import os
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from agentgraph.core.orchestrator import kernel_unseen
 from agentgraph.core.types import (
     HANDOFF,
     AgentInput,
@@ -144,9 +146,13 @@ class VerifierHandoff(_Wrapper):
         *,
         change_id: str,
         sandbox: GateSandbox | None = None,
+        kernel_probe: Callable[[GateSandbox], str] | None = None,
     ):
         super().__init__(inner)
         self.sandbox: GateSandbox = sandbox or HostSandbox()  # where the gate runs agent-written code (2.2)
+        # The kernel rule: the short probe, run on this sandbox before the test command when the identity is
+        # an entry's but its kernel release is one no clean probe covered. Returns the probe's verdict.
+        self.kernel_probe = kernel_probe
         if not CHANGE_ID.fullmatch(change_id or ""):
             raise ValueError(f"a verifier must name the change it verifies; {change_id!r} is not a change id")
         self.test_command, self.test_timeout = test_command, test_timeout
@@ -157,11 +163,14 @@ class VerifierHandoff(_Wrapper):
         """The test gate runs the implementer's commit: its conftest, tests and imports (D3)."""
         return bool(self.test_command) or super().runs_agent_code
 
-    def _gate(self, path: Path, ctx: RunContext) -> tuple[str, str, str, str | None]:
+    def _gate(self, path: Path, ctx: RunContext) -> tuple[str, str, str, dict[str, str | None]]:
         """Run the test command in the checkout. Returns (pass|fail, exit code, report shown to the agent, and
-        the identity it ran under if its sandbox covers this checkout; gate isolation 3.1 and 3.2)."""
+        what its isolation rests on: the identity it ran under if its sandbox covers this checkout, gate
+        isolation 3.1 and 3.2; the kernel release; and the short probe's verdict when the rule ran it)."""
         ident = self.sandbox.identity()  # read at gate time: an entry must match what this run ran on (D4)
         isolation = ident.key() if self.sandbox.covers(path) else None
+        probe = self._probe_kernel() if isolation is not None and kernel_unseen(isolation, ident.kernel) else None
+        facts = {"gate_isolation": isolation, "gate_kernel": ident.kernel, "gate_kernel_probe": probe}
         assert self.test_command is not None
         r = self.sandbox.run(self.test_command, path, timeout=self.test_timeout, cap=64 * 1024, cancelled=ctx.cancelled)
         code = "timeout" if r.timed_out else "output over the limit" if r.overflowed else r.returncode
@@ -169,7 +178,18 @@ class VerifierHandoff(_Wrapper):
         # The output is written by the code under test: it can forge an exit line or address the verifier, so
         # it is labelled as data, after the lines agentgraph wrote itself (runner hardening 1.2).
         report = f"$ {' '.join(self.test_command)}\nexit {code}\n{GATE_OUTPUT_LABEL}\n{redact(tail, os.environ)}"
-        return ("pass" if r.returncode == 0 and not r.timed_out else "fail"), str(code), report, isolation
+        return ("pass" if r.returncode == 0 and not r.timed_out else "fail"), str(code), report, facts
+
+    def _probe_kernel(self) -> str:
+        """The short probe, first, on this sandbox. Fails closed: no probe wired, one that raises or one whose
+        answer is not a verdict is never "clean"."""
+        if self.kernel_probe is None:
+            return "not run (no probe)"
+        try:
+            verdict = self.kernel_probe(self.sandbox)
+        except Exception:  # noqa: BLE001 - any failure of the probe leaves the gate not isolated
+            return "inconclusive"
+        return verdict if verdict in ("clean", "fail", "inconclusive") else "inconclusive"
 
     def _check_branch_head(self, repo: Worktrees, handoff: Any, sha: str) -> None:
         """The SHA must be the head of the change's branch (defect 6). Not retried: a stale handoff
@@ -210,7 +230,7 @@ class VerifierHandoff(_Wrapper):
         self._check_branch_head(repo, handoff, sha)
         # Stated, not left NULL; and `inconclusive`, not `none`, so nothing reads a gate that never ran as a
         # pass (steering's addendum, point 1). `final` still accepts it: that policy is the user's (D-away-19).
-        gate, isolation = "inconclusive", None
+        gate, isolation = "inconclusive", {"gate_isolation": None, "gate_kernel": None, "gate_kernel_probe": None}
         shown = {k: v for k, v in inp.artifacts.items() if k != GATE}  # only this run's gate is ever shown
         said = ""
         if self.test_command:  # in its own checkout: the code it runs can't touch what the agent reviews (7.1)
@@ -241,7 +261,7 @@ class VerifierHandoff(_Wrapper):
                 "sha": seen,
                 "verdict": word if word in ("pass", "fail") else "unclear",
                 "gate_result": gate,
-                "gate_isolation": isolation,  # after the inner runner's meta, so its agent cannot claim it
+                **isolation,  # after the inner runner's meta, so its agent cannot claim it
                 "stripped": Worktrees.stripped(path),
             },
         )

@@ -117,7 +117,9 @@ def test_only_a_gate_proven_isolated_passes(make_orc, monkeypatch):
     the human. Its pass is then recorded as such and the run ends `done`."""
     from agentgraph.core import orchestrator
 
-    entry = GateEntry("podman-rootless", "5.7.0", "Linux x", "image@sha256:0", "f" * 16, "p", "1", "0" * 40)
+    entry = GateEntry(
+        "podman-rootless", "5.7.0", "Linux x", "image@sha256:0", "f" * 16, "p", "1", "0" * 40, ("test-kernel",)
+    )
     for reported in (entry.key, entry.key + " | substituted", None):
         orc = graph(make_orc, verifier("pass", gate="pass", isolation=reported), finish_when_told)
         assert drive(orc, f"g-{reported}", "c")["status"] == "awaiting_acceptance", f"nothing recorded: {reported}"
@@ -131,6 +133,37 @@ def test_only_a_gate_proven_isolated_passes(make_orc, monkeypatch):
     assert [r["gate_result"] for r in records(orc, row["id"]) if r["agent"] == "v"][-1] == GATE_ISOLATED_PASS
 
 
+def test_an_entry_covers_a_kernel_by_its_evidence_or_by_a_clean_probe_in_the_same_job(make_orc, monkeypatch):
+    """The kernel rule: an entry pins backend, version, OS, image and flags, not the kernel release, which is
+    evidence (the releases its clean probes ran on). On a release no clean probe covered, the verifier's
+    short probe, run first in the same job, must be clean; a dirty, inconclusive or missing probe leaves the
+    gate not isolated. A probe never stands in for the identity, and a seen release skips nothing else."""
+    from agentgraph.core import orchestrator
+
+    entry = GateEntry("podman-rootless", "5.7.0", "Linux", "image@sha256:0", "f" * 16, "p", "1", "0" * 40, ("6.1-a",))
+    monkeypatch.setattr(orchestrator, "ISOLATED_GATES", frozenset({entry}))
+    cases = [
+        (entry.key, "6.1-a", None, "done"),  # a release the entry's evidence covers: no probe needed
+        (entry.key, "6.1-a", "fail", "done"),  # a covered release is not reopened by a probe
+        (entry.key, "6.2-b", "clean", "done"),  # an unseen release, probed clean first in this job
+        (entry.key, "6.2-b", None, "awaiting_acceptance"),  # unseen and not probed
+        (entry.key, "6.2-b", "fail", "awaiting_acceptance"),  # a dirty probe
+        (entry.key, "6.2-b", "inconclusive", "awaiting_acceptance"),
+        (entry.key, "6.2-b", "not run (no probe)", "awaiting_acceptance"),
+        (entry.key, "", "clean", "done"),  # an empty release is unseen; a clean probe still covers it
+        (entry.key, "", None, "awaiting_acceptance"),
+        (entry.key + " | substituted", "6.2-b", "clean", "awaiting_acceptance"),  # a probe is not an identity
+        (entry.key.replace("5.7.0", "5.8.0"), "6.1-a", None, "awaiting_acceptance"),  # seen release, other engine
+        (None, "6.1-a", "clean", "awaiting_acceptance"),
+    ]
+    for n, (reported, kernel, probe, status) in enumerate(cases):
+        ver = verifier("pass", gate="pass", isolation=reported, kernel=kernel, probe=probe)
+        row = drive(graph(make_orc, ver, finish_when_told), f"k{n}", "c")
+        assert row["status"] == status, (reported, kernel, probe)
+    assert orchestrator.kernel_unseen(entry.key, "6.2-b") and not orchestrator.kernel_unseen(entry.key, "6.1-a")
+    assert not orchestrator.kernel_unseen(entry.key + " | substituted", "6.2-b"), "no entry: nothing to probe"
+
+
 def test_no_gate_is_recorded_isolated_on_this_branch():
     """Steering's limit: an entry comes only in its own PR, with the probe's evidence and the owner's review."""
     from agentgraph.core import orchestrator
@@ -142,8 +175,9 @@ def test_an_entry_names_the_identity_the_way_the_backend_does():
     """Core cannot import the runners, so the entry's key and the backend's identity key are one format."""
     from agentgraph.runners.sandbox import Identity
 
-    fields = ("podman-rootless", "5.7.0", "Linux x", "image@sha256:0", "f" * 16)
-    assert GateEntry(*fields, probe="p", ci_run="1", commit="0" * 40).key == Identity(*fields).key()
+    fields = ("podman-rootless", "5.7.0", "Linux", "image@sha256:0", "f" * 16)
+    entry = GateEntry(*fields, probe="p", ci_run="1", commit="0" * 40, kernels=("6.1-a",))
+    assert entry.key == Identity(*fields, kernel="6.1-a").key() == Identity(*fields, kernel="6.2-b").key()
 
 
 def test_a_plain_pass_in_the_record_counts_as_not_isolated(make_orc):

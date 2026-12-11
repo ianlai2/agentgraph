@@ -80,6 +80,8 @@ An entry is a record, not a bare string: backend name, backend version, toolchai
 
 A change to the backend, the image or the probe needs a new probe run and a new entry; the old entry stops matching.
 
+The kernel release is not part of the identity (the owner's decision on the question logged in the notes): it is evidence recorded with each probe, and an entry lists the releases its clean probes ran on. On a release no clean probe of the entry covered, the verifier runs the short probe on its own backend before the test command, in the same job; the gate is isolated only if that probe is clean, and a probe that fails, is inconclusive, raises or is not wired leaves it "inconclusive (gate not isolated)". A covered release skips the probe and nothing else. A job runs no probe, so only a covered release counts for it.
+
 ### D5. What else runs agent-written code
 
 A job node runs its command in a directory an agent may have written (codex round 8, row 5), so it has the same exposure as a gate. The backend is a public interface (`agentgraph.runners.sandbox.GateSandbox`), not private to the verifier, so a job node and the template's own job and gate nodes (its `ExperimentJob`) can run through it. A job that runs through a backend whose identity matches an entry records that identity with its result; any other job runs as today, needs `--allow-full`, and its run record says "job not isolated". A job that needs a GPU cannot use the first backend (no device passthrough), so GPU jobs stay not isolated; device passthrough is a later entry with its own probe.

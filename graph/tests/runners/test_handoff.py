@@ -8,6 +8,7 @@ import stat
 import subprocess
 import threading
 from pathlib import Path
+from unittest.mock import ANY
 
 import pytest
 
@@ -656,6 +657,78 @@ class _Box:
         from agentgraph.runners.procs import ProcResult
 
         return ProcResult(0, "ok\n", "", 0.1)
+
+
+class _KernelBox(_Box):
+    """A covering sandbox whose identity is an entry's but whose kernel release is the test's to name; it
+    records what ran in it, in order: the kernel probe (handed this sandbox) and the test command."""
+
+    def __init__(self, kernel: str, version: str = "1"):
+        super().__init__(True)
+        self.kernel, self.version, self.calls = kernel, version, []
+
+    def identity(self):
+        from agentgraph.runners.sandbox import Identity
+
+        return Identity("box", self.version, "test", "image", "flags", kernel=self.kernel)
+
+    def run(self, command, checkout_copy, *, timeout, cap, cancelled, collect=None):
+        self.calls.append("gate")
+        return super().run(command, checkout_copy, timeout=timeout, cap=cap, cancelled=cancelled, collect=collect)
+
+
+def test_on_a_kernel_no_clean_probe_covered_the_probe_runs_first_in_the_same_job(repo, monkeypatch):
+    """The kernel rule: when this run's identity is an entry's but its kernel release is not among the
+    releases the entry's clean probes ran on, the verifier runs the short probe on its own sandbox before the
+    test command, in the same job, and reports the probe's verdict; a dirty, failing or missing probe leaves
+    the gate not isolated. A seen release runs no probe and skips nothing else: the identity must still be
+    an entry's. The probe's verdict, like the identity, is the verifier's to report, never the agent's."""
+    from agentgraph.core import orchestrator
+    from agentgraph.core.orchestrator import GateEntry
+
+    entry = GateEntry("box", "1", "test", "image", "flags", "p", "1", "0" * 40, kernels=("seen",))
+    monkeypatch.setattr(orchestrator, "ISOLATED_GATES", frozenset({entry}))
+    sha = git(repo, "rev-parse", "HEAD")
+
+    def gate(box, probe):
+        inner = Inner(action={"artifacts": [{"key": VERDICT, "content": "pass: fine"}]})
+        forged = {"gate_isolation": "forged", "gate_kernel": "seen", "gate_kernel_probe": "clean"}
+        inner.run = lambda inp, ctx, _r=inner.run: RunResult(_r(inp, ctx).action, forged)
+        res = VerifierHandoff(inner, ["true"], change_id="main", sandbox=box, kernel_probe=probe).run(
+            inp({HANDOFF: json.dumps({"branch": "main", "sha": sha})}),
+            RunContext("r1", "ver", 1, str(repo), state_dir=str(repo.parent / "state")),
+        )
+        m = res.meta
+        assert m["gate_result"] == "pass" and m["gate_kernel"] == box.kernel, m
+        return orchestrator.gate_isolated(m["gate_isolation"], m["gate_kernel"], m["gate_kernel_probe"]), m
+
+    def probe(verdict):
+        def run(box):
+            box.calls.append("probe")
+            if verdict is None:
+                raise RuntimeError("the probe broke")
+            return verdict
+
+        return run
+
+    box = _KernelBox("unseen")
+    assert gate(box, probe("clean")) == (True, ANY) and box.calls == ["probe", "gate"]
+    for verdict, reported in (("fail", "fail"), ("inconclusive", "inconclusive"), ("odd", "inconclusive")):
+        box = _KernelBox("unseen")
+        ok, meta = gate(box, probe(verdict))
+        assert (ok, meta["gate_kernel_probe"], box.calls) == (False, reported, ["probe", "gate"]), verdict
+    box = _KernelBox("unseen")
+    ok, meta = gate(box, probe(None))
+    assert (ok, meta["gate_kernel_probe"], box.calls) == (False, "inconclusive", ["probe", "gate"])
+    box = _KernelBox("unseen")
+    ok, meta = gate(box, None)
+    assert (ok, meta["gate_kernel_probe"], box.calls) == (False, "not run (no probe)", ["gate"])
+    box = _KernelBox("seen")
+    ok, meta = gate(box, probe("fail"))
+    assert (ok, meta["gate_kernel_probe"], box.calls) == (True, None, ["gate"]), "a seen release is probed"
+    box = _KernelBox("seen", version="2")
+    ok, meta = gate(box, probe("clean"))
+    assert (ok, meta["gate_kernel_probe"], box.calls) == (False, None, ["gate"]), "another identity passed"
 
 
 def test_the_verifier_reports_its_gates_identity_for_this_run_and_nothing_else_can(repo):

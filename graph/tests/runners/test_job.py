@@ -507,13 +507,14 @@ class _JobBox:
     """A sandbox that runs the job in a copy of its workdir it then deletes, as the podman backend does: what
     the job wrote is only in the copy, and is read through the hook the job hands it."""
 
-    def __init__(self, tmp_path: Path, covers: bool = True, metrics: str = '{"acc": 0.5}', code: int = 0):
-        self.tmp_path, self._covers, self.metrics, self.code = tmp_path, covers, metrics, code
+    def __init__(self, tmp_path: Path, covers: bool = True, metrics: str = '{"acc": 0.5}', code: int = 0,
+                 kernel: str = "seen"):  # fmt: skip
+        self.tmp_path, self._covers, self.metrics, self.code, self.kernel = tmp_path, covers, metrics, code, kernel
 
     def identity(self):
         from agentgraph.runners.sandbox import Identity
 
-        return Identity("box", "1", "test", "image", "flags")
+        return Identity("box", "1", "test", "image", "flags", kernel=self.kernel)
 
     def covers(self, checkout):
         return self._covers
@@ -564,7 +565,7 @@ def test_a_job_is_recorded_not_isolated_unless_its_backends_identity_is_a_record
     from agentgraph.core import orchestrator
     from agentgraph.core.orchestrator import JOB_NOT_ISOLATED, GateEntry
 
-    entry = GateEntry("box", "1", "test", "image", "flags", probe="test", ci_run="0", commit="0" * 40)
+    entry = GateEntry("box", "1", "test", "image", "flags", "test", "0", "0" * 40, kernels=("seen",))
 
     def recorded(job: JobRunner) -> list:
         analyst = ScriptedRunner(lambda i: {"final": "ok"}, latency=(0, 0))
@@ -582,6 +583,10 @@ def test_a_job_is_recorded_not_isolated_unless_its_backends_identity_is_a_record
     assert recorded(JobRunner([PY, "train.py"], "analyst", sandbox=_JobBox(tmp_path))) == [JOB_NOT_ISOLATED]
     monkeypatch.setattr(orchestrator, "ISOLATED_GATES", frozenset({entry}))
     assert recorded(JobRunner([PY, "train.py"], "analyst", sandbox=_JobBox(tmp_path))) == [entry.key]
+    # the kernel rule: a job runs no probe, so a release the entry's evidence does not cover is not isolated
+    assert recorded(JobRunner([PY, "train.py"], "analyst", sandbox=_JobBox(tmp_path, kernel="unseen"))) == [
+        JOB_NOT_ISOLATED
+    ]
     assert recorded(JobRunner([PY, "train.py"], "analyst", sandbox=_JobBox(tmp_path, covers=False))) == [
         JOB_NOT_ISOLATED
     ]

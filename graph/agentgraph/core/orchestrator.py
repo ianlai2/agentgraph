@@ -66,7 +66,9 @@ SAME_VENDOR_END = "[inconclusive: same vendor]"
 class GateEntry:
     """D4: the backend's identity (as `agentgraph.runners.sandbox.Identity` names it, one format: core
     cannot import the runners) and the evidence the entry rests on: the probe's version, the CI run and
-    the commit it ran at."""
+    the commit it ran at, and the kernel releases its clean probes ran on. The release is evidence, not
+    identity (the kernel rule): on a release outside `kernels`, the gate counts only if the short probe ran
+    first in the same job and was clean."""
 
     backend: str
     version: str
@@ -76,6 +78,7 @@ class GateEntry:
     probe: str
     ci_run: str
     commit: str
+    kernels: tuple[str, ...] = ()
 
     @property
     def key(self) -> str:
@@ -83,6 +86,28 @@ class GateEntry:
 
 
 ISOLATED_GATES: frozenset[GateEntry] = frozenset()
+KERNEL_PROBE_CLEAN = "clean"
+
+
+def _entry(key: object) -> GateEntry | None:
+    return next((e for e in ISOLATED_GATES if e.key == key), None)
+
+
+def kernel_unseen(key: object, kernel: object) -> bool:
+    """The kernel rule: the identity is an entry's, but no clean probe of that entry ran on this kernel
+    release, so the verifier must run the short probe first, in the same job."""
+    entry = _entry(key)
+    return entry is not None and not (isinstance(kernel, str) and kernel and kernel in entry.kernels)
+
+
+def gate_isolated(key: object, kernel: object, probe: object) -> bool:
+    """A gate is isolated only when its identity is an entry's and its kernel release is one the entry's
+    evidence covers or the short probe, run first in the same job, found clean. Nothing else stands in."""
+    if _entry(key) is None:
+        return False
+    return not kernel_unseen(key, kernel) or probe == KERNEL_PROBE_CLEAN
+
+
 GATE_ISOLATED_PASS = "pass (isolated)"
 GATE_NOT_ISOLATED = "inconclusive (gate not isolated)"
 GATE_DOGFOOD = "inconclusive (gate not isolated), accepted for dogfood"
@@ -718,14 +743,17 @@ class Orchestrator:
     def _gate_pass(self, meta: dict) -> str:
         """What a passing test gate counts as: a pass only when the identity this run's gate ran under is
         a recorded entry's (a substituted engine's key never is: it carries a suffix no entry has)."""
-        if meta.get("gate_isolation") in {e.key for e in ISOLATED_GATES}:
+        if gate_isolated(meta.get("gate_isolation"), meta.get("gate_kernel"), meta.get("gate_kernel_probe")):
             return GATE_ISOLATED_PASS
         return GATE_DOGFOOD if self.limits.dogfood else GATE_NOT_ISOLATED
 
     def _job_isolation(self, meta: dict) -> str:
-        """Gate isolation 3.5: the identity a job's backend reported, only if it is a recorded entry's."""
+        """Gate isolation 3.5: the identity a job's backend reported, only if it is a recorded entry's; a job
+        runs no probe, so only a kernel release the entry's evidence covers counts (the kernel rule)."""
         ident = meta.get("job_isolation")
-        return ident if ident in {e.key for e in ISOLATED_GATES} else JOB_NOT_ISOLATED
+        return (
+            ident if isinstance(ident, str) and gate_isolated(ident, meta.get("job_kernel"), None) else JOB_NOT_ISOLATED
+        )
 
     def _await_acceptance(self, run_id: str, final: str) -> None:
         """Stop the run and ask the human whether to accept it: nothing is claimed while it waits, and only

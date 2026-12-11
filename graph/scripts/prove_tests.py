@@ -1272,7 +1272,7 @@ MUTANTS += [
     Mutant(
         "no-gate-left-null",
         "tests/runners/test_handoff.py::test_without_a_test_command_the_verifier_sees_no_gate_and_records_inconclusive",
-        [(HANDOFF_, '        gate, isolation = "inconclusive", None\n', "        gate, isolation = None, None\n")],
+        [(HANDOFF_, '        gate, isolation = "inconclusive", {', "        gate, isolation = None, {")],
     ),
     Mutant(
         "gate-not-reserved",
@@ -1820,6 +1820,114 @@ MUTANTS += [
             ),
         ],
     ),
+    Mutant(  # the kernel rule: the release is pinned in the key after all
+        "the-kernel-release-is-in-the-identity-key",
+        "tests/core/test_gate_isolation.py::test_an_entry_names_the_identity_the_way_the_backend_does",
+        [(SANDBOX_, "self.image, self.flags))\n", "self.image, self.flags, self.kernel))\n")],
+    ),
+    Mutant(  # the kernel rule: any release counts without a probe
+        "an-unseen-kernel-needs-no-probe",
+        "tests/core/test_gate_isolation.py::test_an_entry_covers_a_kernel_by_its_evidence_or_by_a_clean_probe_in_the_same_job",
+        [(ORC, "    return entry is not None and not (isinstance(", "    return False and not (isinstance(")],
+    ),
+    Mutant(  # the kernel rule: a probe that ran counts, whatever it found
+        "a-dirty-kernel-probe-counts",
+        "tests/core/test_gate_isolation.py::test_an_entry_covers_a_kernel_by_its_evidence_or_by_a_clean_probe_in_the_same_job",
+        [(ORC, "or probe == KERNEL_PROBE_CLEAN", "or probe is not None")],
+    ),
+    Mutant(  # the kernel rule: a clean probe or a seen release stands in for the identity
+        "a-covered-kernel-skips-the-identity-match",
+        "tests/core/test_gate_isolation.py::test_an_entry_covers_a_kernel_by_its_evidence_or_by_a_clean_probe_in_the_same_job",
+        [(ORC, "    if _entry(key) is None:\n        return False\n", "")],
+    ),
+    Mutant(  # the kernel rule: the probe runs after the test command, not first
+        "the-kernel-probe-runs-after-the-gate",
+        "tests/runners/test_handoff.py::test_on_a_kernel_no_clean_probe_covered_the_probe_runs_first_in_the_same_job",
+        [
+            (
+                HANDOFF_,
+                "        probe = self._probe_kernel() if isolation",
+                "        probe = None\n        later = self._probe_kernel if isolation",
+            ),
+            (
+                HANDOFF_,
+                "cancelled=ctx.cancelled)\n        code = ",
+                "cancelled=ctx.cancelled)\n"
+                '        facts["gate_kernel_probe"] = later() if later is not None else None\n'
+                "        code = ",
+            ),
+        ],
+    ),
+    Mutant(  # the kernel rule: a probe that raises counts as clean
+        "a-broken-kernel-probe-counts-clean",
+        "tests/runners/test_handoff.py::test_on_a_kernel_no_clean_probe_covered_the_probe_runs_first_in_the_same_job",
+        [
+            (
+                HANDOFF_,
+                'leaves the gate not isolated\n            return "inconclusive"',
+                'leaves the gate not isolated\n            return "clean"',
+            )
+        ],
+    ),
+    Mutant(  # the kernel rule: whatever the probe answers is reported as its verdict
+        "a-kernel-probe-answer-goes-unchecked",
+        "tests/runners/test_handoff.py::test_on_a_kernel_no_clean_probe_covered_the_probe_runs_first_in_the_same_job",
+        [
+            (
+                HANDOFF_,
+                'return verdict if verdict in ("clean", "fail", "inconclusive") else "inconclusive"',
+                "return verdict",
+            )
+        ],
+    ),
+    Mutant(  # the kernel rule: a verifier with no probe wired reports a clean one
+        "a-missing-kernel-probe-counts-clean",
+        "tests/runners/test_handoff.py::test_on_a_kernel_no_clean_probe_covered_the_probe_runs_first_in_the_same_job",
+        [(HANDOFF_, 'return "not run (no probe)"', 'return "clean"')],
+    ),
+    Mutant(  # the kernel rule: the agent's runner claims its kernel was probed clean
+        "the-agents-runner-can-claim-a-clean-kernel-probe",
+        "tests/runners/test_handoff.py::test_on_a_kernel_no_clean_probe_covered_the_probe_runs_first_in_the_same_job",
+        [
+            (
+                HANDOFF_,
+                '                **(res.meta or {}),\n                "sha": seen,',
+                '                "sha": seen,',
+            ),
+            (
+                HANDOFF_,
+                '"stripped": Worktrees.stripped(path),\n',
+                '"stripped": Worktrees.stripped(path),\n                **(res.meta or {}),\n',
+            ),
+        ],
+    ),
+    Mutant(  # the kernel rule: a job counts on any release, though it runs no probe
+        "a-job-on-an-unseen-kernel-counts",
+        "tests/runners/test_job.py::test_a_job_is_recorded_not_isolated_unless_its_backends_identity_is_a_recorded_entry",
+        [
+            (
+                ORC,
+                'gate_isolated(ident, meta.get("job_kernel"), None)',
+                'gate_isolated(ident, meta.get("job_kernel"), "clean")',
+            )
+        ],
+    ),
+    Mutant(  # the kernel rule: the probe's evidence leaves out the release it ran on
+        "the-probe-records-no-kernel-release",
+        "tests/runners/test_gate_probe.py::test_the_probe_records_the_kernel_release_it_ran_on",
+        [(GATE_PROBE, '"kernel": platform.release()}', '"kernel": ""}')],
+    ),
+    Mutant(  # the kernel rule: the backends still name the release inside the OS
+        "the-podman-identity-pins-the-kernel-release",
+        "tests/runners/test_sandbox.py::test_the_podman_identity_names_mode_version_os_and_image",
+        [
+            (
+                SANDBOX_,
+                "            platform.system(),\n            self.image",
+                '            f"{platform.system()} {platform.release()}",\n            self.image',
+            )
+        ],
+    ),
     Mutant(  # gate isolation 3.2: a run the cache does not cover still reports the identity
         "an-uncovered-run-reports-isolation",
         "tests/runners/test_handoff.py::test_the_verifier_reports_its_gates_identity_for_this_run_and_nothing_else_can",
@@ -1867,7 +1975,7 @@ MUTANTS += [
     Mutant(
         "a-sandboxed-job-reports-no-identity",
         "tests/runners/test_job.py::test_a_job_through_a_sandbox_reads_its_metrics_from_the_sandbox_and_reports_its_identity",
-        [(JOB, '"job_isolation": isolation}', '"job_isolation": None}')],
+        [(JOB, '"job_isolation": isolation,\n', '"job_isolation": None,\n')],
     ),
     Mutant(
         "a-gpu-job-runs-through-a-sandbox",
@@ -1908,8 +2016,8 @@ MUTANTS += [
         [
             (
                 ORC,
-                "return ident if ident in {e.key for e in ISOLATED_GATES} else JOB_NOT_ISOLATED",
-                "return ident or JOB_NOT_ISOLATED",
+                'ident if isinstance(ident, str) and gate_isolated(ident, meta.get("job_kernel"), None) else JOB_NOT',
+                "ident or JOB_NOT",
             )
         ],
     ),
@@ -3174,7 +3282,7 @@ MUTANTS += [
         [
             (
                 ORC,
-                'if meta.get("gate_isolation") in {e.key for e in ISOLATED_GATES}:',
+                'if gate_isolated(meta.get("gate_isolation"), meta.get("gate_kernel"), meta.get("gate_kernel_probe")):',
                 'if meta.get("gate_isolation"):',
             )
         ],

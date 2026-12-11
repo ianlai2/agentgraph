@@ -35,6 +35,7 @@ class Verifier(FnRunner):
         res = super().run(inp, ctx)
         if isinstance(res, RunResult):
             res.meta.setdefault("gate_isolation", PROOF.key)
+            res.meta.setdefault("gate_kernel", PROOF.kernels[0])  # a release the entry's evidence covers
         return res
 
 
@@ -47,13 +48,21 @@ def isolated_gates(monkeypatch):
 
 
 # A recorded entry for these tests only; the verifier below reports its key unless told otherwise.
-PROOF = GateEntry("test", "1", "test", "image", "flags", probe="test", ci_run="0", commit="0" * 40)
+PROOF = GateEntry("test", "1", "test", "image", "flags", "test", "0", "0" * 40, kernels=("test-kernel",))
 
 
-def verifier(verdict: str, gate: str | None = "pass", sha: str | None = None, isolation: str | None = PROOF.key):
+def verifier(
+    verdict: str,
+    gate: str | None = "pass",
+    sha: str | None = None,
+    isolation: str | None = PROOF.key,
+    kernel: str = "test-kernel",
+    probe: str | None = None,
+):
     def run(inp, ctx):
         seen = json.loads(inp.artifacts["handoff"])["sha"]
         meta = {"verdict": verdict, "gate_result": gate, "sha": sha or seen, "gate_isolation": isolation}
+        meta |= {"gate_kernel": kernel, "gate_kernel_probe": probe}
         return RunResult(act(send=[("c", verdict)]), meta)
 
     return Verifier(run)

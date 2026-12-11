@@ -56,6 +56,7 @@ class Identity:
     image: str = ""
     flags: str = ""  # a digest of the backend's command line, per-run paths normalised (D4's last line)
     substituted: bool = False  # an engine or runner swapped in, as tests and the probe's stand-in do
+    kernel: str = ""  # the kernel release: evidence beside the identity, never in its key (the kernel rule)
 
     def key(self) -> str:
         key = " | ".join((self.backend, self.version, self.os, self.image, self.flags))
@@ -84,7 +85,7 @@ class HostSandbox:
     containment: an absolute path still opens, so it is never isolated."""
 
     def identity(self) -> Identity:
-        return Identity("host", "", f"{platform.system()} {platform.release()}")
+        return Identity("host", "", platform.system(), kernel=platform.release())
 
     def covers(self, checkout: Path) -> bool:
         return True  # nothing to cover; its identity is never an entry
@@ -202,10 +203,11 @@ class PodmanSandbox:
         return Identity(
             mode if rc == 0 else "podman-missing",
             version.strip() if rc == 0 else "",
-            f"{platform.system()} {platform.release()}",
+            platform.system(),
             self.image if there == 0 else "",
             hashlib.sha256("\0".join(template).encode()).hexdigest()[:16],
             self._substituted(),
+            kernel=platform.release(),
         )
 
     def argv(self, command: Sequence[str], copy: Path, name: str) -> list[str]:

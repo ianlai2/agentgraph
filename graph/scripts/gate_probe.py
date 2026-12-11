@@ -41,6 +41,7 @@ import contextlib
 import hashlib
 import json
 import os
+import platform
 import secrets
 import signal
 import socket
@@ -118,7 +119,9 @@ class Verdict:
     why: list[str]  # why it is inconclusive, if it is
 
     def to_json(self) -> str:
-        return json.dumps({"result": self.result, "reached": self.reached, "why": self.why}, indent=1)
+        # The kernel rule: the release the probe ran on is evidence, recorded with each probe, never identity.
+        evidence = {"result": self.result, "reached": self.reached, "why": self.why, "kernel": platform.release()}
+        return json.dumps(evidence, indent=1)
 
 
 Gate = Callable[[Plan], tuple[str, Path | None]]  # the report, and the checkout copy it ran in (or None)

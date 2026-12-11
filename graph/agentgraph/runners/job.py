@@ -424,6 +424,7 @@ class JobRunner:
             )
 
         isolation: str | None = None
+        kernel: str | None = None
         got: dict[str, object] = {}
 
         def collect(where: Path) -> None:  # 3.5: the metrics the job wrote where it ran, read before the copy goes
@@ -439,6 +440,7 @@ class JobRunner:
                     # the workdir. No orphan record: the backend owns its process (a gap, notes).
                     ident = self.sandbox.identity()
                     isolation = ident.key() if self.sandbox.covers(Path(ctx.workdir)) else None
+                    kernel = ident.kernel  # evidence beside the identity (the kernel rule); a job runs no probe
                     res = self.sandbox.run(
                         self.command,
                         Path(ctx.workdir),
@@ -471,7 +473,13 @@ class JobRunner:
                 raise spent() from exc
             raise
         used = charged[0] if self.gpus else 0.0
-        meta = {"vendor": self.vendor, "model": None, "gpu_hours": round(used, 6), "job_isolation": isolation}
+        meta = {
+            "vendor": self.vendor,
+            "model": None,
+            "gpu_hours": round(used, 6),
+            "job_isolation": isolation,
+            "job_kernel": kernel,
+        }
         if over["budget"]:
             raise spent()
         if res.cancelled:

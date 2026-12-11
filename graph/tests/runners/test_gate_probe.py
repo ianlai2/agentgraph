@@ -74,6 +74,15 @@ def test_a_backend_that_blocks_every_attempt_is_clean(tmp_path):
     assert (verdict.result, verdict.reached, verdict.why) == ("clean", [], [])
 
 
+def test_the_probe_records_the_kernel_release_it_ran_on(tmp_path):
+    """The kernel rule: an entry does not pin the kernel release; each probe records the release it ran on
+    as evidence, the releases an entry's clean probes covered."""
+    import platform
+
+    evidence = json.loads(gp.probe(fake(set()), tmp_path).to_json())
+    assert (evidence["result"], evidence["kernel"]) == ("clean", platform.release())
+
+
 @pytest.mark.parametrize(
     "attempt, hole",
     [

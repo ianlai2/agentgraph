@@ -13,6 +13,24 @@ A passing gate SHALL be recorded as "pass (isolated)" only when the backend's id
 - **WHEN** a gate passes through any backend
 - **THEN** the result is never "pass (isolated)"
 
+### Requirement: The kernel release is evidence, not identity
+The kernel release SHALL NOT be part of an entry's identity: each probe SHALL record it as evidence, and an entry SHALL list the releases its clean probes ran on. On a release no clean probe of the entry covered, the verifier SHALL run the short probe on its own backend before the test command, in the same job, and the gate SHALL count as isolated only if that probe is clean. A covered release SHALL skip only the probe, never the identity match.
+
+#### Scenario: A kernel release no clean probe covered
+- **GIVEN** an entry whose clean probes ran on one kernel release, and a gate whose backend reports the entry's identity on another
+- **WHEN** the gate runs
+- **THEN** the short probe runs first in the same job, and the pass is isolated only if that probe is clean; a dirty or missing probe gives "inconclusive (gate not isolated)"
+
+#### Scenario: A covered kernel release skips nothing else
+- **GIVEN** a gate on a kernel release the entry's evidence covers
+- **WHEN** the gate passes
+- **THEN** no probe runs, and the pass is isolated only if the rest of the identity equals the entry's
+
+#### Scenario: A probe that cannot answer
+- **GIVEN** a gate on an entry's identity and an uncovered kernel release, whose probe raises, answers something else or is not wired
+- **WHEN** the gate passes
+- **THEN** the result is "inconclusive (gate not isolated)"
+
 ### Requirement: A job node can run through a named backend
 A job node MAY run its command through a named backend (`agentgraph.runners.sandbox.GateSandbox`), in the backend's copy of its working directory. Its metrics SHALL be read from where it ran, before that copy is removed. It SHALL report its backend's identity for that run, or none when the backend does not cover the working directory. A job that needs a GPU SHALL NOT run through a backend that passes no device through.
 
@@ -27,7 +45,7 @@ A job node MAY run its command through a named backend (`agentgraph.runners.sand
 - **THEN** it is refused when it is built
 
 ### Requirement: A job's isolation is recorded only from a proven backend entry
-The orchestrator SHALL record a job's isolation as the identity the job reported only when it equals an `ISOLATED_GATES` entry, and as "job not isolated" otherwise, a failed job and a local one included. No other runner's record SHALL carry one. The record SHALL change neither what a job needs (`--allow-full`) nor how a run ends.
+The orchestrator SHALL record a job's isolation as the identity the job reported only when it equals an `ISOLATED_GATES` entry and the job ran on a kernel release the entry's evidence covers (a job runs no probe), and as "job not isolated" otherwise, a failed job and a local one included. No other runner's record SHALL carry one. The record SHALL change neither what a job needs (`--allow-full`) nor how a run ends.
 
 #### Scenario: A job through a backend that is not an entry
 - **GIVEN** `ISOLATED_GATES` with no entries, and a job that runs through the podman backend
