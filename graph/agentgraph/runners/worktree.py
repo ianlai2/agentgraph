@@ -134,6 +134,23 @@ else:
         fcntl.flock(fd, fcntl.LOCK_UN)
 
 
+_HELD: dict[object, int] = {}  # the descriptors this process took the lock through, by a token of each `with`
+
+
+def _drop_held() -> None:
+    """In a child forked with no exec (registry-os-lock 2.1): close the lock's descriptors, never unlock them.
+    The child shares the holder's open file, so an unlock there would free the holder's lock; closed, the lock
+    is the holder's alone, freed when it ends, and the child's `with`, if it leaves it, touches nothing."""
+    for fd in _HELD.values():
+        with contextlib.suppress(OSError):
+            os.close(fd)
+    _HELD.clear()
+
+
+if sys.platform != "win32":  # Windows has no fork
+    os.register_at_fork(after_in_child=_drop_held)
+
+
 def _held_by(lock: Path, waited: float) -> str:
     """Why a lock wait ran out, for its error: the pid the lock names, whether it is alive, the lock's age
     (CI run 48812163995: a wait past a test's cap that the log could not explain)."""
@@ -170,11 +187,14 @@ def _locked(
 ):
     """A lock the system holds for this open file (registry-os-lock): threads and processes take turns, the
     system frees it when its holder dies, so no lock is ever judged stale and broken, and the file is never
-    deleted. Its descriptor is not inherited (PEP 446), so a child started while it is held never keeps it.
+    deleted. Its descriptor is not inherited (PEP 446), so a child started while it is held never keeps it, and
+    a child forked with no exec closes it at the fork (registry-os-lock 2.1), so it never keeps it either.
     The holder writes its pid at the start of the file for a waiter's error; the wait runs on `clock`."""
     _refuse_an_old_holder(path)
     lock = path.with_name(path.name + LOCK_SUFFIX)
     fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
+    token = object()
+    _HELD[token] = fd
     try:
         start = clock()
         while not _try_lock(fd):
@@ -187,9 +207,11 @@ def _locked(
             os.write(fd, f"{os.getpid():<20}".encode())  # fixed width: no truncation under a held lock
             yield
         finally:
-            _unlock(fd)
+            if token in _HELD:  # not in a forked child, whose descriptor was closed at the fork
+                _unlock(fd)
     finally:
-        os.close(fd)
+        if _HELD.pop(token, None) is not None:
+            os.close(fd)
 
 
 class Worktrees:

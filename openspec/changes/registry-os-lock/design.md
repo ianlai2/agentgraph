@@ -20,3 +20,7 @@ Windows byte-range locks are mandatory: another handle cannot read a locked rang
 ## The upgrade
 
 The new lock file has a new name, so a new agentgraph and an older one never share a lock file and would not exclude each other. At each take, a `<file>.lock` naming a live pid is refused with that pid; the migration note says to stop every run before upgrading. One naming a dead pid is a leftover and is left as it is.
+
+## A forked child (codex round 17, row 4)
+
+"Not inherited" held across an exec, not across a plain fork: a child forked with no exec shares the holder's open file, and with it the `flock` lock, which then lived on after its holder died; and a forked child that left the lock's `with` by unwinding unlocked that shared open file, freeing its holder's lock while the holder was still inside it: two holders. Of steering's two options this change takes the at-fork hook: `os.register_at_fork(after_in_child=...)` closes, in the child, every descriptor this process holds the lock through, and never unlocks it; the release in the child's `with` then does nothing, since its descriptor is no longer the process's. A build rule against `os.fork` and the fork start method would cover agentgraph's own code only, and agentgraph is vendored into programs that may fork (multiprocessing's default start method on Linux before Python 3.14 is fork) from any thread; the hook covers every fork in the process. Windows has no fork.
