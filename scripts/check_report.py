@@ -8,6 +8,11 @@ have concluded `success`, and have every job of ci.yml at that commit green (but
 a run fails the check. Without a token (locally) it checks only that the line is there. Only the PR body
 is checked: a "ready" in a comment is not.
 
+Known gap (codex round 12, row 4): the jobs are read from ci.yml at the run's head commit, but a pull-request
+run runs the workflow of the merge ref, which also carries any change the base made to ci.yml since the
+branch point. A reader checks by hand that `git diff $(git merge-base BASE HEAD) BASE -- .github/workflows/ci.yml`
+is empty, or that the run's jobs list has every job ci.yml has at BASE.
+
     python scripts/check_report.py body.md            # offline: the line is there
     (CI) python scripts/check_report.py --online      # PR_BODY, HEAD_SHA, GITHUB_REPOSITORY and
                                                       # GITHUB_TOKEN must be set; the run is checked
@@ -66,14 +71,16 @@ def _value(raw: str | None, where: str) -> str:
     return v
 
 
-def workflow_jobs(text: str) -> list[tuple[str, str, tuple[str, ...]]]:
-    """(job id, the name GitHub lists it by, its named `run` steps) for each job of a workflow, matrix jobs
-    once per combination. Reads the block layout GitHub workflows here use (two-space indents) and refuses
-    anything else, so a job can never go unseen; proven against a YAML parser over every revision of ci.yml
-    (tests/repo/test_check_report.py)."""
+_BLOCK = ("|", "|-", "|+", ">", ">-", ">+")
+
+
+def parse_jobs(text: str) -> dict[str, dict]:
+    """Each job of a workflow by id: its `name`, its matrix and its steps (each a dict of its keys, a block
+    `run` read whole). Reads the block layout GitHub workflows here use (two-space indents) and refuses
+    anything else, so a job can never go unseen."""
     jobs: dict[str, dict] = {}
     job: dict = {}
-    in_jobs, section, key8, step = False, "", "", None
+    in_jobs, section, key8, step, block = False, "", "", None, None
     for n, raw in enumerate(text.splitlines(), 1):
         if not raw.strip() or raw.lstrip().startswith("#"):
             continue
@@ -85,6 +92,10 @@ def workflow_jobs(text: str) -> list[tuple[str, str, tuple[str, ...]]]:
             continue
         if not in_jobs:
             continue
+        if block is not None and ind > 8:  # a block `run`: its lines, read whole (the lint reads them)
+            block["run"] += body + "\n"
+            continue
+        block = None
         m = _KEY.fullmatch(body)
         if ind == 2:
             if not m or m[1] or m[3]:
@@ -121,16 +132,29 @@ def workflow_jobs(text: str) -> list[tuple[str, str, tuple[str, ...]]]:
             job["steps"].append(step)
             if m and m[1]:
                 step[m[2]] = m[3]
+                block = step if m[2] == "run" and (m[3] or "").strip() in _BLOCK else None
             elif not m:
                 raise WorkflowError(f"{where}: a step this reader does not read: {body!r}")
         elif section == "steps" and ind == 8 and step is not None:
             if not m or m[1]:
                 raise WorkflowError(f"{where}: a step key this reader does not read: {body!r}")
             step[m[2]] = m[3]
+            block = step if m[2] == "run" and (m[3] or "").strip() in _BLOCK else None
         elif section == "steps" and ind < 8:
             raise WorkflowError(f"{where}: an indent this reader does not read: {body!r}")
+    for j in jobs.values():
+        for st in j["steps"]:
+            if st.get("run", "").strip() in _BLOCK:
+                st["run"] = ""
+    return jobs
+
+
+def workflow_jobs(text: str) -> list[tuple[str, str, tuple[str, ...]]]:
+    """(job id, the name GitHub lists it by, its named `run` steps) for each job of a workflow, matrix jobs
+    once per combination; proven against a YAML parser over every revision of ci.yml
+    (tests/repo/test_check_report.py)."""
     out = []
-    for job_id, j in jobs.items():
+    for job_id, j in parse_jobs(text).items():
         named = tuple(_value(s["name"], job_id) for s in j["steps"] if "name" in s and "run" in s)
         combos = [dict(zip(j["matrix"], vals, strict=True)) for vals in itertools.product(*j["matrix"].values())]
         for combo in combos:
@@ -148,8 +172,27 @@ def workflow_jobs(text: str) -> list[tuple[str, str, tuple[str, ...]]]:
     return out
 
 
+def name_problems(text: str, only: frozenset[str] | None = None) -> list[str]:
+    """Codex round 12, rows 1, 2 and 5: what the name-keyed lookups assume. Job names (as GitHub lists them)
+    are unique; within a job (each in `only`, or every one), step names are unique and every run step is
+    named, so a skipped check can never hide behind a green one of the same name or go unlisted."""
+    shown = [name for _, name, _ in workflow_jobs(text)]
+    out = [f"two jobs share the name {n!r}" for n in sorted({n for n in shown if shown.count(n) > 1})]
+    for job_id, j in parse_jobs(text).items():
+        if only is not None and job_id not in only:
+            continue
+        names = [_value(st["name"], job_id) for st in j["steps"] if "name" in st]
+        out += [f"two steps of job {job_id!r} share the name {n!r}" for n in sorted({n for n in names if names.count(n) > 1})]
+        if any("run" in st and "name" not in st for st in j["steps"]):
+            out.append(f"a run step with no name in job {job_id!r}")
+    return out
+
+
 def required_jobs(text: str) -> dict[str, tuple[str, ...]]:
-    """The jobs a green run of this workflow must have run, each with its checking steps."""
+    """The jobs a green run of this workflow must have run, each with its checking steps. A workflow whose
+    names do not key one job or step each is refused: the lookups below would be unsound on it."""
+    if bad := name_problems(text, frozenset(parse_jobs(text)) - NOT_REQUIRED):
+        raise WorkflowError(f"{'; '.join(bad)}: jobs and steps are checked by name (scripts/lint_workflows.py)")
     need = {name: steps for job_id, name, steps in workflow_jobs(text) if job_id not in NOT_REQUIRED}
     if not need or not all(need.values()):
         raise WorkflowError(f"a required job with no named run step: {sorted(n for n, s in need.items() if not s)}")
