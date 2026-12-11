@@ -2065,6 +2065,8 @@ MUTANTS += [
                 '        if False and "job_isolation" not in {r["name"]',
             )
         ],
+        expect=("OperationalError",),
+        why="the old records database has no job_isolation column: the defect itself",
     ),
     # gate isolation 2.4: the dependency cache's build, its mount and the lockfile it covers
     Mutant(

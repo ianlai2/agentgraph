@@ -164,6 +164,7 @@ def test_the_podman_gate_runs_with_no_network_no_privileges_and_only_its_copy_wr
         ["--workdir", "/work"],
         ["--pull", "never"],
     ):
+        assert pair[0] in flags, pair
         i = flags.index(pair[0])
         assert flags[i : i + 2] == pair, pair
     for flag in ("--rm", "--read-only", "--http-proxy=false", "--no-hosts"):
