@@ -24,3 +24,10 @@ Each: a test seen failing first, the smallest change that passes, and a named mu
 - [x] 3.2 The target first passes unchanged, alone, in the mutant's own copy, with a temporary directory of its own: `test_the_target_must_pass_unchanged_in_the_mutants_own_copy`.
 - [x] 3.3 Row 5: the forked-child test asserts the next waiter's state within scripted steps.
 - [x] 3.4 Every mutant re-run; each that no longer counts is fixed, given its expected type with a reason, or listed in `UNCOUNTED` (`test_a_listed_mutant_is_reported_uncounted_and_never_fails_the_run`); the Windows list is reported on this head's run and enforced on the next.
+- [x] 3.5 Each run's temporary directory sits in the system's, no deeper than a plain run's but for its own name, and is removed after the run: `test_each_run_has_a_short_temp_folder_of_its_own_removed_after_it`, harness mutants `a-runs-temp-folder-lengthens-every-path`, `a-runs-temp-folder-is-shared`, `a-runs-temp-folder-is-left-behind`.
+
+## 4. Codex round 18, rows 1 to 4, as the owner decided
+
+- [x] 4.1 The guarantee for children is narrowed to what is proven: a started subprocess never keeps the lock; the at-fork cleanup stays as best effort, with both windows (a fork from another thread between opening a handle and listing it, and between unlisting it and closing it) named in the spec, the docstrings and the upgrade note.
+- [x] 4.2 Product code under `graph/agentgraph` does not fork without exec: `test_product_code_never_forks_without_exec`, its fixtures in `test_the_fork_rule_finds_each_way_to_fork`, mutants `the-fork-rule-misses-an-alias`, `the-fork-rule-misses-multiprocessing`, `product-code-forks`; what it cannot see is stated with it.
+- [x] 4.3 The real-clock rule is unchanged; a helper called through a module's attribute and a passed-on `**` with the clock removed are stated as its limits, in its docstring, these notes and the AGENTS row.

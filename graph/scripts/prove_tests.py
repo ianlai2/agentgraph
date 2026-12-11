@@ -4677,6 +4677,40 @@ MUTANTS += [
         "tests/runners/test_worktree.py::test_a_killed_process_the_lock_does_not_name_leaves_it_held",
         [(WT, "while not _try_lock(fd):", "while False:")],
     ),
+    # the owner's decision after codex round 18, rows 1 and 2: product code does not fork without exec
+    Mutant(
+        "the-fork-rule-misses-an-alias",
+        "tests/test_guardrails.py::test_the_fork_rule_finds_each_way_to_fork",
+        [
+            (
+                "tests/test_guardrails.py",
+                'modules[a.asname or a.name.split(".")[0]] =',
+                'modules[a.name.split(".")[0]] =',
+            )
+        ],
+    ),
+    Mutant(
+        "the-fork-rule-misses-multiprocessing",
+        "tests/test_guardrails.py::test_the_fork_rule_finds_each_way_to_fork",
+        [
+            (
+                "tests/test_guardrails.py",
+                'if a.name.split(".")[0] == "multiprocessing" or a.name == "concurrent.futures.process":',
+                'if a.name == "concurrent.futures.process":',
+            )
+        ],
+    ),
+    Mutant(
+        "product-code-forks",
+        "tests/test_guardrails.py::test_product_code_never_forks_without_exec",
+        [
+            (
+                WT,
+                "    os.register_at_fork(after_in_child=_drop_held)\n",
+                "    os.register_at_fork(after_in_child=_drop_held)\n    _FORK = os.fork\n",
+            )
+        ],
+    ),
     Mutant(  # registry-os-lock 2.1 (codex round 17, row 4): a child forked with no exec keeps the holder's lock
         "a-forked-child-keeps-the-lock",
         "tests/runners/test_worktree.py::test_a_child_forked_while_the_lock_is_held_does_not_keep_it",
@@ -5362,7 +5396,7 @@ UNCOUNTED = {
     "acceptance-of-a-run-not-waiting": "accept crashes with a TypeError reading an event the run never had",
     "missing-cli-not-caught": "the runner is built with no executable and crashes with a TypeError",
     "verifier-trusts-a-garbled-handoff": "the verifier crashes with an AttributeError on the garbled handoff",
-    "a-helper-that-passes-limits-on-is-not-a-builder": "the real-clock rule loops to the 60 s limit (rule is with the owner, round 18 rows 3-4)",
+    "a-helper-that-passes-limits-on-is-not-a-builder": "the real-clock rule loops to the 60 s limit, a timeout, not a failed assertion",
 }
 # The Windows leg reports what would no longer count and still counts it, for one head, so its list comes from
 # a run (the sweep's first head); Linux enforces.
