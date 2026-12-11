@@ -481,6 +481,7 @@ class Orchestrator:
             node.can_message,
             node.can_finish,
             "\n".join(dict.fromkeys(m["error"] for m in batch if m["error"])),
+            tuple(sorted(_requires(node))),
         )
         pool = self._gpu_pool(run_id)
         ctx = RunContext(

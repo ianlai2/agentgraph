@@ -92,6 +92,11 @@ A runner MAY declare the artifacts (and JSON fields) it needs. The orchestrator 
 - **WHEN** its prompt is rendered for a message that names none of them
 - **THEN** `handoff` and `verdict` are inlined in full, and the other artifacts appear only in the index
 
+#### Scenario: A required artifact reaches its node whole
+- **GIVEN** a node that requires an artifact longer than the prompt's inline limit, named in none of its messages
+- **WHEN** its prompt is rendered
+- **THEN** the artifact is inlined whole, and an artifact inlined only because a message names it is cut at the limit with its size and hash said
+
 #### Scenario: A missing precondition is not retried
 - **GIVEN** a runner that fails with `precondition_missing`
 - **WHEN** its message is processed with a maximum of 5 attempts
