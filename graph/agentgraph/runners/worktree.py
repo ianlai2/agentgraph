@@ -21,12 +21,13 @@ import stat
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from agentgraph.core.types import parse_commit
 
 from .env import redact
-from .procs import pid_alive, remove_file
+from .procs import pid_alive
 
 CHANGE_ID = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 # Agent-tool configuration a CLI may load from its working directory: permission grants, hooks, MCP
@@ -101,57 +102,94 @@ def _strip_agent_config(root: Path) -> None:
                 Path(dirpath, name).unlink()
 
 
-def _holder_gone(lock: Path, stale: float) -> bool:
-    """The lock's holder has exited: a lock names its holder's pid (item E: breaking a lock by its age alone
-    let a second process in beside a slow holder). A lock with no readable pid, from a holder that died
-    between taking it and naming itself, is broken once it is `stale` seconds old."""
+LOCK_SUFFIX = ".oslock"  # registry-os-lock: a new name, so an agentgraph from before it never shares a lock file
+_LOCK_AT = 1 << 20  # Windows locks this byte, past the pid at the start, so a waiter can still read who holds it
+
+if sys.platform == "win32":
+    import msvcrt
+
+    def _try_lock(fd: int) -> bool:
+        os.lseek(fd, _LOCK_AT, os.SEEK_SET)
+        try:
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        except OSError:
+            return False
+        return True
+
+    def _unlock(fd: int) -> None:
+        os.lseek(fd, _LOCK_AT, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+
+else:
+    import fcntl
+
+    def _try_lock(fd: int) -> bool:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)  # per open file, never `lockf`: that is per process
+        except OSError:
+            return False
+        return True
+
+    def _unlock(fd: int) -> None:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+
+
+def _held_by(lock: Path, waited: float) -> str:
+    """Why a lock wait ran out, for its error: the pid the lock names, whether it is alive, the lock's age
+    (CI run 48812163995: a wait past a test's cap that the log could not explain)."""
     try:
         text = lock.read_text().strip()
-        age = time.time() - lock.stat().st_mtime
+        age = f"age {time.time() - lock.stat().st_mtime:.1f} s"
+    except OSError as e:
+        return f"{lock} could not be read ({e.strerror}) after waiting {waited:.1f} s"
+    holder = f"pid {text} ({'alive' if pid_alive(int(text)) else 'exited'})" if text.isdigit() else "names no holder"
+    return f"{lock} is held: {holder}, {age}, after waiting {waited:.1f} s"
+
+
+def _refuse_an_old_holder(path: Path) -> None:
+    """An agentgraph from before the system lock takes `<file>.lock`, which this lock does not see: while one
+    that names a live process is there, the two could both be in the registry (stop every run before
+    upgrading). One naming a dead process is a leftover and is left alone."""
+    old = path.with_name(path.name + ".lock")
+    try:
+        text = old.read_text().strip()
     except OSError:
-        return False  # gone already, or unreadable: try to take it again
-    if text.isdigit():
-        return not pid_alive(int(text))
-    return age > stale
-
-
-DELETE_PENDING_REFUSES = sys.platform == "win32"  # creating a file still being deleted fails with EACCES
+        return
+    if text.isdigit() and pid_alive(int(text)):
+        raise RuntimeError(
+            f"{old} is held by pid {text}, an agentgraph from before the system lock: stop every run before upgrading"
+        )
 
 
 @contextlib.contextmanager
-def _locked(path: Path, wait: float = 30.0, stale: float = 30.0):
-    """A lock file next to `path`, taken with O_EXCL, so threads and processes take turns. It holds the
-    holder's pid, and is broken only when that process has exited."""
-    lock = path.with_name(path.name + ".lock")
-    deadline = time.monotonic() + wait
-    while True:
-        try:
-            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-        except PermissionError:
-            if not DELETE_PENDING_REFUSES:
-                raise
-            # Windows: the holder deleted the lock while a waiter still had it open, so it is "delete
-            # pending" and creating it is refused with EACCES: it is still taken (C75)
-            if time.monotonic() > deadline:
-                raise TimeoutError(f"{lock} is held by another agentgraph process") from None
-            time.sleep(0.01)
-            continue
-        except FileExistsError:
-            if _holder_gone(lock, stale):
-                with contextlib.suppress(OSError):
-                    lock.unlink()
-                continue
-            if time.monotonic() > deadline:
-                raise TimeoutError(f"{lock} is held by another agentgraph process") from None
-            time.sleep(0.01)
-            continue
-        with os.fdopen(fd, "w") as f:
-            f.write(str(os.getpid()))
-        break
+def _locked(
+    path: Path,
+    wait: float = 30.0,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+):
+    """A lock the system holds for this open file (registry-os-lock): threads and processes take turns, the
+    system frees it when its holder dies, so no lock is ever judged stale and broken, and the file is never
+    deleted. Its descriptor is not inherited (PEP 446), so a child started while it is held never keeps it.
+    The holder writes its pid at the start of the file for a waiter's error; the wait runs on `clock`."""
+    _refuse_an_old_holder(path)
+    lock = path.with_name(path.name + LOCK_SUFFIX)
+    fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
     try:
-        yield
+        start = clock()
+        while not _try_lock(fd):
+            waited = clock() - start
+            if waited > wait:
+                raise TimeoutError(_held_by(lock, waited))
+            sleep(0.01)
+        try:
+            os.lseek(fd, 0, os.SEEK_SET)
+            os.write(fd, f"{os.getpid():<20}".encode())  # fixed width: no truncation under a held lock
+            yield
+        finally:
+            _unlock(fd)
     finally:
-        remove_file(lock)
+        os.close(fd)
 
 
 class Worktrees:
