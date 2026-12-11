@@ -175,3 +175,77 @@ def test_a_final_is_checked_against_the_board_its_own_action_leaves(make_orc):
     art = orc.store.db.execute("SELECT content FROM artifacts WHERE run_id=? AND key='handoff'", (row["id"],))
     assert json.loads(art.fetchone()["content"])["sha"] == "a" * 40
     assert (row["status"], row["result"]) == ("done", "shipped")
+
+
+@pytest.mark.parametrize(
+    "replacement",
+    ["{}", "not json", "[]", '{"sha": ""}', '{"sha": 7}', '{"sha": null}'],
+    ids=["no-sha", "not-json", "not-an-object", "empty-sha", "number-sha", "null-sha"],
+)
+def test_a_final_whose_handoff_names_no_commit_is_refused(make_orc, replacement):
+    """Codex round 10, row 1: the round 9 row 3 fix compared the verdict's commit with the handoff's only
+    when the handoff's SHA could be read, so a `final` that replaced the handoff with `{}` or with text
+    that is not JSON ended the run on a verdict for a commit nothing names any more. A handoff the
+    verifier needs that names no commit as a non-empty string now refuses the `final`."""
+
+    def coord(inp, ctx):
+        if not any(m["from"] == "v" for m in inp.inbox):
+            return act(send=[("v", "verify")], artifacts={"handoff": handoff("a" * 40)})
+        if ctx.attempt == 1:
+            return act(final="shipped", artifacts={"handoff": replacement})
+        return act(final="shipped")
+
+    orc = make_orc(
+        [
+            Node("c", Producer(coord), "", ["v"], can_finish=True),
+            Node("v", verifier("pass"), "", ["c"]),
+        ]
+    )
+    row = drive(orc, "g", "c")
+    refused = [r for r in records(orc, row["id"]) if r["agent"] == "c"][1]
+    assert refused["outcome"] == "invalid_action" and "names no commit" in refused["detail"], refused["detail"]
+    assert (row["status"], row["result"]) == ("done", "shipped")
+
+
+@pytest.mark.parametrize(("said", "ends"), [("a" * 7, "done"), ("a" * 40, "done"), ("a", "refused"), ("", "refused")])
+def test_a_verdict_counts_for_a_handoff_only_by_a_sha_of_seven_or_more(make_orc, said, ends):
+    """Codex round 10, row 1's sweep: a verdict counted for a handoff when either SHA was a prefix of the
+    other, so a verdict naming the one character `a` counted for every commit starting with it. A prefix
+    now counts only at seven characters or more; an empty SHA never does."""
+
+    def coord(inp, ctx):
+        if not any(m["from"] == "v" for m in inp.inbox):
+            return act(send=[("v", "verify")], artifacts={"handoff": handoff("a" * 40)})
+        return act(final="shipped")
+
+    def run(inp, ctx):
+        return RunResult(act(send=[("c", "pass")]), {"verdict": "pass", "gate_result": "pass", "sha": said})
+
+    orc = make_orc(
+        [
+            Node("c", Producer(coord), "", ["v"], can_finish=True),
+            Node("v", Verifier(run), "", ["c"]),
+        ]
+    )
+    row = drive(orc, "g", "c")
+    if ends == "done":
+        assert (row["status"], row["result"]) == ("done", "shipped")
+    else:
+        assert row["status"] != "done"
+        assert any(
+            r["outcome"] == "invalid_action" and "verdict is for" in r["detail"] for r in records(orc, row["id"])
+        )
+
+
+def test_a_verifier_that_declares_no_input_cannot_back_a_final(make_orc):
+    """Codex round 10, row 1's sweep: the verdict's commit was compared with each input the verifiers
+    declare, so a verifier that declared none had its verdict compared with nothing and counted for any
+    commit. Its verdict is for no handoff, so it backs no `final`."""
+
+    def run(inp, ctx):
+        return RunResult(act(send=[("c", "pass")]), {"verdict": "pass", "gate_result": "pass", "sha": "a" * 40})
+
+    orc = graph(make_orc, Verifier(run, requires={}), finish_when_told)
+    row = drive(orc, "g", "c")
+    assert row["status"] != "done"
+    assert any(r["outcome"] == "invalid_action" and "declares no input" in r["detail"] for r in records(orc, row["id"]))

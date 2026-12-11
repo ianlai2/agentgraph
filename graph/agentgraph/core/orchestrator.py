@@ -167,6 +167,23 @@ def _requires(node: Node) -> dict[str, list[str]]:
     return getattr(node.runner, "requires", None) or {}
 
 
+def _named_commit(content: str | None) -> str:
+    """The commit a handoff names: its `sha` when that is a non-empty string, else ""."""
+    try:
+        sha = json.loads(content or "").get("sha")
+    except (ValueError, AttributeError):
+        return ""
+    return sha if isinstance(sha, str) else ""
+
+
+def _same_commit(have: str, want: str) -> bool:
+    """Whether two SHAs name one commit: equal, or one a prefix of the other at least 7 characters long."""
+    if not have or not want:
+        return False
+    short, full = sorted((have, want), key=len)
+    return have == want or (len(short) >= 7 and full.startswith(short))
+
+
 def _missing(node: Node, board: dict[str, str]) -> str:
     """Describe what `node` needs that the board lacks; empty when nothing is missing."""
     return missing_inputs(node.name, _requires(node), board)
@@ -271,10 +288,10 @@ class Orchestrator:
             # (a crash mid-call), and reclaiming it on every restart would never end (mailbox review, 1).
             why = f"lease expired on attempt {cap} of {cap}: the worker stopped without reporting"
             dead = db.execute(
-                "UPDATE messages SET status='dead', error=? WHERE recipient=? AND status='leased'"
+                "UPDATE messages SET status='dead', error=?, dead_at=? WHERE recipient=? AND status='leased'"
                 " AND lease_until<? AND attempts>=? AND run_id IN (SELECT id FROM runs WHERE status='running')"
                 " RETURNING id, run_id",
-                (why, agent, now, cap),
+                (why, now, agent, now, cap),
             ).fetchall()
             for d in dead:  # a dead worker ends in a recorded failure, not silence (steering: stop the line)
                 db.execute(
@@ -630,14 +647,17 @@ class Orchestrator:
             return f"the latest verdict is {got['verdict']!r}, not 'pass'", None
         if got["gate_result"] not in PASSABLE:  # NULL: the verifier never said whether a gate ran
             return f"the latest verdict's test gate is {got['gate_result']!r}, not a pass or inconclusive", None
+        have = got["sha"] if isinstance(got["sha"], str) else ""
         for v in verifiers:
+            if not _requires(v):  # a verifier that declares no input ties its verdict to no commit
+                return f"verifier {v.name!r} declares no input, so its verdict is for no handoff", None
             for key in _requires(v):
-                try:
-                    want = json.loads(board.get(key, "")).get("sha")
-                except (ValueError, AttributeError):
-                    want = None
-                have = got["sha"] or ""
-                if want and not (have and (have.startswith(want) or want.startswith(have))):
+                # Compared always, never only when present: a handoff that is missing, is not a JSON object
+                # or names no commit refuses the final (codex round 10, row 1)
+                want = _named_commit(board.get(key))
+                if not want:
+                    return f"{key!r} names no commit, so no verdict can be for it", None
+                if not _same_commit(have, want):
                     return (
                         f"the latest verdict is for {have[:12] or 'no commit'}, but {key!r} now names {want[:12]}",
                         None,
@@ -745,8 +765,9 @@ class Orchestrator:
             for mid, token in fence:  # fenced: only touch messages we still hold
                 if not retry or token >= self.limits.max_attempts:
                     db.execute(
-                        "UPDATE messages SET status='dead', error=? WHERE id=? AND status='leased' AND attempts=?",
-                        (err[:500], mid, token),
+                        "UPDATE messages SET status='dead', error=?, dead_at=? WHERE id=? AND status='leased'"
+                        " AND attempts=?",
+                        (err[:500], now, mid, token),
                     )
                 else:  # exponential backoff: hold the lease, the claim query retries it once it expires
                     delay = min(self.limits.lease_seconds, self.limits.retry_base * 2 ** (token - 1))
@@ -803,7 +824,9 @@ class Orchestrator:
             ).fetchone()["c"]
             if not live and now - run["updated"] > self.limits.stall_seconds:
                 dead = self.store.db.execute(
-                    "SELECT recipient, error FROM messages WHERE run_id=? AND status='dead' ORDER BY id", (run["id"],)
+                    "SELECT recipient, error FROM messages WHERE run_id=? AND status='dead'"
+                    " ORDER BY COALESCE(dead_at, 0), id",  # codex round 10, row 4: the last in time, not by id
+                    (run["id"],),
                 ).fetchall()
                 if dead:  # run-ends 2.1: it went quiet because a node was dead-lettered; say which, and why
                     nodes = ", ".join(dict.fromkeys(m["recipient"] for m in dead))

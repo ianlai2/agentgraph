@@ -71,10 +71,10 @@ def test_a_green_that_needed_a_re_run_backs_ready_only_if_its_line_names_the_fla
     bare = "Full CI: run 123, all five jobs green.\n\nReady to merge: yes."
     named = "Full CI: run 123, attempt 2, green after the flake C85 was re-run.\n\nReady to merge: yes."
     assert "attempt 2" in " ".join(check_report.problems(bare, run, JOBS, HEAD))
-    fixed = lambda cid: None  # noqa: E731 - the Corrections log names C85's fix, an ancestor of the head
+    fixed = lambda cid, run_id: None  # noqa: E731 - the Corrections log names C85's fix, an ancestor of the head
     assert check_report.problems(named, run, JOBS, HEAD, fixed) == []
     assert check_report.problems(named, run, JOBS, HEAD)  # nothing to check the Corrections log with
-    assert "not fixed" in " ".join(check_report.problems(named, run, JOBS, HEAD, lambda cid: "not fixed"))
+    assert "not fixed" in " ".join(check_report.problems(named, run, JOBS, HEAD, lambda cid, run_id: "not fixed"))
     assert check_report.problems(named, {**run, "run_attempt": 3}, JOBS, HEAD, fixed)  # names another attempt
     assert check_report.problems(named.replace(" C85", ""), run, JOBS, HEAD, fixed)  # names no flake
     assert check_report.problems(bare, {**run, "run_attempt": 1}, JOBS, HEAD) == []
@@ -83,7 +83,7 @@ def test_a_green_that_needed_a_re_run_backs_ready_only_if_its_line_names_the_fla
     for name, value in (("GITHUB_TOKEN", "t"), ("GITHUB_REPOSITORY", "o/r"), ("HEAD_SHA", HEAD), ("PR_BODY", named)):
         monkeypatch.setenv(name, value)
     monkeypatch.setattr(check_report, "_get", lambda url, token: {"jobs": JOBS} if url.endswith("per_page=100") else run)
-    monkeypatch.setattr(check_report, "fixed_at", lambda head, repo=".": lambda cid: None)
+    monkeypatch.setattr(check_report, "fixed_at", lambda head, repo=".": lambda cid, run_id: None)
     assert check_report.main(["check_report.py", "--online"]) == 0
     assert "full CI run 123: attempt 2" in capsys.readouterr().err
 
@@ -99,25 +99,79 @@ def test_a_flake_counts_only_if_its_corrections_row_names_a_fix_in_the_heads_his
     git("init", "-q", "-b", "main")
     git("config", "user.email", "t@example.invalid")
     git("config", "user.name", "t")
-    git("commit", "-q", "--allow-empty", "-m", "fix")
+    (tmp_path / "test_x.py").write_text("fixed\n")  # a fix changes the flaky test (codex round 10, row 2)
+    git("add", "-A")
+    git("commit", "-q", "-m", "fix")
     fix = git("rev-parse", "HEAD")
     git("checkout", "-q", "-b", "side")
-    git("commit", "-q", "--allow-empty", "-m", "elsewhere")
+    (tmp_path / "test_x.py").write_text("elsewhere\n")
+    git("commit", "-q", "-am", "elsewhere")
     side = git("rev-parse", "HEAD")
     git("checkout", "-q", "main")
     notes = tmp_path / "openspec" / "changes" / "x" / "notes.md"
     notes.parent.mkdir(parents=True)
     notes.write_text(
-        f"| C85 | d | w | [flaky-test] | fixed in `{fix[:7]}` |\n| C86 | d | w | c | prose only |\n"
-        f"| C87 | d | w | c | fixed in {side[:7]} |\n"
+        f"| C85 | d | `test_x.py::t` on run 5 | [flaky-test] | fixed in `{fix[:7]}` |\n"
+        "| C86 | d | `test_x.py::t` on run 5 | c | prose only |\n"
+        f"| C87 | d | `test_x.py::t` on run 5 | c | fixed in {side[:7]} |\n"
     )
     git("add", "-A")
     git("commit", "-q", "-m", "notes")
     fixed = check_report.fixed_at("HEAD", str(tmp_path))
-    assert fixed("C85") is None
-    assert "no Corrections row" in fixed("C99")
-    assert "fixed in" in fixed("C86")
-    assert "not an ancestor" in fixed("C87")
+    assert fixed("C85", 5) is None
+    assert "no Corrections row" in fixed("C99", 5)
+    assert "fixed in" in fixed("C86", 5)
+    assert "not an ancestor" in fixed("C87", 5)
+
+
+def test_a_flake_counts_only_if_its_row_names_the_red_run_and_test_and_its_fix_touches_them(tmp_path):
+    """Codex round 10, row 2: a re-run passed when any cited Corrections id had any `fixed in` commit in the
+    head's history, whatever it fixed. A cited row must now name the failing test (`path.py::name`) and the
+    run whose attempt was red, its fixing commit must change that test's file or a file the row names, and
+    every Corrections id the line cites must qualify, not one of them."""
+    import subprocess
+
+    def git(*a):
+        return subprocess.run(["git", "-C", str(tmp_path), *a], check=True, capture_output=True, text=True).stdout.strip()
+
+    git("init", "-q", "-b", "main")
+    git("config", "user.email", "t@example.invalid")
+    git("config", "user.name", "t")
+    for path in ("graph/tests/core/test_x.py", "graph/agentgraph/core/x.py", "README.md"):
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_text("v1\n")
+    git("add", "-A")
+    git("commit", "-q", "-m", "base")
+    shas = {}
+    for path in ("graph/tests/core/test_x.py", "graph/agentgraph/core/x.py", "README.md"):
+        (tmp_path / path).write_text("v2\n")
+        git("commit", "-q", "-am", f"change {path}")
+        shas[path] = git("rev-parse", "HEAD")[:9]
+    test_fix, code_fix, unrelated = shas.values()
+    test = "tests/core/test_x.py::test_y"
+    notes = tmp_path / "openspec" / "changes" / "x" / "notes.md"
+    notes.parent.mkdir(parents=True)
+    notes.write_text(
+        f"| C1 | d | `{test}` failed on run 77 attempt 1 | [flaky-test] | fixed in `{test_fix}` |\n"
+        f"| C2 | d | `{test}` failed on run 77 attempt 1, in `graph/agentgraph/core/x.py` | c | fixed in {code_fix} |\n"
+        f"| C3 | d | run 77 attempt 1 was red | c | fixed in {test_fix} |\n"
+        f"| C4 | d | `{test}` failed | c | fixed in {test_fix} |\n"
+        f"| C5 | d | `{test}` failed on run 77 attempt 1 | c | fixed in {unrelated} |\n"
+        f"| C6 | d | `{test}` failed on run 78 attempt 1 | c | fixed in {test_fix} |\n"
+    )
+    git("add", "-A")
+    git("commit", "-q", "-m", "notes")
+    fixed = check_report.fixed_at("HEAD", str(tmp_path))
+    assert fixed("C1", 77) is None
+    assert fixed("C2", 77) is None  # the fix changed the code the row names, not the test
+    assert "no failing test" in fixed("C3", 77)
+    assert "run 77" in fixed("C4", 77)
+    assert "changes neither" in fixed("C5", 77)
+    assert "run 77" in fixed("C6", 77)
+    run = {"id": 77, "head_sha": HEAD, "conclusion": "success", "path": ".github/workflows/ci.yml", "run_attempt": 2}
+    line = "Full CI: run 77, green on attempt 2 (flake {}).\n\nReady to merge: yes."
+    assert check_report.problems(line.format("C1"), run, JOBS, HEAD, fixed) == []
+    assert check_report.problems(line.format("C1, C5"), run, JOBS, HEAD, fixed)  # every cited id must qualify
 
 
 def test_ci_checks_reports_online():

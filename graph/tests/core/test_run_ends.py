@@ -4,6 +4,8 @@ import asyncio
 import sqlite3
 import threading
 
+import pytest
+
 from agentgraph.core import Node
 from agentgraph.core.store import SCHEMA_SQL
 from agentgraph.core.types import RunnerError
@@ -98,6 +100,16 @@ def test_a_mailbox_from_before_runs_had_a_start_time_gains_it(make_orc, tmp_path
     assert _row(orc, run_id)["status"] == "timed_out"
 
 
+def test_a_mailbox_from_before_messages_recorded_their_death_gains_it(make_orc, tmp_path):
+    """Codex round 10, row 4: a dead message records when it died; an older mailbox gains the column."""
+    old = sqlite3.connect(tmp_path / "mailbox.db")
+    old.executescript(SCHEMA_SQL.replace(", dead_at REAL", ""))
+    assert "dead_at" not in {r[1] for r in old.execute("PRAGMA table_info(messages)")}
+    old.close()
+    orc = make_orc([Node("a", FnRunner(lambda i, c: act()), "", can_finish=True)])
+    assert "dead_at" in {r[1] for r in orc.store.db.execute("PRAGMA table_info(messages)")}
+
+
 # --- a run that went quiet because a node was dead-lettered
 
 
@@ -139,3 +151,44 @@ def test_a_dead_lettered_run_revives_and_ends_like_a_stalled_one(make_orc):
         assert _row(orc, rid)["status"] == "dead_lettered"
         orc.control.set_status(rid, to)
         assert _row(orc, rid)["status"] == to
+
+
+@pytest.mark.parametrize("later", ["failed-call", "expired-lease"])
+def test_the_last_error_of_a_dead_lettered_run_is_the_latest_to_die(make_orc, later):
+    """Codex round 10, row 4: the "last error" was the dead message with the highest id, so a message sent
+    early that died late was reported as if an older failure came last. It is the latest dead-lettering in
+    time, whether a failed call or an expired lease on its last attempt dead-lettered it."""
+    clock = StepClock()
+    idle = FnRunner(lambda i, c: act())
+    orc = make_orc(
+        [Node("a", idle, "", ["x", "y"], can_finish=True), Node("x", idle, ""), Node("y", idle, "")],
+        clock=clock,
+        max_attempts=1,
+    )
+    run_id = orc.start_run("g", "a")
+    db = orc.store.db
+    with orc.store.tx() as tx:
+        tx.execute("UPDATE messages SET status='done' WHERE run_id=?", (run_id,))
+        lease = clock.now + 1  # x's lease runs out before y fails
+        sent = [
+            tx.execute(
+                "INSERT INTO messages(run_id,sender,recipient,content,status,attempts,lease_until,created)"
+                " VALUES(?,?,?,?,?,?,?,?)",
+                (run_id, "a", to, "go", "leased", 1, lease if to == "x" else clock.now + 3600, clock.now),
+            ).lastrowid
+            for to in ("x", "y")  # x is sent first, so it has the lower id
+        ]
+    orc._fail_batch(orc.nodes["y"], run_id, [(sent[1], 1)], "y broke first", retry=False)
+    clock.advance(5)
+    if later == "failed-call":
+        orc._fail_batch(orc.nodes["x"], run_id, [(sent[0], 1)], "x broke last", retry=False)
+    else:
+        orc._claim("x")
+    clock.advance(orc.limits.stall_seconds + 1)
+    db.execute("UPDATE runs SET updated=? WHERE id=?", (clock.now - orc.limits.stall_seconds - 1, run_id))
+    db.commit()
+    orc._watch_once()
+    row = _row(orc, run_id)
+    assert row["status"] == "dead_lettered", dict(row)
+    last = row["result"].split("last error")[1]
+    assert last.startswith(" (x): "), row["result"]

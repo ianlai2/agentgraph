@@ -167,6 +167,27 @@ def test_a_job_whose_record_cannot_be_deleted_still_charges_what_it_used(tmp_pat
     assert ctx.charges == 1, "the job's GPU-hours were not charged"
 
 
+@pytest.mark.parametrize("fails", ["record-removal", "backend"])
+def test_an_error_after_the_last_charge_never_hides_that_the_budget_is_spent(tmp_path, monkeypatch, fails):
+    """Codex round 10, row 3: the last charge is made in a `finally`, so an error from deleting the job's
+    record, or from the backend, carried on past it and the job ended with that error, not over budget:
+    a budget kill could be retried. When the last charge spends the budget the job is over it whatever else
+    failed, and the other error is kept as its cause."""
+
+    def refuses(path):
+        raise PermissionError("the record is held open elsewhere")
+
+    backend = None
+    if fails == "record-removal":
+        monkeypatch.setattr(job_mod, "remove_file", refuses)
+    else:
+        backend = _FailingBackend()
+    job = JobRunner([PY, "-c", "pass"], "analyst", gpus=1, poll=0.01, backend=backend)
+    with pytest.raises(BudgetExceeded) as caught:
+        job.run(inp(), SpentContext("r", "trainer", workdir=str(tmp_path), state_dir=str(tmp_path / "state")))
+    assert isinstance(caught.value.__cause__, (PermissionError, RuntimeError))
+
+
 def test_gpu_budget_exceeded_outcome_is_recorded(tmp_path, make_orc):
     job = JobRunner([PY, "-c", "import time; time.sleep(30)"], "analyst", gpus=3600, poll=0.05)
     orc = make_orc(
