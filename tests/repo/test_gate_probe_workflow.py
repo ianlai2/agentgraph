@@ -1,6 +1,7 @@
 """Cached gate prep: the gate-probe job's cached step is the evidence a cached `ISOLATED_GATES` entry cites, so
 it builds the cache as a project does (`graph gate-cache build` from requirements and a lockfile read at a
-commit), keeps what the probe says on stderr, and shows the cached gate's identity and the kernel release."""
+commit), keeps what the probe says on stderr, shows the cached gate's identity and the kernel release, and shows
+the write canary red on the real engine against the same cache mounted writable."""
 
 from __future__ import annotations
 
@@ -32,6 +33,12 @@ def problems(run: str) -> list[str]:
         bad.append("the summary does not show the cached gate's identity and kernel release")
     if "covers" not in run:
         bad.append("the step does not check that the cache covers this checkout")
+    if '"dst=/deps,ro", "dst=/deps"' not in run or 'assert (v.result, v.reached) == ("fail", ["write:cache"])' not in run:
+        bad.append("the canary is not shown red against the cache mounted writable on the real engine")
+    if 'test "$rc2" -eq 0' not in run:
+        bad.append("the writable control's result does not decide the step")
+    if 'test "$status_id" = "$probe_id"' not in run:
+        bad.append("gate-status and the probe may name different cached identities")
     return bad
 
 
@@ -51,6 +58,10 @@ def test_the_cached_probe_step_builds_as_a_project_does_and_shows_identity_and_k
         ("'; kernel:', d.get('kernel'),", ""),
         ("""echo "- cached gate identity: $(grep -o '"identity": "[^"]*"' podman-cache.err | head -1)" """, "true "),
         ("covers", "holds"),
+        ('assert (v.result, v.reached) == ("fail", ["write:cache"])', "assert True"),
+        ('"dst=/deps,ro", "dst=/deps"', '"dst=/deps,ro", "dst=/deps,ro"'),
+        ('test "$rc2" -eq 0 && ', ""),
+        ('test "$status_id" = "$probe_id" && ', ""),
     ],
 )
 def test_each_rule_fails_on_its_mutant(old, new):

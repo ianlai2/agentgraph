@@ -2116,6 +2116,17 @@ MUTANTS += [
             )
         ],
     ),
+    Mutant(  # cached gate prep: a cache directory the host cannot list drops out of the comparison
+        "the-cache-tree-skips-what-it-cannot-list",
+        "tests/runners/test_gate_probe.py::test_a_cache_directory_the_judge_cannot_list_is_an_error_never_unchanged",
+        [
+            (
+                GATE_PROBE,
+                "    for here, dirs, files in os.walk(top, onerror=fail):",
+                "    for here, dirs, files in os.walk(top):",
+            )
+        ],
+    ),
     Mutant(  # cached gate prep: a change that only resets a file's contents and times is missed
         "the-cache-tree-ignores-the-change-time",
         "tests/runners/test_gate_probe.py::test_the_cache_judge_sees_a_rewrite_that_keeps_the_size_and_the_times",

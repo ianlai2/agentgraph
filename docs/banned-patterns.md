@@ -24,3 +24,4 @@ already there. A PR that changes this log says what it linted and cleaned under 
 | A local user path, an email address or whose machine ran something, in public text | item D, PR 5's retro | `test:tests/repo/test_public_text.py::test_each_kind_of_private_text_is_found` |
 | "Ready to merge: yes" without a green full run of the head | the stack's first reports, heads verified only by fast Linux jobs | `test:tests/repo/test_check_report.py::test_ready_without_a_full_run_is_refused` |
 | A CI result or mutant count claimed that CI did not record | item D | `test:tests/repo/test_claims.py::test_each_false_claim_fails` |
+| A design line that claims a check (a test, a mutant, a canary) no test carries | C100 (gate wiring D6, the canary on the cache) | `test:tests/repo/test_design_claims.py::test_every_check_a_design_claims_names_an_existing_test_and_its_mutant` |

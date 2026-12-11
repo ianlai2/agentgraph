@@ -199,7 +199,7 @@ The rule: the verifier judges the change only; whether the gate is isolated is t
 
 | # | Date | Source | Class | What happened | Check added |
 |---|---|---|---|---|---|
-| C100 | 2026-12-11 | self, preparing the cached gate's entry at ae514ec: `openspec/changes/gate-wiring/design.md` D6 | [unbacked-claim]: a design or notes sentence that names a check no test carries | D6 said a dropped `,ro` on the cache mount was "caught by the argv test and by the probe's write canary on the cache". The probe had no canary on the cache: its write canaries were the plan root's files only. Only the argv test caught it, and only in the code, never on a real engine. Found before it became evidence for the cached entry. | The canary now exists (below). `tests/repo/test_design_claims.py` makes every line of D6 name the test that carries it and its mutant, and fails when one names neither, or one that does not exist, or a mutant aimed at another test. |
+| C100 | 2026-12-11 | self, preparing the cached gate's entry at ae514ec: `openspec/changes/gate-wiring/design.md` D6 | [untested-rule] (a design or notes sentence that names a check no test carries) | D6 said a dropped `,ro` on the cache mount was "caught by the argv test and by the probe's write canary on the cache". The probe had no canary on the cache: its write canaries were the plan root's files only. Only the argv test caught it, and only in the code, never on a real engine. Found before it became evidence for the cached entry. | The canary now exists (below). `tests/repo/test_design_claims.py` makes every line of D6 name the test that carries it and its mutant, and fails when one names neither, or one that does not exist, or a mutant aimed at another test. |
 
 ## 2026-12-11 — cached gate prep (5.1 to 5.4), test-first
 
@@ -220,3 +220,10 @@ The rule: the verifier judges the change only; whether the gate is isolated is t
   - Every other line's test and mutant exist, each mutant aimed at a test that line names.
   - The rule table already names a test for every row (`test_rules_table`). No notes sentence claimed the cache canary.
 
+- After review, before the push:
+  - `_tree` read the cache with `rglob`, which skips a directory it cannot list, so an unreadable part of the cache compared equal (fail-open). It now walks with an error that raises; the child then gives no verdict, which is inconclusive. Failing first: `DID NOT RAISE PermissionError`. Mutant `the-cache-tree-skips-what-it-cannot-list`, killed.
+  - The canary's red on a stand-in alone is the class D6 warns of, so gate-probe's cached step also runs the same probe against a gate whose cache mount drops `,ro` on the real engine, and requires `fail` with exactly `write:cache`. It also requires that `gate-status` and the probe name the same cached identity. Each has a rule and a mutant in `tests/repo/test_gate_probe_workflow.py`.
+  - What an entry breaks, found by patching a dummy cached-key entry in (uncommitted): besides the emptiness test, three tests assumed none was recorded (the dry run and `gate-status`, readiness, the gate's reason). The two in-process ones now set `ISOLATED_GATES` empty for that assertion; the CLI one, which runs in a child, reads "none is recorded" with no entry and the nearest entry's fields with one. The entry PR then changes only the entry and the emptiness test.
+  - The banned-pattern log gains the class, with `test_design_claims` as its one rule.
+  - The rest of the sweep found nothing: no notes, README, features row, task or live PR body (6, 7, 8) claims the canary.
+  - The four new probe tests sit in a module skipped on Windows, and were not declared in `tests/strict_skips.py` (G8's class). `test_every_test_of_a_module_skipped_on_windows_is_declared` caught it in the dummy-entry run, before any push; they are declared.

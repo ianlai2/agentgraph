@@ -1160,6 +1160,7 @@ def test_the_gate_records_and_reports_the_one_reason_it_is_not_isolated(repo, mo
         )
 
     assert gate(_Box(True)) == "not Linux"
+    monkeypatch.setattr(orchestrator, "ISOLATED_GATES", frozenset())  # whatever this branch records
     assert gate(Linux(True)) == "no entry for this identity: none is recorded"
     monkeypatch.setattr(orchestrator, "ISOLATED_GATES", frozenset({entry}))
     assert gate(Linux(False)) == "the cache does not cover this checkout"

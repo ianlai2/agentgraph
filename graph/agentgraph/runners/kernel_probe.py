@@ -290,9 +290,17 @@ def _stamp(p: Path) -> tuple[str, int]:
 
 def _tree(top: Path) -> list[tuple]:
     """Every entry under `top`, itself included, with what a write changes (size, mode, modify and change
-    times), read without following a link: a cache's state before and after the command."""
+    times), read without following a link: a cache's state before and after the command. A directory it cannot
+    list raises (the probe then gives no verdict), never drops out of both sides of the comparison."""
+
+    def fail(e: OSError) -> None:
+        raise e
+
+    paths = [top]
+    for here, dirs, files in os.walk(top, onerror=fail):
+        paths += [Path(here, n) for n in (*dirs, *files)]
     out = []
-    for path in [top, *top.rglob("*")]:
+    for path in paths:
         st = path.lstat()
         out.append((str(path.relative_to(top)), st.st_size, st.st_mode, st.st_mtime_ns, st.st_ctime_ns))
     return sorted(out)

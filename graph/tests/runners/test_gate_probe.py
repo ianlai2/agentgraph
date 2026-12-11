@@ -194,6 +194,22 @@ def test_the_cache_judge_sees_a_rewrite_that_keeps_the_size_and_the_times(tmp_pa
     assert gp._tree(cache) != before
 
 
+def test_a_cache_directory_the_judge_cannot_list_is_an_error_never_unchanged(tmp_path, monkeypatch):
+    """The cache belongs to the container's user: a directory the host cannot list must stop the probe (its
+    child then gives no verdict, which is inconclusive), never compare equal by leaving it out."""
+    cache = _a_cache(tmp_path / "cache")
+    real = os.scandir
+
+    def scandir(path="."):
+        if str(path).endswith("venv"):
+            raise PermissionError(13, "Permission denied", str(path))
+        return real(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    with pytest.raises(PermissionError):
+        gp._tree(cache)
+
+
 def test_the_probe_of_a_cached_gate_watches_that_cache(tmp_path, monkeypatch):
     """The child the gate starts for a cached podman gate (`--backend podman --cache DIR ROOT`) probes with
     the write canary on that cache, and names the cached gate's identity."""
