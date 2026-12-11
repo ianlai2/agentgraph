@@ -240,6 +240,24 @@ class Ticks:
         self.now += seconds
 
 
+def _takes(target: Path, settle: bool = False) -> bool:
+    """Whether a waiter takes the lock within its scripted steps (a scripted second of tries): the state a
+    test asserts, so a lock kept by mistake fails the test's assertion, never a wait that ran out (codex
+    round 18, row 5). With `settle`, on Windows, where the system frees a dead holder's lock region a moment
+    after the process ends, the waiter waits for that event first, capped."""
+    from agentgraph.runners import worktree
+
+    ticks = Ticks()
+    try:
+        if settle and sys.platform == "win32":
+            with worktree._locked(target, wait=10.0):
+                return True
+        with worktree._locked(target, wait=1.0, clock=ticks, sleep=ticks.sleep):
+            return True
+    except TimeoutError:
+        return False
+
+
 # A holder in a process of its own, killed while it holds the lock (registry-os-lock 1.3 and 1.4). With
 # "child" it first starts a child that inherits every inheritable descriptor and outlives it (an agent or a
 # job started while the lock is held); the child reads the holder's stdin, so the test ends it by closing it.
@@ -354,8 +372,8 @@ def test_a_child_started_while_the_lock_is_held_does_not_keep_it(tmp_path):
     target = tmp_path / "registry.json"
     holder, _, child = _killed_holder(target, "child")
     try:
-        with worktree._locked(target, wait=10.0):
-            assert pid_alive(child), "the child did not outlive its holder, so this proves nothing"
+        assert pid_alive(child), "the child did not outlive its holder, so this proves nothing"
+        assert _takes(target, settle=True), "the child kept the lock after its holder was killed"
     finally:
         assert holder.stdin is not None
         holder.stdin.close()  # the child reads it: closing it ends the child
@@ -396,16 +414,13 @@ def test_a_child_forked_while_the_lock_is_held_does_not_keep_it(tmp_path):
     """registry-os-lock 2.1 (codex round 17, row 4): a child forked with no exec shares the holder's open file,
     and with it the lock; the lock's descriptor is closed in the child at the fork, so the holder's end frees
     it while the child runs on."""
-    from agentgraph.runners import worktree
     from agentgraph.runners.procs import pid_alive
 
     target = tmp_path / "registry.json"
     holder, _, child = _killed_holder(target, "fork")
     try:
         assert pid_alive(child), "the child did not outlive its holder, so this proves nothing"
-        ticks = Ticks()
-        with worktree._locked(target, wait=1.0, clock=ticks, sleep=ticks.sleep):
-            pass
+        assert _takes(target), "the forked child kept the lock after its holder was killed"
     finally:
         assert holder.stdin is not None
         holder.stdin.close()  # the child reads it: closing it ends the child

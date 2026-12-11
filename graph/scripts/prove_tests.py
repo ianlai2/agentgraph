@@ -59,6 +59,10 @@ class Mutant:
     test: str  # pytest node id, relative to graph/
     edits: list[tuple[str, str, str]] = field(default_factory=list)  # (file, target, replacement)
     platform: str | None = None  # "posix" or "win32": only meaningful (and only run) there
+    # Exception types (exact names) that are this defect's specified symptom, where the target names it
+    # as expected; a name, import, syntax or attribute error never is (NEVER_EXPECTED).
+    expect: tuple[str, ...] = ()
+    why: str = ""  # why each expected type is the defect's own symptom (shown in the harness sweep's list)
 
 
 MUTANTS = [
@@ -211,6 +215,8 @@ MUTANTS = [
         "vendor-from-the-cli",
         "tests/runners/test_vendor_from_model.py::test_the_same_cli_with_models_of_different_vendors_passes",
         [(HEADLESS_, "self.vendor: str | None = vendor_of_model(model)", "self.vendor: str | None = self.spec.vendor")],
+        expect=("ValueError",),
+        why="the vendor gate refuses a pair of models it must pass",
     ),
     Mutant(
         "vendor-from-the-cli-misses-one-vendor-on-two-clis",
@@ -355,11 +361,15 @@ MUTANTS += [
         "auth-not-classified",
         "tests/runners/test_headless.py::test_auth_failures_are_classified",
         [(HEADLESS, "if AUTH.search(blob):", "if False:")],
+        expect=("RunnerError",),
+        why="the generic runner error comes in place of the auth error the test names",
     ),
     Mutant(
         "rate-limit-not-classified",
         "tests/runners/test_headless.py::test_rate_limits_are_classified",
         [(HEADLESS, "if RATE.search(blob):", "if False:")],
+        expect=("RunnerError",),
+        why="the generic runner error comes in place of the rate-limit error the test names",
     ),
     Mutant(
         "sessions-not-kept",
@@ -542,6 +552,8 @@ MUTANTS += [
         "graph-chatter-corrupts-json",
         "tests/cli/test_dry_run.py::test_dry_run_json_is_pure_json_and_the_flag_works_after_the_command",
         [(CLI, "contextlib.redirect_stdout(sys.stderr)", "contextlib.nullcontext()")],
+        expect=("JSONDecodeError",),
+        why="the dry run's output no longer parses as JSON: the defect itself",
     ),
     Mutant(
         "shutdown-drops-the-in-flight-record",
@@ -673,6 +685,8 @@ MUTANTS += [
                 'raise InvalidAction(f"no {HANDOFF!r} artifact',
             )
         ],
+        expect=("InvalidAction",),
+        why="the retryable error comes in place of the missing precondition the test names",
     ),
     Mutant(
         "verifier-prompt-hides-the-gate",
@@ -955,6 +969,8 @@ MUTANTS += [
                 'return self.permission == "edit"',
             )
         ],
+        expect=("ValueError",),
+        why="the opt-in check refuses an edit agent that runs no agent code",
     ),
     Mutant(
         "gate-sees-the-real-home",
@@ -1204,6 +1220,8 @@ MUTANTS += [
                 "        if True:\n",
             ),
         ],
+        expect=("ValueError",),
+        why="the containment check refuses `python -m`, a scoped invocation it must allow",
     ),
     Mutant(
         "codex-resume-leaves-the-sandbox",
@@ -1753,6 +1771,8 @@ MUTANTS += [
         "a-dead-lettered-run-cannot-be-revived",
         "tests/core/test_run_ends.py::test_a_dead_lettered_run_revives_and_ends_like_a_stalled_one",
         [(CTL, 'QUIET = ("stalled", DEAD_LETTERED)', 'QUIET = ("stalled",)')],
+        expect=("ValueError",),
+        why="control refuses to revive a dead-lettered run",
     ),
     Mutant(
         "the-console-does-not-style-a-new-end",
@@ -1831,6 +1851,8 @@ MUTANTS += [
         "an-old-mailbox-gets-no-start-column",
         "tests/core/test_run_ends.py::test_a_mailbox_from_before_runs_had_a_start_time_gains_it",
         [("agentgraph/core/store.py", ', "started": "REAL"}', "}")],
+        expect=("OperationalError",),
+        why="the old mailbox has no start column: the defect itself",
     ),
     Mutant(
         "a-final-whose-handoff-names-no-commit-goes",
@@ -1937,6 +1959,8 @@ MUTANTS += [
                 "if False:  # codex round 10, row 3",
             )
         ],
+        expect=("PermissionError",),
+        why="the cleanup error escapes in place of the spent budget",
     ),
     Mutant(
         "a-dead-runs-last-error-is-its-highest-id",
@@ -1957,6 +1981,89 @@ MUTANTS += [
         "an-old-mailbox-gets-no-death-time-column",
         "tests/core/test_run_ends.py::test_a_mailbox_from_before_messages_recorded_their_death_gains_it",
         [("agentgraph/core/store.py", '    "messages": {"dead_at": "REAL"},  # when it died', "    # when it died")],
+    ),
+    # The harness sweep: the harness itself, on its fixture tree.
+    Mutant(
+        "a-mutant-counts-on-any-failure",
+        "tests/test_prove_tests.py::test_a_mutant_counts_only_when_its_target_fails_by_an_assertion",
+        [
+            (
+                "scripts/prove_tests.py",
+                '    if first["kind"] in COUNTS or first["type"] in m.expect:\n',
+                "    if True:\n",
+            )
+        ],
+    ),
+    Mutant(
+        "a-set-up-error-counts",
+        "tests/test_prove_tests.py::test_a_mutant_counts_only_when_its_target_fails_by_an_assertion",
+        [("scripts/prove_tests.py", '    if first["when"] != "call":\n', "    if False:\n")],
+    ),
+    Mutant(
+        "a-timeout-counts-as-a-failure",
+        "tests/test_prove_tests.py::test_a_mutant_counts_only_when_its_target_fails_by_an_assertion",
+        [
+            (
+                "scripts/prove_tests.py",
+                '\n        return "timeout" if str(e).startswith("Timeout") else "fail"',
+                '\n        return "fail"',
+            )
+        ],
+    ),
+    Mutant(
+        "an-expected-exception-is-not-read",
+        "tests/test_prove_tests.py::test_a_mutant_counts_only_when_its_target_fails_by_an_assertion",
+        [
+            (
+                "scripts/prove_tests.py",
+                '    if first["kind"] in COUNTS or first["type"] in m.expect:\n',
+                '    if first["kind"] in COUNTS:\n',
+            )
+        ],
+    ),
+    Mutant(
+        "the-target-is-not-run-unchanged-first",
+        "tests/test_prove_tests.py::test_the_target_must_pass_unchanged_in_the_mutants_own_copy",
+        [
+            (
+                "scripts/prove_tests.py",
+                "        if proc.returncode != 0 or not _ran_clean(_reports(unchanged) or [], m.test):\n",
+                "        if False:\n",
+            )
+        ],
+    ),
+    Mutant(
+        "a-mutant-may-expect-a-name-error",
+        "tests/test_prove_tests.py::test_no_mutant_expects_a_name_import_syntax_or_attribute_error",
+        [
+            (
+                "scripts/prove_tests.py",
+                '\nNEVER_EXPECTED |= {"IndentationError", "AttributeError"}',
+                '\nNEVER_EXPECTED |= {"IndentationError"}',
+            )
+        ],
+    ),
+    Mutant(
+        "the-report-only-leg-prints-nothing",
+        "tests/test_prove_tests.py::test_a_report_only_leg_prints_what_would_not_count_and_still_counts_it",
+        [
+            (
+                "scripts/prove_tests.py",
+                '        print(f"would-not-count {m.name}: {why}", flush=True)\n        return Result(',
+                "        return Result(",
+            )
+        ],
+    ),
+    Mutant(
+        "a-listed-mutant-fails-the-run",
+        "tests/test_prove_tests.py::test_a_listed_mutant_is_reported_uncounted_and_never_fails_the_run",
+        [
+            (
+                "scripts/prove_tests.py",
+                "        if m.name in UNCOUNTED:\n            return Result(",
+                "        if False:\n            return Result(",
+            )
+        ],
     ),
     Mutant(
         "the-mutants-run-in-list-order",
@@ -2062,6 +2169,8 @@ MUTANTS += [
         [
             ("agentgraph/runners/cli_specs.py", "    module = MODULE_FLAGS.get(family)", "    module = None"),
         ],
+        expect=("ValueError",),
+        why="the containment check refuses a module's own arguments as inline code",
     ),
     Mutant(
         "worktree-registry-in-the-repo",
@@ -2078,6 +2187,8 @@ MUTANTS += [
         "cleanup-trusts-the-registry",
         "tests/runners/test_worktree.py::test_cleanup_never_removes_a_path_outside_the_worktrees_dir",
         [(WT, "                if not self._ours(path):\n                    continue", "                pass")],
+        expect=("RuntimeError",),
+        why="the deeper guard refuses the foreign path the registry named",
     ),
     Mutant(
         "worktree-registry-unlocked",
@@ -2453,6 +2564,8 @@ MUTANTS += [
         "codex-probe-lists-no-process",
         f"{CP_TESTS}::test_other_codex_processes_are_found_by_command_line_and_the_probe_is_not_one",
         [(CODEX_PROBE, "            out.append((int(parts[0]), int(parts[1]), parts[2]))\n", "            pass\n")],
+        expect=("OSError",),
+        why="the probe refuses for want of a process list it can no longer read",
     ),
     Mutant(
         "codex-probe-chmods-a-hard-link",
@@ -2486,6 +2599,8 @@ MUTANTS += [
                 "    except OSError as e:  # noqa: BLE001 - whatever stops",
             )
         ],
+        expect=("UnicodeDecodeError",),
+        why="the probe crashes on the list: the defect itself",
     ),
     Mutant(
         "codex-probe-leaves-the-home-in-the-evidence",
@@ -2692,6 +2807,8 @@ MUTANTS += [
         "codex-probe-runs-a-bare-name",
         f"{CP_TESTS}::test_the_codex_command_is_found_on_path_like_the_runner_does",
         [(CODEX_PROBE, "    exe = shutil.which(codex[0])\n", "    exe = codex[0]\n")],
+        expect=("FileNotFoundError",),
+        why="the probe starts a bare name that is not there in place of refusing",
     ),
     Mutant(
         "codex-probe-leaves-an-escape-for-the-next-case",
@@ -2757,6 +2874,8 @@ MUTANTS += [
                 "            if True:\n                raise",
             )
         ],
+        expect=("PermissionError",),
+        why="the refused release escapes in place of being retried",
     ),
     Mutant(
         "changed-mutants-ignore-the-test-file",
@@ -2785,6 +2904,8 @@ MUTANTS += [
                 "                    rec_path.unlink(missing_ok=True)\n                finally:",
             ),
         ],
+        expect=("PermissionError",),
+        why="the refused delete escapes and fails the job",
     ),
     Mutant(
         "a-gate-not-isolated-counts-as-a-pass",
@@ -2844,6 +2965,8 @@ MUTANTS += [
                 '"cancelled": ("running", "paused", *QUIET),',
             )
         ],
+        expect=("ValueError",),
+        why="control refuses to cancel a run that waits for the human",
     ),
     Mutant(
         "a-gate-not-isolated-is-not-offered-to-the-human",
@@ -3429,6 +3552,8 @@ MUTANTS += [
         "a-lock-is-a-file-that-must-not-exist",
         "tests/runners/test_worktree.py::test_a_killed_holder_frees_the_lock_with_no_stale_lock_broken",
         [(WT, "os.O_RDWR | os.O_CREAT, 0o600)", "os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)")],
+        expect=("FileExistsError",),
+        why="the lock refuses the lock file its dead holder left",
     ),
     Mutant(
         "the-lock-file-is-deleted-on-release",
@@ -3559,7 +3684,7 @@ IGNORE = shutil.ignore_patterns(".venv", "__pycache__", ".pytest_cache", ".ruff_
 @dataclass
 class Result:
     name: str
-    status: str  # killed | survived | missing | error
+    status: str  # killed | survived | not-caught | uncounted | missing | error
     detail: str = ""
     seconds: float = 0.0  # wall time of the mutant's copy, edit and test run (the owner wants speed measured)
 
@@ -3570,13 +3695,166 @@ def _copy(src: Path) -> Path:
     return work
 
 
-def _pytest(work: Path, *tests: str, examples: Path | None = None) -> subprocess.CompletedProcess[str]:
+# Kinds of failure that count as the target catching a mutant (the harness sweep): an assertion, or a
+# `pytest.fail` / `pytest.raises` failure, in the test's own call. A timeout, a set-up or teardown error and
+# any other exception do not, unless the mutant names that exception type as the expected symptom.
+COUNTS = ("assert", "fail")
+NEVER_EXPECTED = frozenset({"NameError", "UnboundLocalError", "ImportError", "ModuleNotFoundError", "SyntaxError"})
+NEVER_EXPECTED |= {"IndentationError", "AttributeError"}
+NEVER_EXPECTED |= {"TimeoutError"}  # a wait that ran out proves nothing about the state (round 18, row 5)
+# Mutants that no longer count under the rule above and are not yet fixed (the harness sweep): each is reported
+# as "uncounted" with its reason and does not fail the run. The list only shrinks; a listed mutant that is
+# caught by an assertion again is reported so, and must then leave the list.
+UNCOUNTED = {
+    **dict.fromkeys(
+        [
+            "no-heartbeat",
+            "expired-lease-never-reclaimed",
+            "no-stall-detection",
+            "heartbeat-error-swallowed",
+            "heartbeat-logs-before-it-cancels",
+            "heartbeat-cancels-on-one-failure",
+            "a-renewal-has-no-deadline",
+            "a-quiet-run-with-nothing-dead-ends-dead-lettered",
+        ],
+        "caught only by the real-time cap of the run it drives (`drive`, `orc.wait`): the run never ends",
+    ),
+    "job-runs-without-a-state-dir": "the job runs and crashes with a TypeError, not the refusal the test names",
+    "a-run-with-no-wall-clock-has-one-of-zero": "the handler crashes with an IndexError before the test's check",
+    "the-verifier-takes-a-short-sha": "a later check refuses the short id as a missing precondition",
+    "cmd-shim-reparses-the-workdir": "the runner crashes with an AttributeError before the refusal the test names",
+    "acceptance-of-a-run-not-waiting": "accept crashes with a TypeError reading an event the run never had",
+    "missing-cli-not-caught": "the runner is built with no executable and crashes with a TypeError",
+    "verifier-trusts-a-garbled-handoff": "the verifier crashes with an AttributeError on the garbled handoff",
+    "a-helper-that-passes-limits-on-is-not-a-builder": "the real-clock rule loops to the 60 s limit (rule is with the owner, round 18 rows 3-4)",
+}
+# The Windows leg reports what would no longer count and still counts it, for one head, so its list comes from
+# a run (the sweep's first head); Linux enforces.
+ENFORCE = sys.platform != "win32"
+PLUGIN = "prove_outcome"
+# Loaded into each test run from outside the copy, so no mutant can change it: it records every failing
+# phase of every test and each call's outcome, with the kind of failure, to the file PROVE_OUTCOME names.
+PLUGIN_SOURCE = """
+import json, os
+import pytest
+
+_seen = []
+
+
+def _kind(e):
+    if isinstance(e, AssertionError):
+        return "assert"
+    if isinstance(e, pytest.fail.Exception):
+        return "timeout" if str(e).startswith("Timeout") else "fail"
+    leaves = getattr(e, "exceptions", None)  # an exception group (Hypothesis reports several failures so)
+    if leaves:
+        kinds = {_kind(x) for x in leaves}
+        return kinds.pop() if len(kinds) == 1 else "mixed"
+    return "other"
+
+
+def _site(excinfo, root):
+    # where it was raised, and the last line of a test file on the way: path:line, relative to the root
+    def rel(entry):
+        try:
+            return os.path.relpath(str(entry.path), str(root)).replace(os.sep, "/")
+        except ValueError:
+            return str(entry.path)
+    tb = list(excinfo.traceback)
+    if not tb:
+        return None
+    tests = [x for x in tb if rel(x).startswith("tests/")]
+    raised = f"{rel(tb[-1])}:{tb[-1].lineno + 1}"
+    seen = f"{rel(tests[-1])}:{tests[-1].lineno + 1}" if tests else None
+    return raised if seen in (None, raised) else f"{raised} (in the test at {seen})"
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    outcome = yield
+    rep = outcome.get_result()
+    if rep.when == "call" or rep.failed:
+        e = call.excinfo.value if call.excinfo is not None else None
+        _seen.append({
+            "test": item.nodeid, "when": rep.when, "outcome": rep.outcome,
+            "kind": None if e is None or not rep.failed else _kind(e),
+            "type": None if e is None or not rep.failed else type(e).__name__,
+            "site": _site(call.excinfo, item.config.rootpath) if e is not None and rep.failed else None,
+        })
+
+
+def pytest_sessionfinish(session, exitstatus):
+    with open(os.environ["PROVE_OUTCOME"], "w", encoding="utf-8") as f:
+        json.dump({"exit": int(exitstatus), "reports": _seen}, f)
+"""
+
+
+def _plugin_dir(root: Path) -> Path:
+    d = root / "plugin"
+    d.mkdir(exist_ok=True)
+    (d / f"{PLUGIN}.py").write_text(PLUGIN_SOURCE, encoding="utf-8")
+    return d
+
+
+def _pytest(
+    work: Path, *tests: str, examples: Path | None = None, outcome: Path | None = None
+) -> subprocess.CompletedProcess[str]:
     env = {**os.environ, "PYTHONPATH": str(work), "PYTHONDONTWRITEBYTECODE": "1"}
     env.pop("AGENTGRAPH_EXAMPLE_DB", None)
+    env.pop("PROVE_OUTCOME", None)
+    # each run has a temporary directory of its own, so runs side by side never see each other's files
+    tmp = work.parent / f"tmp-{outcome.stem if outcome is not None else 'run'}"
+    tmp.mkdir(exist_ok=True)
+    env.update({"TMPDIR": str(tmp), "TEMP": str(tmp), "TMP": str(tmp)})
     if examples is not None:  # speed item 2: the Hypothesis examples of this mutant's last run, replayed first
         env["AGENTGRAPH_EXAMPLE_DB"] = str(examples)
-    cmd = [sys.executable, "-m", "pytest", "-x", "-q", "-p", "no:cacheprovider", "--timeout=60", *tests]
+    plug: list[str] = []
+    if outcome is not None:  # the plugin lives beside the copy, never in it
+        env["PYTHONPATH"] = os.pathsep.join([str(work), str(_plugin_dir(work.parent))])
+        env["PROVE_OUTCOME"] = str(outcome)
+        plug = ["-p", PLUGIN]
+    cmd = [sys.executable, "-m", "pytest", "-x", "-q", "-p", "no:cacheprovider", *plug, "--timeout=60", *tests]
     return subprocess.run(cmd, cwd=work, env=env, capture_output=True, text=True, timeout=600)
+
+
+def _reports(outcome: Path) -> list[dict] | None:
+    try:
+        got = json.loads(outcome.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None  # no record: the run ended before pytest finished (an os._exit, a crash), so fail closed
+    return got.get("reports") if isinstance(got, dict) and isinstance(got.get("reports"), list) else None
+
+
+def _ran_clean(reports: list[dict], test: str) -> bool:
+    """The target ran: no phase of it failed and at least one call passed (a declared skip of one case of
+    a parametrized test is not a failure)."""
+    mine = [r for r in reports if _is(r, test)]
+    return not any(r["outcome"] == "failed" for r in mine) and any(
+        r["when"] == "call" and r["outcome"] == "passed" for r in mine
+    )
+
+
+def _is(report: dict, test: str) -> bool:
+    node = str(report.get("test", ""))
+    return node == test or node.startswith((test + "::", test + "["))
+
+
+def caught(reports: list[dict] | None, m: Mutant) -> str | None:
+    """None if the target caught the mutant by an assertion (or the exception the mutant names as expected);
+    otherwise why it does not count."""
+    if reports is None:
+        return "no record of the target's run (it ended before pytest finished)"
+    failed = [r for r in reports if r["outcome"] == "failed"]
+    if not failed:
+        return "no test failed"
+    first = failed[0]
+    if not _is(first, m.test):
+        return f"{first['test']} failed, not the target"
+    if first["when"] != "call":
+        return f"failed in {first['when']} by {first['type']}, not in the test"
+    if first["kind"] in COUNTS or first["type"] in m.expect:
+        return None
+    return f"failed by {first['type']} ({first['kind']}) at {first.get('site')}, not by an assertion"
 
 
 def _apply(work: Path, m: Mutant) -> str | None:
@@ -3604,15 +3882,36 @@ def run_mutant(src: Path, m: Mutant, examples: Path | None = None) -> Result:
 def _run_mutant(src: Path, m: Mutant, examples: Path | None) -> Result:
     work = _copy(src)
     try:
+        # The target first runs unchanged, alone, in this same copy, and must pass there (the harness sweep:
+        # a test that fails here for a reason of the copy's own would otherwise count as catching the mutant).
+        unchanged = work.parent / "unchanged.json"
+        proc = _pytest(work, m.test, outcome=unchanged)
+        if proc.returncode != 0 or not _ran_clean(_reports(unchanged) or [], m.test):
+            why = f"{m.test} does not pass unchanged in the mutant's copy (pytest exit {proc.returncode})"
+            if ENFORCE:
+                return Result(m.name, "error", f"{why}: {proc.stdout[-400:]}{proc.stderr[-400:]}")
+            print(f"would-not-count {m.name}: {why}", flush=True)
         missing = _apply(work, m)
         if missing:
             return Result(m.name, "missing", missing)
-        proc = _pytest(work, m.test, examples=examples)
+        mutated = work.parent / "mutated.json"
+        proc = _pytest(work, m.test, examples=examples, outcome=mutated)
         if proc.returncode == 0:
             return Result(m.name, "survived", f"{m.test} still passes")
-        if proc.returncode in (1,):
-            return Result(m.name, "killed", m.test)
-        return Result(m.name, "error", f"pytest exit {proc.returncode}: {proc.stdout[-400:]}{proc.stderr[-400:]}")
+        if proc.returncode not in (1,):
+            return Result(m.name, "error", f"pytest exit {proc.returncode}: {proc.stdout[-400:]}{proc.stderr[-400:]}")
+        reports = _reports(mutated)
+        why = caught(reports, m)
+        if why is None:
+            first = next(r for r in reports or [] if r["outcome"] == "failed")
+            listed = "; caught again, take it off UNCOUNTED" if m.name in UNCOUNTED else ""
+            return Result(m.name, "killed", f"{m.test} by {first['type']} at {first.get('site')}{listed}")
+        if m.name in UNCOUNTED:
+            return Result(m.name, "uncounted", f"{why}; listed: {UNCOUNTED[m.name]}")
+        if ENFORCE:
+            return Result(m.name, "not-caught", why)
+        print(f"would-not-count {m.name}: {why}", flush=True)
+        return Result(m.name, "killed", f"{m.test} (would not count: {why})")
     finally:
         shutil.rmtree(work.parent, ignore_errors=True)
 
@@ -3681,7 +3980,7 @@ def prove(
         cache.mkdir(parents=True, exist_ok=True)
         times.update({r.name: round(r.seconds, 1) for r in results})
         _times_file(cache).write_text(json.dumps(times, indent=0, sort_keys=True), encoding="utf-8")
-    bad = [r for r in results if r.status != "killed"]
+    bad = [r for r in results if r.status not in ("killed", "uncounted")]
     return (1 if bad else 0), results
 
 
@@ -3745,7 +4044,10 @@ def main(argv: list[str] | None = None) -> int:
     code, results = prove(chosen, GRAPH, args.jobs, args.cache)
     for r in results:
         print(f"{r.status:9} {r.name:32} {r.detail}")
-    counts = {s: sum(r.status == s for r in results) for s in ("killed", "survived", "missing", "error")}
+    counts = {
+        s: sum(r.status == s for r in results)
+        for s in ("killed", "survived", "not-caught", "uncounted", "missing", "error")
+    }
     print(" ".join(f"{k}={v}" for k, v in counts.items()), f"of {len(chosen)} mutants")
     summarize(results)
     return code

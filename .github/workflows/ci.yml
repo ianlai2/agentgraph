@@ -67,8 +67,10 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    # Twice the longest measured time, per system (run-ends 3.5): Windows 4.2 min, Linux 10.4 min.
-    timeout-minutes: ${{ matrix.os == 'windows-latest' && 9 || 25 }}
+    # Twice the longest measured time, per system (run-ends 3.5): Windows 4.2 min, Linux 10.4 min. Raised for
+    # the harness sweep, which runs each mutant's target unchanged first (about twice the mutant time),
+    # before a run has measured it: re-measured on the first run and lowered to twice that.
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 12 || 35 }}
     env:
       # Speed item 3: on Windows the slowest test files (graph/scripts/slow_tests.txt) run in graph-slow, beside
       # this job, not after its other tests; Linux runs every test here.
@@ -120,7 +122,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 35  # the harness sweep doubles the mutant time (see the graph job), until re-measured
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6

@@ -11,6 +11,7 @@ def test_second_claude_invocation_resumes(tmp_path):
     r.run(inp(), ctx(tmp_path))
     first, second = calls(log)
     assert "--resume" not in first["argv"]
+    assert "--resume" in second["argv"], "the second call did not resume"  # asserted, so a lost session fails here
     assert second["argv"][second["argv"].index("--resume") + 1] == SID
 
 
