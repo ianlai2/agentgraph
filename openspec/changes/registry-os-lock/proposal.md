@@ -14,4 +14,4 @@ The worktree registry is kept under a lock file taken with `O_EXCL` that names i
 ## Impact
 
 - `graph/agentgraph/runners/worktree.py` and its tests; the AGENTS.md rule on the registry lock.
-- Upgrade: stop every run before upgrading; an older agentgraph does not see the new lock. Network filesystems are not supported for the lock (`flock` there is unreliable).
+- Upgrade: stop every run before upgrading; an older agentgraph does not see the new lock. Network filesystems are not supported for the lock (`flock` there is unreliable). A started subprocess never keeps the lock; a child forked with no exec has it closed at the fork as best effort only (not across a fork from another thread just as a lock's handle is opened or closed), so a program that vendors the graph should not fork while a run is in progress.

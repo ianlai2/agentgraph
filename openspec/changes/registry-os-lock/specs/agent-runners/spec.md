@@ -18,11 +18,16 @@ The worktree registry SHALL be kept under a lock the operating system holds for 
 - **WHEN** the registry lock is taken
 - **THEN** it is refused with an error naming that file and pid
 
-### Requirement: A forked child neither keeps the registry lock nor frees it
-A child forked with no exec while the registry lock is held SHALL close the lock's descriptor at the fork and SHALL NOT unlock it, so the lock stays its holder's alone and is freed when the holder ends.
+### Requirement: Product code never forks without exec, and a forked child's cleanup is best effort
+Product code under `graph/agentgraph` SHALL NOT fork without exec (`os.fork`, `os.forkpty`, `pty.fork`, `multiprocessing`, a process pool), checked by a rule over its source; a subprocess started while the lock is held never keeps it. For a child forked with no exec, the lock's listed descriptors SHALL be closed at the fork, never unlocked, as best effort: a fork from another thread just as a lock's handle is opened or closed is not covered.
 
-#### Scenario: A child forked with no exec
-- **GIVEN** a holder that forked a child with no exec while holding the lock
+#### Scenario: Product code that forks
+- **GIVEN** a module under `graph/agentgraph` that calls `os.fork` or imports `multiprocessing`
+- **WHEN** the guardrail tests run
+- **THEN** the fork rule fails, naming the file and line
+
+#### Scenario: A child forked with no exec, between the windows
+- **GIVEN** a holder that forked a child with no exec while holding the lock, the handle listed
 - **WHEN** the child leaves the lock's `with` while the holder still holds it
 - **THEN** the holder still holds the lock
 - **AND WHEN** the holder is killed while the child runs on
