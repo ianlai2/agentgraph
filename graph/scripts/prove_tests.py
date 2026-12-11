@@ -4413,23 +4413,49 @@ MUTANTS += [
     Mutant(
         "limits-with-no-clock-are-not-counted",
         "tests/test_guardrails.py::test_tests_reach_a_run_on_the_real_clock_only_within_their_budget",
-        [("tests/test_guardrails.py", '            return "clock" not in named', "            return False")],
+        [("tests/test_guardrails.py", '        if name in LIMIT_BUILDERS:\n            return "clock"\n', "")],
     ),
     Mutant(
         "an-orchestrator-given-no-limits-is-not-counted",
         "tests/test_guardrails.py::test_the_real_clock_rule_fails_on_the_gate_reads_tests_as_they_were_at_7c3d147",
-        [
-            (
-                "tests/test_guardrails.py",
-                'return is_orc and len(call.args) < 3 and "limits" not in named',
-                "return False",
-            )
-        ],
+        [("tests/test_guardrails.py", '            return "limits"\n', "            return None\n")],
     ),
     Mutant(
         "a-helper-that-passes-limits-on-is-not-a-builder",
         "tests/test_guardrails.py::test_the_real_clock_rule_fails_on_the_gate_reads_tests_as_they_were_at_7c3d147",
-        [("tests/test_guardrails.py", "passers.add((f, d.name))", "pass")],
+        [("tests/test_guardrails.py", "passers[(f, d.name)] = passing", "pass")],
+    ),
+    Mutant(  # codex round 17, row 2: an expansion the rule cannot read is a run on the real clock
+        "any-expansion-passes-limits-on",
+        "tests/test_guardrails.py::test_the_real_clock_rule_fails_on_the_gate_reads_tests_as_they_were_at_7c3d147",
+        [("tests/test_guardrails.py", "v.id == passed_on.get(id(call))", "True")],
+    ),
+    Mutant(  # codex round 17, row 3: a builder imported under another name
+        "an-imported-alias-is-not-resolved",
+        "tests/test_guardrails.py::test_the_real_clock_rule_fails_on_the_gate_reads_tests_as_they_were_at_7c3d147",
+        [
+            (
+                "tests/test_guardrails.py",
+                "renamed[f].update({a.asname: a.name for a in n.names if a.asname})",
+                "pass",
+            )
+        ],
+    ),
+    Mutant(
+        "an-assigned-alias-is-not-resolved",
+        "tests/test_guardrails.py::test_the_real_clock_rule_fails_on_the_gate_reads_tests_as_they_were_at_7c3d147",
+        [
+            (
+                "tests/test_guardrails.py",
+                "renamed[f].update({x.id: n.value.id for x in n.targets if isinstance(x, ast.Name)})",
+                "pass",
+            )
+        ],
+    ),
+    Mutant(
+        "a-module-attribute-call-is-not-read",
+        "tests/test_guardrails.py::test_the_real_clock_rule_fails_on_the_gate_reads_tests_as_they_were_at_7c3d147",
+        [("tests/test_guardrails.py", "            return call.func.attr\n", "            return None\n")],
     ),
     Mutant(  # registry-os-lock (steering after codex round 16): a per-process lock lets a thread in beside another
         "holders-in-one-process-share-the-lock",
@@ -4462,7 +4488,13 @@ MUTANTS += [
     Mutant(
         "the-lock-file-is-deleted-on-release",
         "tests/runners/test_worktree.py::test_the_lock_file_is_never_deleted",
-        [(WT, "    finally:\n        os.close(fd)\n", "    finally:\n        os.close(fd)\n        lock.unlink()\n")],
+        [
+            (
+                WT,
+                "            os.close(fd)\n\n\nclass Worktrees",
+                "            os.close(fd)\n            lock.unlink()\n\n\nclass Worktrees",
+            )
+        ],
     ),
     Mutant(
         "a-stale-lock-is-removed-and-taken",
@@ -4496,6 +4528,53 @@ MUTANTS += [
         "tests/runners/test_worktree.py::test_a_lock_wait_that_runs_out_names_the_holder_whether_it_lives_and_the_locks_age",
         [(WT, "'alive' if pid_alive(int(text)) else 'exited'", "'exited'")],
     ),
+    Mutant(  # codex round 17, row 1: a waiter takes a lock whose holder lives because another process died
+        "a-waiter-takes-a-lock-whose-holder-lives",
+        "tests/runners/test_worktree.py::test_a_killed_process_the_lock_does_not_name_leaves_it_held",
+        [(WT, "while not _try_lock(fd):", "while False:")],
+    ),
+    Mutant(  # registry-os-lock 2.1 (codex round 17, row 4): a child forked with no exec keeps the holder's lock
+        "a-forked-child-keeps-the-lock",
+        "tests/runners/test_worktree.py::test_a_child_forked_while_the_lock_is_held_does_not_keep_it",
+        [(WT, "    os.register_at_fork(after_in_child=_drop_held)", "    pass")],
+        platform="posix",
+    ),
+    Mutant(
+        "a-forked-child-leaving-the-lock-unlocks-it",
+        "tests/runners/test_worktree.py::test_a_forked_child_leaving_the_lock_never_frees_its_holders_lock",
+        [
+            (
+                WT,
+                "            if token in _HELD:  # not in a forked child",
+                "            if True:  # not in a forked child",
+            )
+        ],
+        platform="posix",
+    ),
+    Mutant(
+        "a-forked-child-unlocks-instead-of-closing",
+        "tests/runners/test_worktree.py::test_a_forked_child_leaving_the_lock_never_frees_its_holders_lock",
+        [(WT, "            os.close(fd)\n    _HELD.clear()", "            _unlock(fd)\n    _HELD.clear()")],
+        platform="posix",
+    ),
+    Mutant(  # Windows: the descriptor the code marks inheritable, the cause it controls (codex round 17, item 5)
+        "a-child-keeps-the-lock-its-holder-took-on-windows",
+        "tests/runners/test_worktree.py::test_a_child_started_while_the_lock_is_held_does_not_keep_it",
+        [
+            (
+                WT,
+                "    fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)\n",
+                "    fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)\n    os.set_inheritable(fd, True)\n",
+            )
+        ],
+        platform="win32",
+    ),
+    Mutant(
+        "the-windows-lock-is-never-taken",
+        "tests/runners/test_worktree.py::test_two_holders_in_one_process_exclude_each_other",
+        [(WT, "            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)\n", "            pass\n")],
+        platform="win32",
+    ),
     Mutant(
         "an-old-holder-is-not-refused",
         "tests/runners/test_worktree.py::test_an_old_style_lock_with_a_live_holder_is_refused_by_name",
@@ -4508,6 +4587,21 @@ MUTANTS += [
         ],
     ),
 ]
+# codex round 17, item 5 (steering): the lock's Windows code is its own, so each portable lock mutant also runs
+# on the Windows leg, its test failing there on its own assertion. Not twinned: `a-stale-lock-is-removed-and-taken`,
+# whose edit cannot run there (a file Python opened cannot be deleted on Windows, so the stale-breaking step
+# itself fails, not the test's check), and the POSIX-only mutants (flock against lockf, fork).
+LOCK_TWINS = (
+    "the-lock-is-never-taken",
+    "a-lock-is-a-file-that-must-not-exist",
+    "the-lock-file-is-deleted-on-release",
+    "the-lock-wait-runs-on-the-real-clock",
+    "a-lock-wait-that-runs-out-names-no-holder",
+    "a-lock-wait-reads-every-holder-as-exited",
+    "an-old-holder-is-not-refused",
+    "a-waiter-takes-a-lock-whose-holder-lives",
+)
+MUTANTS += [Mutant(m.name + "-on-windows", m.test, m.edits, platform="win32") for m in MUTANTS if m.name in LOCK_TWINS]
 
 
 MUTANTS += [  # gate wiring group 3 (3.1-3.4) and 2.7: saying why a gate is not isolated, and the cache
