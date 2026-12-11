@@ -39,14 +39,35 @@ NAMED_FILE = re.compile(r"`([\w./-]+\.\w+)(?:::[^`]*)?`")  # a file a row names 
 # Why a Corrections id does not name a fixed flake (codex round 9, row 9); None when it does
 Fixed = Callable[[str, object], "str | None"]  # (Corrections id, run id) -> why it backs no re-run
 WORKFLOW = ".github/workflows/ci.yml"
-FULL_JOBS = frozenset({"graph (ubuntu-latest)", "graph (windows-latest)", "vendored", "docker", "openspec"})
+FULL_JOBS = frozenset(
+    {
+        "graph (ubuntu-latest)",
+        "graph (windows-latest)",
+        "graph (windows-latest, slow tests)",
+        "vendored",
+        "docker",
+        "openspec",
+    }
+)
 # The steps of each job that check something: ci.yml's named `run` steps (tests/repo/test_check_report.py reads
 # them off ci.yml). A job counts as run only when every one of them ran and succeeded (checklist item 31): a job
 # whose set-up ran and whose checks were skipped by a step-level condition is "not run".
+# A job added after the first runs is required of every run that lists it; a run from before it never had it
+# (speed item 3). That ci.yml keeps it is the CI-cost rule's check (tests/repo/test_ci_cost.py).
+ADDED_LATER = frozenset({"graph (windows-latest, slow tests)"})
+
+
+def required(jobs: list[dict] | None) -> frozenset[str]:
+    """The jobs a run must have green: every full job, less one added later that this run does not list."""
+    listed = {j.get("name") for j in jobs or []}
+    return FULL_JOBS - (ADDED_LATER - listed)
+
+
 _GRAPH = ("install", "checks (ruff, format, pyright, import-linter, pytest, mutants)")
 CHECK_STEPS = {
     "graph (ubuntu-latest)": _GRAPH,
     "graph (windows-latest)": _GRAPH,
+    "graph (windows-latest, slow tests)": ("install", "checks (slow tests)"),
     "vendored": ("copy graph/ alone", "checks in the copy"),
     "docker": ("build and smoke-test the image",),
     "openspec": ("validate changes and specs", "repo-level tests (AGENTS.md, features/, skills)"),
@@ -79,8 +100,9 @@ def problems(
         out.append(f"full CI run {rid} concluded {run.get('conclusion')!r}, not 'success'")
     # C59 and item 31: a job counts only if it ran at this head: concluded success, and every checking step
     # ran and succeeded. A job skipped on an event (such as an edit of the PR text) has no steps.
-    green = {name for j in jobs or [] if (name := j.get("name")) in FULL_JOBS and ran(j)}
-    if missing := sorted(FULL_JOBS - green):
+    need = required(jobs)
+    green = {name for j in jobs or [] if (name := j.get("name")) in need and ran(j)}
+    if missing := sorted(need - green):
         out.append(f"full CI run {rid} has no green {', '.join(missing)}")
     line = next(m[0] for m in RUN_LINE.finditer(body) if m[1] == rid)
     if why := rerun_problem(run, line, f"full CI run {rid}", fixed):

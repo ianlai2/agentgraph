@@ -3,15 +3,31 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 run() { echo "::group::$*"; "$@"; echo "::endgroup::"; }
-run uv run ruff check .
-run uv run ruff format --check .
-run uv run pyright --pythonplatform Linux
-run uv run pyright --pythonplatform Windows  # C50: each OS's type errors are caught on the other too
-run uv run lint-imports
+# GRAPH_SHARD (speed item 3): `all` (the default) runs every check; on the Windows leg, `fast` runs every check
+# but the test files listed in scripts/slow_tests.txt, and `slow` runs only those, in a job of its own. The one
+# list serves both, so together they run every test.
+shard="${GRAPH_SHARD:-all}"
+slow=()
+while IFS= read -r f; do
+  case "$f" in '' | '#'*) ;; *) slow+=("$f") ;; esac
+done < scripts/slow_tests.txt
+case "$shard" in
+  all) select=() ;;
+  fast) select=(); for f in "${slow[@]}"; do select+=("--ignore=$f"); done ;;
+  slow) select=("${slow[@]}") ;;
+  *) echo "GRAPH_SHARD must be all, fast or slow, not $shard" >&2; exit 2 ;;
+esac
+if [ "$shard" != slow ]; then
+  run uv run ruff check .
+  run uv run ruff format --check .
+  run uv run pyright --pythonplatform Linux
+  run uv run pyright --pythonplatform Windows  # C50: each OS's type errors are caught on the other too
+  run uv run lint-imports
+fi
 # The slowest tests go to the job's summary as well as the log: the owner wants speed measured.
 log="$(mktemp)"
 echo "::group::uv run pytest -rs --strict-skips --durations=15"
-uv run pytest -rs --strict-skips --durations=15 2>&1 | tee "$log"
+uv run pytest -rs --strict-skips --durations=15 ${select[@]+"${select[@]}"} 2>&1 | tee "$log"
 echo "::endgroup::"
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
   {
@@ -23,12 +39,14 @@ if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
   } >> "$GITHUB_STEP_SUMMARY"
 fi
 rm -f "$log"
-if [ -f scripts/prove_tests.py ]; then
+cache=()  # speed items 1 and 2: CI keeps the mutants' times and Hypothesis examples between runs
+if [ -n "${PROVE_CACHE:-}" ]; then cache=(--cache "$PROVE_CACHE"); fi
+if [ "$shard" != slow ] && [ -f scripts/prove_tests.py ]; then
   # Windows proves the mutants for its own code paths; Linux proves every other one. All 225 on Windows
   # ran past the job's 20-minute limit (C54).
   case "$(uname -s)" in
-    MINGW* | MSYS* | CYGWIN*) run uv run python scripts/prove_tests.py --platform-only ;;
-    *) run uv run python scripts/prove_tests.py ;;
+    MINGW* | MSYS* | CYGWIN*) run uv run python scripts/prove_tests.py --platform-only ${cache[@]+"${cache[@]}"} ;;
+    *) run uv run python scripts/prove_tests.py ${cache[@]+"${cache[@]}"} ;;
   esac
 fi
 echo "all checks passed"

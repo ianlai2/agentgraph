@@ -67,6 +67,39 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
+    env:
+      # Speed item 3: on Windows the slowest test files (graph/scripts/slow_tests.txt) run in graph-slow, beside
+      # this job, not after its other tests; Linux runs every test here.
+      GRAPH_SHARD: ${{ matrix.os == 'windows-latest' && 'fast' || 'all' }}
+      PROVE_CACHE: ${{ github.workspace }}/.prove-cache
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: graph/uv.lock
+      - uses: actions/cache@v4
+        with:
+          # Speed items 1 and 2: each mutant's last time (the longest run first) and its Hypothesis examples
+          path: .prove-cache
+          key: prove-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: prove-${{ runner.os }}-
+      - name: install
+        working-directory: graph
+        run: uv sync --locked
+      - name: checks (ruff, format, pyright, import-linter, pytest, mutants)
+        run: graph/scripts/check.sh
+
+  graph-slow:
+    # Speed item 3: the Windows leg's slowest test files, run beside the graph job's other Windows tests.
+    name: graph (windows-latest, slow tests)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      GRAPH_SHARD: slow
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -77,7 +110,7 @@ jobs:
       - name: install
         working-directory: graph
         run: uv sync --locked
-      - name: checks (ruff, format, pyright, import-linter, pytest, mutants)
+      - name: checks (slow tests)
         run: graph/scripts/check.sh
 
   vendored:
@@ -93,6 +126,11 @@ jobs:
           python-version: "3.12"
           enable-cache: true
           cache-dependency-glob: graph/uv.lock
+      - uses: actions/cache@v4
+        with:
+          path: .prove-cache
+          key: prove-vendored-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: prove-vendored-
       - name: copy graph/ alone
         run: |
           dest="$RUNNER_TEMP/vendored"
@@ -104,7 +142,7 @@ jobs:
           cd "$VENDORED"
           git init -q .   # a vendoring repo has its own git; graph/ must not need ours
           uv sync --locked
-          scripts/check.sh
+          PROVE_CACHE="$GITHUB_WORKSPACE/.prove-cache" scripts/check.sh
 
   docker:
     # Task 6.3: the deploy image builds, answers /healthz, has the graph CLI, and stops cleanly.

@@ -14,6 +14,7 @@ from .records import RunRecords
 from .redaction import TOKEN_FILE, redact, register_secret_file
 from .store import Store
 from .types import (
+    HANDOFF,
     AgentInput,
     BudgetExceeded,
     EdgeViolation,
@@ -25,6 +26,7 @@ from .types import (
     RunContext,
     RunnerFailure,
     RunResult,
+    parse_commit,
 )
 
 HOP_LIMIT = "hop_limit"  # the action would have passed max_hops, so none of it was applied
@@ -196,21 +198,19 @@ def _requires(node: Node) -> dict[str, list[str]]:
     return getattr(node.runner, "requires", None) or {}
 
 
-def _named_commit(content: str | None) -> str:
-    """The commit a handoff names: its `sha` when that is a non-empty string, else ""."""
+def _named_commit(content: str | None) -> str | None:
+    """The commit a handoff names: its `sha` when that parses as a commit id, else None."""
     try:
         sha = json.loads(content or "").get("sha")
     except (ValueError, AttributeError):
-        return ""
-    return sha if isinstance(sha, str) else ""
+        return None
+    return parse_commit(sha)
 
 
-def _same_commit(have: str, want: str) -> bool:
-    """Whether two SHAs name one commit: equal, or one a prefix of the other at least 7 characters long."""
-    if not have or not want:
-        return False
-    short, full = sorted((have, want), key=len)
-    return have == want or (len(short) >= 7 and full.startswith(short))
+def _same_commit(have: object, want: object) -> bool:
+    """Whether two values name one commit: both parse as commit ids, and the ids are equal."""
+    commit = parse_commit(have)
+    return commit is not None and commit == parse_commit(want)
 
 
 def _missing(node: Node, board: dict[str, str]) -> str:
@@ -680,21 +680,23 @@ class Orchestrator:
             return f"the latest verdict is {got['verdict']!r}, not 'pass'", None
         if got["gate_result"] not in PASSABLE:  # NULL: the verifier never said whether a gate ran
             return f"the latest verdict's test gate is {got['gate_result']!r}, not a pass or inconclusive", None
-        have = got["sha"] if isinstance(got["sha"], str) else ""
+        # Only the handoff carries a commit: it is compared always, never only when present, so a handoff that
+        # is missing, is not a JSON object or names no full commit id refuses the final (codex round 10, row 1;
+        # round 11, row 2). Any other artifact a verifier requires is checked for its declared fields only.
+        want = _named_commit(board.get(HANDOFF))
         for v in verifiers:
-            if not _requires(v):  # a verifier that declares no input ties its verdict to no commit
-                return f"verifier {v.name!r} declares no input, so its verdict is for no handoff", None
-            for key in _requires(v):
-                # Compared always, never only when present: a handoff that is missing, is not a JSON object
-                # or names no commit refuses the final (codex round 10, row 1)
-                want = _named_commit(board.get(key))
-                if not want:
-                    return f"{key!r} names no commit, so no verdict can be for it", None
-                if not _same_commit(have, want):
-                    return (
-                        f"the latest verdict is for {have[:12] or 'no commit'}, but {key!r} now names {want[:12]}",
-                        None,
-                    )
+            if HANDOFF not in _requires(v):  # a verifier that reads no handoff ties its verdict to no commit
+                return f"verifier {v.name!r} declares no {HANDOFF!r}, so its verdict is for no handoff", None
+            if want is None:
+                return f"{HANDOFF!r} names no commit, so no verdict can be for it", None
+            if missing := _missing(v, board):
+                return missing, None
+            if not _same_commit(got["sha"], want):
+                have = parse_commit(got["sha"])
+                return (
+                    f"the latest verdict is for {have[:12] if have else 'no commit'}, but {HANDOFF!r} now names {want[:12]}",
+                    None,
+                )
         return "", self._final_gate_mark(got["verdict"], got["gate_result"])
 
     @staticmethod

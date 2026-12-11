@@ -174,6 +174,20 @@ def test_a_flake_counts_only_if_its_row_names_the_red_run_and_test_and_its_fix_t
     assert check_report.problems(line.format("C1, C5"), run, JOBS, HEAD, fixed)  # every cited id must qualify
 
 
+def test_a_job_added_later_is_required_of_every_run_that_has_it():
+    """Speed item 3 added `graph (windows-latest, slow tests)`. A run from before it never had that job, so
+    it is not counted missing there; any run that lists it needs it green. That ci.yml keeps the job is the
+    CI-cost rule's check (`test_ci_cost.py`)."""
+    run = {"head_sha": HEAD, "conclusion": "success", "path": ".github/workflows/ci.yml", "run_attempt": 1}
+    body = "Full CI: run 123, green.\n\nReady to merge: yes."
+    slow = "graph (windows-latest, slow tests)"
+    before = [j for j in JOBS if j["name"] != slow]
+    assert check_report.problems(body, run, before, HEAD) == []
+    red = [{**j, "conclusion": "failure"} if j["name"] == slow else j for j in JOBS]
+    assert "slow tests" in " ".join(check_report.problems(body, run, red, HEAD))
+    assert check_report.problems(body, run, JOBS, HEAD) == []
+
+
 def test_ci_checks_reports_online():
     ci = (ROOT / ".github" / "workflows" / "report.yml").read_text(encoding="utf-8")
     assert "run: python3 scripts/check_report.py --online" in ci
@@ -227,7 +241,8 @@ def test_the_checking_steps_are_ci_ymls_named_run_steps():
     for job_id, job in ci["jobs"].items():
         named = tuple(st["name"] for st in job.get("steps") or [] if "run" in st and "name" in st)
         oses = (job.get("strategy") or {}).get("matrix", {}).get("os")
-        for name in [f"{job_id} ({o})" for o in oses] if oses else [job_id]:
+        shown = job.get("name", job_id)  # GitHub lists a job by its `name` when it has one
+        for name in [f"{shown} ({o})" for o in oses] if oses else [shown]:
             if name in check_report.FULL_JOBS:
                 want[name] = named
     assert set(want) == set(check_report.FULL_JOBS)

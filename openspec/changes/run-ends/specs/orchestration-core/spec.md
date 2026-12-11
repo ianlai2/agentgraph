@@ -13,6 +13,19 @@ Each run MAY be given a wall clock for the whole run (`Limits.max_run_seconds`),
 - **WHEN** a worker claims the message
 - **THEN** no runner is invoked, no call is counted, and the run ends `timed_out`
 
+### Requirement: A commit id is read one way
+A commit id SHALL be a full 40-character lowercase hex string, read by one function in the gate path, and two ids SHALL match only when both are commit ids and equal: no prefix, other case or padding counts, so a handoff that names none refuses a `final`. Only `handoff` SHALL carry the commit a verifier checks: every verifier SHALL declare it, and any other input a verifier requires SHALL be checked for its declared fields only.
+
+#### Scenario: Only a full commit id ties a verdict to the handoff
+- **GIVEN** a handoff naming a full commit id and a passing verdict whose SHA is a prefix of it, another case of it, or it with a trailing newline
+- **WHEN** the coordinator sends `final`
+- **THEN** the action is rejected and the run does not end
+
+#### Scenario: A verifier may require an input that carries no commit
+- **GIVEN** a verifier that requires `handoff` and an `approval` artifact with no SHA, and a passing verdict for the handoff's commit
+- **WHEN** the coordinator sends `final`
+- **THEN** the run ends, unless the `final` leaves the approval without its declared fields
+
 ## MODIFIED Requirements
 
 ### Requirement: Failed work is retried with backoff and then dead-lettered
@@ -83,6 +96,24 @@ A running run with no pending or in-flight messages and no final answer SHALL en
 - **GIVEN** a run whose only pending message is a question to `human`
 - **WHEN** the stall timeout passes
 - **THEN** the run remains running
+
+### Requirement: A run with a verifier ends only on a passing verdict
+In a graph with a verifier, a `final` action SHALL be rejected unless the latest verifier verdict from a call whose action was applied is `pass`, its test gate is `pass` or a stated `none` (a NULL gate blocks; see "The gate artifact is reserved and a missing gate is plain"), and its SHA is the commit the `handoff` names as the `final` action leaves the board (see "A commit id is read one way"). A graph with no verifier SHALL finish as before.
+
+#### Scenario: Final before any verdict is rejected
+- **GIVEN** a coordinator that sends `final` before the verifier has run
+- **WHEN** the action is validated
+- **THEN** it is rejected naming the missing verdict, and the run ends only after a passing verdict
+
+#### Scenario: A failing or stale verdict blocks final
+- **GIVEN** a latest verdict of `fail`, a failed gate, or a verdict on an older handoff SHA
+- **WHEN** the coordinator sends `final`
+- **THEN** the action is rejected and the run does not end
+
+#### Scenario: A verdict from a rejected call does not count
+- **GIVEN** a verifier whose applied call said `fail` and whose later call said `pass` but was rejected
+- **WHEN** the coordinator sends `final`
+- **THEN** the action is rejected and the run does not end
 
 ### Requirement: Humans can steer a run
 An operator SHALL be able to start a run, send an instruction to any agent, answer a question, and pause, resume or cancel a run. Only a running run SHALL be paused; resuming SHALL set a paused, stalled or dead-lettered run running. Paused runs SHALL NOT be claimed by workers. Sending an instruction to a stalled or dead-lettered run SHALL revive it. Steering an ended run SHALL be refused.

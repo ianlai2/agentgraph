@@ -26,6 +26,7 @@ from agentgraph.core.prompt import render_prompt
 from agentgraph.runners.handoff import HANDOFF, VERDICT, ImplementerHandoff, VerifierHandoff
 from agentgraph.runners.headless import HeadlessRunner
 from agentgraph.runners.sandbox import gate_env
+from agentgraph.runners.worktree import Worktrees
 
 
 def git(repo: Path, *args: str) -> str:
@@ -333,6 +334,25 @@ def test_the_verifier_checks_the_handoff_against_the_branch_head(repo, case):
             RunContext("r1", "ver", 1, str(repo), state_dir=str(repo.parent / "state")),
         )
     assert inner.seen == []  # nothing was checked out or run
+    assert not list((repo / ".worktrees").glob("verify-*"))
+
+
+@pytest.mark.parametrize("form", ["prefix", "upper", "newline"])
+def test_the_verifier_takes_only_a_full_commit_id(repo, form):
+    """Codex round 11, row 2: the verifier read a handoff's SHA as 7 to 40 hex characters and checked the
+    branch head by prefix, a second commit reader beside the final gate's. Both now use `parse_commit`: a
+    prefix, another case or padding is no commit, so nothing is checked out or run."""
+    _, head = _two_commits(repo)
+    sha = {"prefix": head[:7], "upper": head.upper(), "newline": head + "\n"}[form]
+    inner = Inner()
+    with pytest.raises(InvalidAction, match="no valid"):
+        VerifierHandoff(inner, change_id="c1").run(
+            inp({HANDOFF: json.dumps({"branch": "c1", "sha": sha})}),
+            RunContext("r1", "ver", 1, str(repo), state_dir=str(repo.parent / "state")),
+        )
+    assert inner.seen == []
+    with pytest.raises(ValueError, match="bad sha"):
+        Worktrees(repo, repo.parent / "state").verifier(sha)
     assert not list((repo / ".worktrees").glob("verify-*"))
 
 

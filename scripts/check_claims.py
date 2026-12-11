@@ -104,7 +104,7 @@ def check(c: Claim, fetch: Fetch, fixed: check_report.Fixed | None = None) -> li
         return out
     concl = run.get("conclusion")
     if c.result == "green":
-        unrun = sorted(check_report.FULL_JOBS - {j.get("name") for j in jobs if check_report.ran(j)})
+        unrun = sorted(check_report.required(jobs) - {j.get("name") for j in jobs if check_report.ran(j)})
         if concl != "success" or unrun:
             out.append(f"{where} is claimed green; CI recorded {concl}, not run or not green: {unrun}: {c.line}")
         elif why := check_report.rerun_problem(run, c.line, where, fixed):

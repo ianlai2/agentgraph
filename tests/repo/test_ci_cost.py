@@ -30,14 +30,22 @@ from conftest import ROOT
 CI = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
 REPORT = yaml.safe_load((ROOT / ".github" / "workflows" / "report.yml").read_text(encoding="utf-8"))
 BOTH = {"ci": CI, "report": REPORT}
-CODE_JOBS = ("graph", "vendored", "docker")
+CODE_JOBS = ("graph", "graph-slow", "vendored", "docker")
 EVERY_JOB = (*CODE_JOBS, "changes", "openspec")
 DOCS_ONLY = "openspec/*|*.md) ;;"
 # Measured job durations in minutes (C54: the Windows leg ran past its limit once the mutants grew).
 # Run 48393203305: ubuntu 6.0, vendored 6.1, Windows 5.1 up to the mutant step (then all 225 mutants,
 # cancelled at 20). Each job's timeout must leave at least twice its measured time; update these numbers
 # when a run measures longer. Run 48564345181 (1e2291e, 345 mutants): ubuntu 10.4, vendored 10.7.
-MEASURED = {"graph": 10.4, "vendored": 10.7, "docker": 0.2, "openspec": 0.2, "changes": 0.1, "report": 0.1}
+MEASURED = {
+    "graph": 10.4,
+    "graph-slow": 4.0,  # speed item 3: an estimate until its first run is measured (then twice that)
+    "vendored": 10.7,
+    "docker": 0.2,
+    "openspec": 0.2,
+    "changes": 0.1,
+    "report": 0.1,
+}
 MARGIN = 2  # the changes job's case arm: a docs-only file leaves code=false
 
 
@@ -193,6 +201,14 @@ def problems(both: dict) -> list[str]:
     matrix = ((jobs.get("graph") or {}).get("strategy") or {}).get("matrix") or {}
     if matrix.get("os") != ["ubuntu-latest", "windows-latest"]:
         out.append("the graph job must run on Linux and Windows on every event (a fixed matrix)")
+    # Speed item 3: the Windows graph job leaves out the slow test files only while graph-slow runs them, on
+    # Windows, from the same list (check.sh), so together the two run every test.
+    shard = str(((jobs.get("graph") or {}).get("env") or {}).get("GRAPH_SHARD", "all"))
+    slow = jobs.get("graph-slow") or {}
+    if "fast" in shard and (slow.get("runs-on") != "windows-latest" or (slow.get("env") or {}).get("GRAPH_SHARD") != "slow"):
+        out.append("the Windows graph job leaves out the slow tests, so graph-slow must run them on Windows")
+    if "'fast'" in shard and "windows-latest" not in shard.split("'fast'")[0]:
+        out.append("only the Windows graph job may leave out the slow tests")
     for name in CODE_JOBS:
         cond = str((jobs.get(name) or {}).get("if", "")).strip()
         if cond != "needs.changes.outputs.code == 'true'":
@@ -300,6 +316,11 @@ MUTANTS: dict[str, Callable[[dict], None]] = {
     "report-offline": _edit_runs("report", " --online", "", "report"),
     "report-job-gone": _set(["jobs", "report"], _DELETE, "report"),
     "no-timeout": _set(["jobs", "docker", "timeout-minutes"], _DELETE),
+    "the-slow-tests-run-on-linux": _set(["jobs", "graph-slow", "runs-on"], "ubuntu-latest"),
+    "the-slow-tests-are-left-out-and-not-run": _set(["jobs", "graph-slow", "env", "GRAPH_SHARD"], "fast"),
+    "linux-leaves-out-the-slow-tests": _set(
+        ["jobs", "graph", "env", "GRAPH_SHARD"], "${{ matrix.os == 'ubuntu-latest' && 'fast' || 'all' }}"
+    ),
     "timeout-under-the-measured-time": _set(["jobs", "graph", "timeout-minutes"], 10),
 }
 

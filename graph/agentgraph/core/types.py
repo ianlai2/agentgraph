@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import threading
 import time
 from collections.abc import Awaitable, Callable
@@ -40,6 +41,15 @@ ACTION_SCHEMA: dict[str, Any] = {
     "required": ["notes", "send", "artifacts", "final"],
     "additionalProperties": False,
 }
+
+HANDOFF = "handoff"  # the one artifact that names the commit a verifier checks; runners.handoff writes it
+_COMMIT_ID = re.compile(r"[0-9a-f]{40}")
+
+
+def parse_commit(value: object) -> str | None:
+    """The one reader of a commit id in the gate path: a full 40-character lowercase hex string, else None.
+    No prefix, other case, padding or non-string is a commit (codex round 11, rows 2 and 3)."""
+    return value if isinstance(value, str) and _COMMIT_ID.fullmatch(value) else None
 
 
 @dataclass

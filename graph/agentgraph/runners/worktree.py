@@ -23,11 +23,12 @@ import sys
 import time
 from pathlib import Path
 
+from agentgraph.core.types import parse_commit
+
 from .env import redact
 from .procs import pid_alive, remove_file
 
 CHANGE_ID = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
-SHA = re.compile(r"^[0-9a-f]{7,40}$")
 # Agent-tool configuration a CLI may load from its working directory: permission grants, hooks, MCP
 # servers. A verifier's checkout is a commit an agent wrote, so these are removed before it runs (C29).
 AGENT_CONFIG = frozenset({".claude", ".gemini", ".codex", ".opencode", ".mcp.json", "opencode.json", "opencode.jsonc"})
@@ -233,7 +234,7 @@ class Worktrees:
     def verifier(self, sha: str, strip: bool = True) -> Path:
         """A fresh, detached, read-only checkout of exactly `sha`; with `strip`, minus agent configuration
         and instructions. The test gate's checkout keeps them: it runs the project's own tests."""
-        if not SHA.fullmatch(sha):
+        if parse_commit(sha) is None:  # a full commit id, never a prefix (codex round 11, row 2)
             raise ValueError(f"bad sha {sha!r}")
         full = _git(self.repo, "rev-parse", "--verify", f"{sha}^{{commit}}")
         path = self.base / f"verify-{full[:12]}-{secrets.token_hex(3)}"
