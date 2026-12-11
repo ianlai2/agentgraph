@@ -58,8 +58,8 @@ def register_secret(value: str) -> None:
         _SECRETS.add(value)
 
 
-def redact(text: str, env: Mapping[str, str] | None = None, limit: int = 500) -> str:
-    """Cut to `limit` characters and replace token-shaped strings and deny-listed values."""
+def redact(text: str, env: Mapping[str, str] | None = None, limit: int | None = 500) -> str:
+    """Replace token-shaped strings and deny-listed values, then cut to `limit` characters (`None`: no cut)."""
     env = os.environ if env is None else env
     out = text
     for name in SECRET_ENV:
@@ -69,6 +69,9 @@ def redact(text: str, env: Mapping[str, str] | None = None, limit: int = 500) ->
     for val in _SECRETS:
         out = out.replace(val, "[redacted]")
     out = _TOKEN_SHAPES.sub("[redacted]", out)
-    if len(out) > limit:
-        out = out[:limit] + f"...[{len(out) - limit} more chars]"
-    return out
+    return out if limit is None else cut(out, limit)
+
+
+def cut(text: str, limit: int) -> str:
+    """The first `limit` characters, and how many more there were."""
+    return text if len(text) <= limit else text[:limit] + f"...[{len(text) - limit} more chars]"
