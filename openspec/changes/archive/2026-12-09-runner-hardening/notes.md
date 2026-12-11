@@ -433,3 +433,5 @@ The isolation bar is a checklist candidate. (An earlier version of this entry qu
 - **C92, test-first (codex round 10, row 3):** both cases failed (`PermissionError` and `RuntimeError` came out, not `BudgetExceeded`).
 - **C93, test-first (codex round 10, row 4):** both cases failed with `last error (y): y broke first`; the test calls the orchestrator's two dead-lettering paths (`_fail_batch` for a failed call, `_claim` for an expired lease on its last attempt) on a scripted clock.
 
+
+- **The checklist pin moves to ed16d51 (2026-12-11):** agentic-starter changed item 30 to the attempt-1 rule the owner decided (a green that needed a re-run never counts); the template copies it word for word and `tests/repo/test_pr_body.py` pins `ed16d51`. No other item changed.
