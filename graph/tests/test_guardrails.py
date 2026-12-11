@@ -255,7 +255,11 @@ def real_clock_runs(tests: Path) -> dict[str, int]:
       which passes it on, or a dict literal with string keys) counts as one on the real clock (codex round 17).
     What no rule over tests can see: product code that reads the clock itself, whatever clock its run was
     given (a lock's wait, a process poll), and a helper reached other than by its name or one of those aliases
-    (a fixture passed around, `getattr`, a lambda, an alias made inside a function)."""
+    (a fixture passed around, `getattr`, a lambda, an alias made inside a function).
+    Stated limits (codex round 18, rows 3 and 4; the owner decided the rule stays as it is): a test helper
+    called through a module's attribute (`m.helper()`) is not followed, and a function's own `**` parameter
+    passed on is trusted even after the function removed `clock` from it. The rule guards against an accidental
+    real-time wait, not against a helper written to hide one."""
     import ast
 
     trees = {f: ast.parse(f.read_text(encoding="utf-8")) for f in sorted(tests.rglob("*.py"))}
@@ -494,6 +498,80 @@ def test_the_real_clock_rule_fails_on_the_gate_reads_tests_as_they_were_at_7c3d1
         f = tmp_path / "tests" / f"test_bypass_{i}.py"
         f.write_text(source, encoding="utf-8")
         assert real_clock_runs(tmp_path / "tests").get(f"tests/test_bypass_{i}.py") == n, source
+
+
+def forks_without_exec(root: Path) -> list[str]:
+    """Each place under `root` that forks with no exec (registry-os-lock, the owner's decision after codex round
+    18 rows 1 and 2): the lock's at-fork cleanup is best effort, so product code does not fork. It finds
+    `os.fork`, `os.forkpty` and `pty.fork` under any import name or `as`, and any import of `multiprocessing`
+    (its start method is fork on Linux before Python 3.14, and a context can ask for it) or of a process pool.
+    A fork followed by an exec (`subprocess`) is not one."""
+    import ast
+
+    forks = {"os": {"fork", "forkpty"}, "pty": {"fork"}}
+    out: list[str] = []
+    for f in sorted(root.rglob("*.py")):
+        tree = ast.parse(f.read_text(encoding="utf-8"))
+        modules: dict[str, str] = {}  # a local name for a module: `import os`, `import os as o`
+
+        def found(n: ast.AST, what: str, f: Path = f) -> None:
+            out.append(f"{f.relative_to(root)}:{getattr(n, 'lineno', 0)}: {what}")
+
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Import):
+                for a in n.names:
+                    if a.name.split(".")[0] == "multiprocessing" or a.name == "concurrent.futures.process":
+                        found(n, f"imports {a.name}")
+                    modules[a.asname or a.name.split(".")[0]] = a.name if a.asname else a.name.split(".")[0]
+            elif isinstance(n, ast.ImportFrom) and n.module:
+                if n.module.split(".")[0] == "multiprocessing":
+                    found(n, f"imports from {n.module}")
+                for a in n.names:
+                    if a.name in forks.get(n.module, ()) or a.name == "ProcessPoolExecutor":
+                        found(n, f"imports {n.module}.{a.name}")
+            elif isinstance(n, ast.Attribute):
+                if n.attr == "ProcessPoolExecutor":
+                    found(n, "uses ProcessPoolExecutor")
+                elif isinstance(n.value, ast.Name) and n.attr in forks.get(modules.get(n.value.id, ""), ()):
+                    found(n, f"calls {modules[n.value.id]}.{n.attr}")
+    return out
+
+
+FORKING = (
+    "import os\nos.fork()\n",
+    "import os as o\no.fork()\n",
+    "import os.path\nos.forkpty()\n",
+    "from os import fork\nfork()\n",
+    "from os import forkpty as f\nf()\n",
+    "import pty\npty.fork()\n",
+    "from pty import fork as spawn\nspawn()\n",
+    "import multiprocessing\n",
+    "import multiprocessing.pool as mp\n",
+    "from multiprocessing import get_context\nget_context('fork')\n",
+    "from concurrent.futures import ProcessPoolExecutor\n",
+    "import concurrent.futures\nconcurrent.futures.ProcessPoolExecutor()\n",
+    "from concurrent import futures\nfutures.ProcessPoolExecutor()\n",
+)
+NOT_FORKING = (
+    "import os\nos.register_at_fork(after_in_child=print)\n",
+    "import subprocess\nsubprocess.run(['true'])\n",  # a fork followed by an exec
+    "from concurrent.futures import ThreadPoolExecutor\n",
+    "import os\nprint(os.getpid())\n",
+)
+
+
+def test_product_code_never_forks_without_exec():
+    """What this rule cannot see: a dependency that forks (agentgraph has none at runtime, stdlib only), a
+    program that vendors the graph and forks itself, and a fork reached by a name built at run time
+    (`getattr(os, "fork")`, `__import__`)."""
+    assert forks_without_exec(GRAPH / "agentgraph") == []
+
+
+@pytest.mark.parametrize("source", FORKING + NOT_FORKING)
+def test_the_fork_rule_finds_each_way_to_fork(tmp_path, source):
+    (tmp_path / "m.py").write_text(source)
+    found = forks_without_exec(tmp_path)
+    assert bool(found) == (source in FORKING), (source, found)
 
 
 def _type_checks(check_sh: str) -> set[str]:
