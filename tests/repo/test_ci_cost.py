@@ -37,15 +37,34 @@ DOCS_ONLY = "openspec/*|*.md) ;;"
 # Run 48393203305: ubuntu 6.0, vendored 6.1, Windows 5.1 up to the mutant step (then all 225 mutants,
 # cancelled at 20). Each job's timeout must leave at least twice its measured time; update these numbers
 # when a run measures longer. Run 48564345181 (1e2291e, 345 mutants): ubuntu 10.4, vendored 10.7.
+# Run-ends 3.5, after the Windows split: runs 48687960810 (cold cache), 48691286685 and 48692646960: Windows
+# graph 3.5, 3.7 and 4.2, its slow tests 4.9, 4.2 and 5.4, ubuntu 10.2, 7.8 and 8.9, vendored 10.3, 9.1 and
+# 7.6. A matrix job gives its time per system.
 MEASURED = {
-    "graph": 10.4,
-    "graph-slow": 4.0,  # speed item 3: an estimate until its first run is measured (then twice that)
+    "graph": {"ubuntu-latest": 10.4, "windows-latest": 4.2},
+    "graph-slow": 5.4,
     "vendored": 10.7,
     "docker": 0.2,
     "openspec": 0.2,
     "changes": 0.1,
     "report": 0.1,
 }
+# A per-system limit is written in exactly this form; any other expression is refused, not evaluated.
+PER_OS_LIMIT = re.compile(r"\$\{\{ matrix\.os == '([\w-]+)' && (\d+) \|\| (\d+) \}\}")
+
+
+def limits(job: dict) -> dict[str, float] | None:
+    """A job's time limit on each system it runs on; None when written in a form this check cannot read."""
+    raw = job.get("timeout-minutes")
+    oses = ((job.get("strategy") or {}).get("matrix") or {}).get("os") or [str(job.get("runs-on"))]
+    if isinstance(raw, int):
+        return dict.fromkeys(oses, raw)
+    m = PER_OS_LIMIT.fullmatch(str(raw))
+    if not m or m[1] not in oses:
+        return None
+    return {o: int(m[2]) if o == m[1] else int(m[3]) for o in oses}
+
+
 MARGIN = 2  # the changes job's case arm: a docs-only file leaves code=false
 
 
@@ -268,10 +287,14 @@ def problems(both: dict) -> list[str]:
             out.append(f"job {name} is missing")
         elif "timeout-minutes" not in jobs[name]:
             out.append(f"job {name} needs timeout-minutes")
-        elif jobs[name]["timeout-minutes"] < MARGIN * MEASURED.get(name, 0):
-            out.append(
-                f"job {name}: timeout {jobs[name]['timeout-minutes']} min is under {MARGIN}x its measured {MEASURED[name]} min"
-            )
+        elif (per_os := limits(jobs[name])) is None:
+            out.append(f"job {name}: a timeout this check cannot read: {jobs[name]['timeout-minutes']!r}")
+        else:
+            for system, limit in per_os.items():
+                took = MEASURED.get(name, 0)
+                took = took.get(system, max(took.values())) if isinstance(took, dict) else took
+                if limit < MARGIN * took:
+                    out.append(f"job {name} on {system}: timeout {limit} min is under {MARGIN}x its measured {took} min")
     return out
 
 
@@ -364,6 +387,14 @@ MUTANTS: dict[str, Callable[[dict], None]] = {
         ["jobs", "graph", "env", "GRAPH_SHARD"], "${{ matrix.os == 'ubuntu-latest' && 'fast' || 'all' }}"
     ),
     "timeout-under-the-measured-time": _set(["jobs", "graph", "timeout-minutes"], 10),
+    "windows-timeout-under-the-measured-time": _set(
+        ["jobs", "graph", "timeout-minutes"], "${{ matrix.os == 'windows-latest' && 8 || 25 }}"
+    ),
+    "linux-gets-the-windows-timeout": _set(
+        ["jobs", "graph", "timeout-minutes"], "${{ matrix.os == 'ubuntu-latest' && 9 || 25 }}"
+    ),
+    "a-timeout-in-another-form": _set(["jobs", "graph", "timeout-minutes"], "${{ 25 }}"),
+    "slow-tests-timeout-under-the-measured-time": _set(["jobs", "graph-slow", "timeout-minutes"], 10),
 }
 
 
