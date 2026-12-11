@@ -16,7 +16,7 @@ from agentgraph.runners import job as job_mod
 from agentgraph.runners.job import JobRunner, LocalBackend, kill_orphan, record_path
 from agentgraph.runners.procs import ProcResult, pid_alive
 from agentgraph.runners.scripted import ScriptedRunner
-from tests.core.conftest import drive, records
+from tests.core.conftest import StepClock, drive, records
 
 from .conftest import inp
 
@@ -569,6 +569,8 @@ def test_a_job_is_recorded_not_isolated_unless_its_backends_identity_is_a_record
 
     def recorded(job: JobRunner) -> list:
         analyst = ScriptedRunner(lambda i: {"final": "ok"}, latency=(0, 0))
+        clock = StepClock()
+        clock.tick = 0.01  # time moves by each read, not by a loaded runner: a failed job's run still goes quiet
         orc = make_orc(
             [
                 Node("trainer", job, "", ["analyst"], workdir=str(workdir(tmp_path))),
@@ -576,6 +578,7 @@ def test_a_job_is_recorded_not_isolated_unless_its_backends_identity_is_a_record
             ],
             allow_full=True,
             max_attempts=1,
+            clock=clock,
         )
         row = drive(orc, "train", "trainer", timeout=30)
         return [r["job_isolation"] for r in records(orc, row["id"]) if r["agent"] == "trainer"]
