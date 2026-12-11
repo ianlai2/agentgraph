@@ -15,6 +15,8 @@ Exit code: 0 only if every mutant is killed and none is missing.
 from __future__ import annotations
 
 import argparse
+import json
+import math
 import os
 import shutil
 import subprocess
@@ -1888,6 +1890,32 @@ MUTANTS += [
         [("agentgraph/core/store.py", '    "messages": {"dead_at": "REAL"},  # when it died', "    # when it died")],
     ),
     Mutant(
+        "the-mutants-run-in-list-order",
+        "tests/test_prove_tests.py::test_mutants_run_longest_first_by_the_times_the_cache_recorded",
+        [("scripts/prove_tests.py", "        mutants = longest_first(mutants, times)\n", "        pass\n")],
+    ),
+    Mutant(
+        "the-mutant-times-are-not-kept",
+        "tests/test_prove_tests.py::test_mutants_run_longest_first_by_the_times_the_cache_recorded",
+        [("scripts/prove_tests.py", "        times.update({r.name: round(r.seconds, 1) for r in results})\n", "")],
+    ),
+    Mutant(
+        "a-mutant-run-gets-no-example-database",
+        "tests/test_prove_tests.py::test_each_mutant_run_keeps_its_own_hypothesis_examples",
+        [("scripts/prove_tests.py", '        env["AGENTGRAPH_EXAMPLE_DB"] = str(examples)\n', "        pass\n")],
+    ),
+    Mutant(
+        "the-machine-ignores-its-example-database",
+        "tests/test_prove_tests.py::test_the_mailbox_machine_uses_the_example_database_it_is_given",
+        [
+            (
+                "tests/core/test_mailbox_invariants.py",
+                "    database=DirectoryBasedExampleDatabase(_examples) if _examples else None,\n",
+                "    database=None,\n",
+            )
+        ],
+    ),
+    Mutant(
         "serve-ignores-the-run-wall-clock",
         "tests/cli/test_serve.py::test_serve_takes_a_run_wall_clock",
         [(CLI, "    limits.max_run_seconds = args.max_run_seconds\n", "")],
@@ -3194,8 +3222,11 @@ def _copy(src: Path) -> Path:
     return work
 
 
-def _pytest(work: Path, *tests: str) -> subprocess.CompletedProcess[str]:
+def _pytest(work: Path, *tests: str, examples: Path | None = None) -> subprocess.CompletedProcess[str]:
     env = {**os.environ, "PYTHONPATH": str(work), "PYTHONDONTWRITEBYTECODE": "1"}
+    env.pop("AGENTGRAPH_EXAMPLE_DB", None)
+    if examples is not None:  # speed item 2: the Hypothesis examples of this mutant's last run, replayed first
+        env["AGENTGRAPH_EXAMPLE_DB"] = str(examples)
     cmd = [sys.executable, "-m", "pytest", "-x", "-q", "-p", "no:cacheprovider", "--timeout=60", *tests]
     return subprocess.run(cmd, cwd=work, env=env, capture_output=True, text=True, timeout=600)
 
@@ -3214,20 +3245,21 @@ def _apply(work: Path, m: Mutant) -> str | None:
     return None
 
 
-def run_mutant(src: Path, m: Mutant) -> Result:
+def run_mutant(src: Path, m: Mutant, examples: Path | None = None) -> Result:
+    """Run one mutant; `examples` is the root of the per-mutant Hypothesis example databases, if cached."""
     t0 = time.monotonic()
-    r = _run_mutant(src, m)
+    r = _run_mutant(src, m, None if examples is None else examples / m.name)
     r.seconds = time.monotonic() - t0
     return r
 
 
-def _run_mutant(src: Path, m: Mutant) -> Result:
+def _run_mutant(src: Path, m: Mutant, examples: Path | None) -> Result:
     work = _copy(src)
     try:
         missing = _apply(work, m)
         if missing:
             return Result(m.name, "missing", missing)
-        proc = _pytest(work, m.test)
+        proc = _pytest(work, m.test, examples=examples)
         if proc.returncode == 0:
             return Result(m.name, "survived", f"{m.test} still passes")
         if proc.returncode in (1,):
@@ -3257,7 +3289,35 @@ def baseline(src: Path, mutants: list[Mutant]) -> Result:
         shutil.rmtree(work.parent, ignore_errors=True)
 
 
-def prove(mutants: list[Mutant], src: Path = GRAPH, jobs: int = 4) -> tuple[int, list[Result]]:
+def _times_file(cache: Path) -> Path:
+    return cache / f"times-{sys.platform}.json"
+
+
+def _read_times(cache: Path | None) -> dict[str, float]:
+    if cache is None:
+        return {}
+    try:
+        got = json.loads(_times_file(cache).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {k: float(v) for k, v in got.items() if isinstance(v, (int, float))} if isinstance(got, dict) else {}
+
+
+def longest_first(mutants: list[Mutant], times: dict[str, float]) -> list[Mutant]:
+    """Speed item 1: the slowest mutants start first, so none starts last and sets the step's wall time; one
+    with no recorded time goes first of all, as it may be the slowest. Ties keep the list's order."""
+    return sorted(mutants, key=lambda m: -times.get(m.name, math.inf))
+
+
+def prove(
+    mutants: list[Mutant], src: Path = GRAPH, jobs: int = 4, cache: Path | None = None
+) -> tuple[int, list[Result]]:
+    """Run `mutants`; with a `cache` directory, in the order its recorded times give, each with its own
+    Hypothesis examples kept there, and the times of this run written back."""
+    times = _read_times(cache)
+    if cache is not None:
+        mutants = longest_first(mutants, times)
+    examples = None if cache is None else cache / "examples"
     # One snapshot, taken before anything runs: every mutant is applied to the tree as it was when the run
     # started, whatever is edited meanwhile (C58).
     snap = _copy(src)
@@ -3266,9 +3326,13 @@ def prove(mutants: list[Mutant], src: Path = GRAPH, jobs: int = 4) -> tuple[int,
         if base.status != "ok":
             return 2, [base]
         with ThreadPoolExecutor(max_workers=jobs) as pool:
-            results = list(pool.map(lambda m: run_mutant(snap, m), mutants))
+            results = list(pool.map(lambda m: run_mutant(snap, m, examples), mutants))
     finally:
         shutil.rmtree(snap.parent, ignore_errors=True)
+    if cache is not None:
+        cache.mkdir(parents=True, exist_ok=True)
+        times.update({r.name: round(r.seconds, 1) for r in results})
+        _times_file(cache).write_text(json.dumps(times, indent=0, sort_keys=True), encoding="utf-8")
     bad = [r for r in results if r.status != "killed"]
     return (1 if bad else 0), results
 
@@ -3314,6 +3378,12 @@ def main(argv: list[str] | None = None) -> int:
         help="only the mutants for this platform's own code paths (the Windows CI leg; Linux proves the rest, C54)",
     )
     ap.add_argument("--changed", metavar="BASE", help="run every mutant of a file changed since BASE (git)")
+    ap.add_argument(
+        "--cache",
+        metavar="DIR",
+        type=Path,
+        help="keep each mutant's time (to run the longest first) and its Hypothesis examples here (CI caches it)",
+    )
     args = ap.parse_args(argv)
     here = "win32" if sys.platform == "win32" else "posix"
     only = args.only
@@ -3324,7 +3394,7 @@ def main(argv: list[str] | None = None) -> int:
             print("no mutant of a changed file runs on this platform")
             return 0
     chosen = choose(MUTANTS, here, only, args.platform_only)
-    code, results = prove(chosen, GRAPH, args.jobs)
+    code, results = prove(chosen, GRAPH, args.jobs, args.cache)
     for r in results:
         print(f"{r.status:9} {r.name:32} {r.detail}")
     counts = {s: sum(r.status == s for r in results) for s in ("killed", "survived", "missing", "error")}

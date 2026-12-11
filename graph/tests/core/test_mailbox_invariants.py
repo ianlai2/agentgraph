@@ -8,20 +8,24 @@ the spec delta after every step. Derandomized, so CI sees the same examples ever
 from __future__ import annotations
 
 import asyncio
+import os
 import shutil
 import tempfile
 from pathlib import Path
 
 import pytest
-from hypothesis import HealthCheck, settings
+from hypothesis import HealthCheck, seed, settings
 from hypothesis import event as _event
 from hypothesis import strategies as st
+from hypothesis.database import DirectoryBasedExampleDatabase
 from hypothesis.errors import InvalidArgument
 from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, precondition, rule
 
 from agentgraph.core import Node, Orchestrator, RunResult
 
 from .conftest import FnRunner, StepClock, act, fast_limits
+
+SEARCH_SEED = 0  # the machine's search; every `mbx-*` mutant is killed with it (checked when it changes)
 
 
 def event(label: str) -> None:
@@ -382,11 +386,16 @@ class Mailbox(RuleBasedStateMachine):
         assert live == 0
 
 
+# The search is pinned by a fixed seed, not `derandomize` (which forbids an example database). Speed item 2: a
+# mutant run names its own example database, so the failure found on its last run is replayed first; any other
+# run keeps none, so every run without one searches exactly the same way.
+_examples = os.environ.get("AGENTGRAPH_EXAMPLE_DB")
+seed(SEARCH_SEED)(Mailbox)
 Mailbox.TestCase.settings = settings(
     max_examples=200,
     stateful_step_count=40,
     deadline=None,
-    derandomize=True,
+    database=DirectoryBasedExampleDatabase(_examples) if _examples else None,
     suppress_health_check=[HealthCheck.too_slow],
 )
 TestMailboxInvariants = Mailbox.TestCase
@@ -425,8 +434,8 @@ def test_a_failure_after_the_run_is_cancelled_changes_nothing():
 
 
 def test_a_message_is_dead_only_after_its_last_attempt():
-    """Retried failures dead-letter on attempt MAX_ATTEMPTS, not one before (pinned: the derandomized search
-    depends on this file's source, so it may stop reaching a case after an unrelated edit)."""
+    """Retried failures dead-letter on attempt MAX_ATTEMPTS, not one before (pinned: the seeded search
+    may stop reaching a case when the machine's rules change)."""
     m = Mailbox()
     try:
         m.start("a")

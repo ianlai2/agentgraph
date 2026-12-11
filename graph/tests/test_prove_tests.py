@@ -2,7 +2,10 @@
 
 import ast
 import importlib.util
+import json
+import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -113,7 +116,7 @@ def test_every_mutant_runs_on_one_snapshot_taken_at_the_start(tmp_path, monkeypa
         seen.append(("baseline", (s / "a.py").read_text()))
         return prove_tests.Result("baseline", "ok")
 
-    def one(s, m):
+    def one(s, m, examples=None):
         (src / "a.py").write_text("edited")  # someone edits the tree mid-run
         seen.append((m.name, (s / "a.py").read_text()))
         return prove_tests.Result(m.name, "killed")
@@ -206,3 +209,67 @@ def test_a_change_is_proven_on_every_mutant_of_the_files_it_touches():
     assert pt.touching([a, b], {"agentgraph/core/x.py"}) == ["a"]
     assert pt.touching([a, b], {"tests/core/test_y.py"}) == ["b"]
     assert pt.touching([a, b], {"README.md"}) == []
+
+
+def test_mutants_run_longest_first_by_the_times_the_cache_recorded(tmp_path, monkeypatch):
+    """Steering's speed item 1: mutants ran in list order, so the slowest (130 s on Linux CI) could start
+    last and set the step's wall time. With a cache, each mutant's last time is kept per platform and the
+    longest run first; a mutant with no time yet goes first, as it may be the slowest. With no cache the
+    list order is kept."""
+    src = tmp_path / "graph"
+    src.mkdir()
+    (src / "a.py").write_text("one")
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    times = cache / f"times-{sys.platform}.json"
+    times.write_text(json.dumps({"quick": 1.0, "slow": 90.0, "gone": 7.0}))
+    took = {"quick": 2.0, "slow": 80.0, "new": 5.0}
+    order: list[str] = []
+
+    def one(s, m, examples=None):
+        order.append(m.name)
+        return prove_tests.Result(m.name, "killed", seconds=took[m.name])
+
+    monkeypatch.setattr(prove_tests, "baseline", lambda s, ms: prove_tests.Result("baseline", "ok"))
+    monkeypatch.setattr(prove_tests, "run_mutant", one)
+    mutants = [Mutant("quick", "t"), Mutant("slow", "t"), Mutant("new", "t")]
+    prove_tests.prove(mutants, src, jobs=1, cache=cache)
+    assert order == ["new", "slow", "quick"]
+    assert json.loads(times.read_text()) == {**took, "gone": 7.0}
+    order.clear()
+    prove_tests.prove(mutants, src, jobs=1)
+    assert order == ["quick", "slow", "new"]
+
+
+def test_each_mutant_run_keeps_its_own_hypothesis_examples(tmp_path, monkeypatch):
+    """Steering's speed item 2: the mailbox machine searched afresh for each `mbx-*` mutant's failure on
+    every run. With a cache each mutant's test run gets its own example database, so the failure Hypothesis
+    found last time is replayed first; the machine still runs, and a cold cache searches as before. One
+    database per mutant, as Hypothesis drops a saved example that no longer fails, which another mutant's
+    would not."""
+    src = tmp_path / "graph"
+    src.mkdir()
+    (src / "a.py").write_text("x = 1")
+    seen: list[str | None] = []
+
+    def run(cmd, cwd, env, **kw):
+        seen.append(env.get("AGENTGRAPH_EXAMPLE_DB"))
+        return subprocess.CompletedProcess(cmd, 1, "", "")
+
+    monkeypatch.setattr(prove_tests.subprocess, "run", run)
+    m = Mutant("mbx-x", "t", [("a.py", "x = 1", "x = 2")])
+    prove_tests.run_mutant(src, m, tmp_path / "examples")
+    prove_tests.run_mutant(src, m)
+    assert seen == [str(tmp_path / "examples" / "mbx-x"), None]
+
+
+def test_the_mailbox_machine_uses_the_example_database_it_is_given(tmp_path):
+    """The other half of speed item 2: the machine's settings take the database the mutant run names."""
+    code = (
+        "from tests.core import test_mailbox_invariants as t; "
+        "print(getattr(t.TestMailboxInvariants.settings.database, 'path', None))"
+    )
+    env = {**os.environ, "AGENTGRAPH_EXAMPLE_DB": str(tmp_path / "db")}
+    out = subprocess.run([sys.executable, "-c", code], cwd=GRAPH, env=env, capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr[-800:]
+    assert Path(out.stdout.strip()) == tmp_path / "db", out.stdout

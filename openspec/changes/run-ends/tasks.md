@@ -13,3 +13,8 @@ Each: a test seen failing first, the smallest change that passes, and a named mu
 ## 3. CI time
 
 - [x] 3.1 A measured proposal, no change: the Windows `graph` job and the mailbox machine copy, from a run's log.
+- [ ] 3.2 Longest mutants first: `prove_tests.py --cache DIR` keeps each mutant's last time per platform and starts the longest first (one with no time first of all); CI caches the directory.
+- [ ] 3.3 The mailbox machine's Hypothesis examples, one database per mutant in the same cache, replayed first; the machine's search pinned by a seed, as `derandomize` forbids a database.
+- [ ] 3.4 The Windows leg's slowest test files (`graph/scripts/slow_tests.txt`) run in a job of their own, `graph (windows-latest, slow tests)`, and the Windows `graph` job runs every other test; one list serves both, and a CI rule with mutants keeps both on Windows.
+- [ ] 3.5 Re-measure from that run and set each changed job's limit to about twice its measured time.
+
