@@ -77,3 +77,35 @@
   - The new gate-probe step piped its check into `tee`. The workflow sets no shell, so Actions runs `bash -e` without pipefail, and a failed check could not turn the step red. The check now writes to a file, and its exit status decides the step. Simulated here with the host gate standing in: exit 0 as written, exit 1 with a missing interpreter.
   - `gate_facts`' `cancelled` is now required, so a vendoring gate cannot leave its probe running past a cancel by omission (new mutant `gate-facts-may-leave-the-cancel-out`).
   - `prove_tests.py --changed origin/gate-isolation`: 316 of 316 killed.
+
+## 2026-12-11: gate wiring group 3 (3.1 to 3.4) and 2.7, test-first
+
+- Failing output first, one line each:
+  - 3.1: `ImportError: cannot import name 'gate_reason'` and `cannot import name 'gate_readiness'`.
+  - 3.3: notify's title lacked "(podman rootful)", and `gate_facts` had no `gate_reason` key.
+  - 3.2: the dry run printed no `gate:` line; `gate-status` was not a command.
+  - 2.7: `build_cache() got an unexpected keyword argument 'lockfile'`; `gate-cache` was not a command.
+  - 3.4: the identity already normalised the cache path (`<cache>`). The new test pins two caches from one lockfile to one identity, with its own mutant.
+- Done:
+  - One function says why: `orchestrator.gate_reason` (no entry, and which fields the nearest entry differs in; the kernel rule) under `sandbox.why_not_isolated` (host sandbox, not Linux, podman missing, podman rootful, then the cache).
+    - A property test checks the reason is None exactly when `gate_isolated` says the gate is isolated.
+  - `gate_facts` records `gate_reason`. The gate's report carries `isolation: not isolated (<reason>)`.
+    - The orchestrator logs a `gate_not_isolated` event with the reason. The human's question, notify's notice and the console (which shows the question and the event) carry it.
+    - The stored `gate_result` keeps its fixed words. agentic-starter reads none of these fields outside its vendored copy.
+  - `graph --dry-run start` gives each verifier's readiness (text and `--json`). `graph gate-status` gives this machine's. A scripted podman logs every call, and the test shows only the identity's questions were asked.
+  - The cache command and its place check (design D2b, "As built").
+    - An earlier test kept its cache beside its database, so inside the state directory. It now uses a state directory of its own.
+- Mutants:
+  - 28 new at first, each killed with `--only`.
+  - Five old anchors moved with the code: `a-dirty-kernel-probe-counts`, `the-podman-choice-builds-a-host-gate`, `a-missing-kernel-probe-counts-clean`, and both `gate-output-shown-unlabelled` mutants.
+- Watch out:
+  - The dry-run and place tests use a POSIX scripted podman and a directory link, so they skip on Windows (declared).
+  - The Windows leg runs the "not Linux" and "host sandbox" reasons through `test_a_gate_on_windows_or_macos_reads_not_linux`.
+- Fixed before committing, from a review of the uncommitted work:
+  - The lockfile was optional, and a record naming none covered every checkout. It is now required, and such a record covers nothing.
+  - The place check knew only the repository the command runs in. It now also covers every agent's workdir repository and its worktrees, and a cache that holds a place. A git error refuses.
+  - `--dry-run gate-cache build` built for real; it now builds nothing. A missing engine is a CLI error, not a traceback.
+  - Each was failing first (`DID NOT RAISE SystemExit`; a cache holding the state directory accepted; an empty record covering), and each has a mutant. 35 group-3 mutants in all.
+  - What the cache's integrity rests on is now written in design D2b.
+- Next: group 4 (the required end-to-end job with its two leaking variants, the docs, the migration note), then stop for the second review.
+- Before the push: `prove_tests.py --changed origin/gate-isolation`: 364 of 364 killed. The full suite with `--strict-skips` passes.

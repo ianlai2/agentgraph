@@ -108,6 +108,38 @@ def gate_isolated(key: object, kernel: object, probe: object) -> bool:
     return not kernel_unseen(key, kernel) or probe == KERNEL_PROBE_CLEAN
 
 
+NO_ENTRY = "no entry for this identity"
+GATE_NOT_ISOLATED_EVENT = "gate_not_isolated"  # its detail: the verifier's one fixed reason (D3)
+_KEY_FIELDS = ("backend", "version", "OS", "image", "flags")  # an entry's key, in order
+NO_PROBE = "not run (no probe)"  # what `gate_facts` records when no probe is wired
+
+
+def gate_reason(key: object, kernel: object, probe: object, probe_wired: bool) -> str | None:
+    """Gate wiring D3: why a gate is not isolated, in fixed words, from what `gate_isolated` reads: its
+    identity's key, its kernel release and its probe's result (None: not run yet). None exactly when the
+    gate counts as isolated, a wired probe not yet run counting as clean (the dry run's view). The
+    machine's own reasons (host sandbox, not Linux, podman missing or rootful, a cache that does not cover
+    the checkout) are the sandbox's to give (`sandbox.gate_readiness`)."""
+    if _entry(key) is None:
+        if not ISOLATED_GATES:
+            return f"{NO_ENTRY}: none is recorded"
+        parts = str(key).split(" | ")
+
+        def differs(e: GateEntry) -> list[str]:
+            return [f for f, a, b in zip(_KEY_FIELDS, parts, e.key.split(" | "), strict=False) if a != b]
+
+        nearest = min(sorted(ISOLATED_GATES, key=lambda e: e.key), key=lambda e: len(differs(e)))
+        return f"{NO_ENTRY} (the nearest entry differs in {', '.join(differs(nearest)) or 'a substituted engine'})"
+    if not kernel_unseen(key, kernel):
+        return None
+    release = kernel if isinstance(kernel, str) and kernel else "unknown"
+    if probe == NO_PROBE or (probe is None and not probe_wired):
+        return f"kernel {release} not covered and no probe wired"
+    if probe is None or probe == KERNEL_PROBE_CLEAN:
+        return None
+    return f"kernel {release} not covered: its probe was {probe}"
+
+
 GATE_ISOLATED_PASS = "pass (isolated)"
 GATE_NOT_ISOLATED = "inconclusive (gate not isolated)"
 GATE_DOGFOOD = "inconclusive (gate not isolated), accepted for dogfood"
@@ -549,6 +581,8 @@ class Orchestrator:
         )
         if meta.get("gate_kernel_probe") == "fail":  # gate wiring D2: the sandbox leaks on this kernel
             self.store.log(run_id, node.name, "gate_probe_failed", str(meta.get("gate_probe_reached") or ""))
+        if meta.get("gate_result") in (GATE_NOT_ISOLATED, GATE_DOGFOOD) and meta.get("gate_reason"):
+            self.store.log(run_id, node.name, GATE_NOT_ISOLATED_EVENT, str(meta["gate_reason"]))  # gate wiring D3
         if stopping and outcome != "ok":  # the messages keep their lease and are retried after a restart
             raise asyncio.CancelledError
         try:
@@ -768,6 +802,14 @@ class Orchestrator:
             ident if isinstance(ident, str) and gate_isolated(ident, meta.get("job_kernel"), None) else JOB_NOT_ISOLATED
         )
 
+    def _why_not_isolated(self, run_id: str) -> str:
+        """The latest reason a verifier gave for its gate not being isolated, as " (<reason>)", or ""."""
+        row = self.store.db.execute(
+            "SELECT detail FROM events WHERE run_id=? AND kind=? ORDER BY id DESC LIMIT 1",
+            (run_id, GATE_NOT_ISOLATED_EVENT),
+        ).fetchone()
+        return f" ({row['detail']})" if row and row["detail"] else ""
+
     def _latest_gate(self, run_id: str, verifiers: list[Node]) -> str | None:
         names = [v.name for v in verifiers]
         row = self.records.db.execute(
@@ -788,7 +830,8 @@ class Orchestrator:
             "the kernel probe on its test gate's sandbox reached a canary (see the gate_probe_failed event), so the "
             "test command did not run and nothing in this commit was tested"
             if self._latest_gate(run_id, verifiers) == GATE_PROBE_FAILED
-            else f"its test gate is not isolated, so the pass counts only as {GATE_NOT_ISOLATED!r}"
+            else f"its test gate is not isolated{self._why_not_isolated(run_id)}, so the pass counts only as "
+            f"{GATE_NOT_ISOLATED!r}"
         )
         question = (
             f"The verifier's verdict on this run is pass, but {why}. Accept the run (`graph accept {run_id}`) or "

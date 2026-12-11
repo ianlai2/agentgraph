@@ -1,5 +1,14 @@
 """5.1 start, ping, pause, resume, cancel: exit codes, --db / AGENTGRAPH_DB, --graph."""
 
+import json
+import os
+import sys
+from typing import Any
+
+import pytest
+
+from tests.runners.test_sandbox import _fake_podman
+
 from .conftest import graph_cli, rows
 
 
@@ -99,7 +108,7 @@ def test_the_gate_backend_is_chosen_by_flag_or_environment_and_handed_to_a_graph
     before anything runs."""
     cache = tmp_path / "cache"
     cache.mkdir()
-    db = tmp_path / "m.db"
+    db = tmp_path / "state" / "m.db"  # the cache lives outside the state directory (2.7)
     gated = ("--graph", "tests.cli.graphs:gated_graph", "--goal", "g", "--entry", "planner")
 
     def said(*extra, env=None):
@@ -137,4 +146,39 @@ def test_an_explicit_podman_choice_with_a_graph_that_takes_no_gate_is_refused(tm
         for flag, env in ((("--gate-backend", "podman"), None), ((), {"AGENTGRAPH_GATE_BACKEND": "podman"})):
             p = graph_cli(cmd, *plain, *extra, *flag, db=db, env=env)
             assert p.returncode != 0 and why in p.stderr, (cmd, p.stderr)
+    assert not db.exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the scripted podman is a POSIX shell script")
+def test_the_dry_run_and_gate_status_say_why_each_gate_is_not_isolated_and_start_no_container(tmp_path):
+    """Gate wiring 3.2: `--dry-run start` gives each verifier's gate readiness (text and `--json`), and
+    `graph gate-status` this machine's; neither starts a container (the scripted podman logs every call)."""
+    log = _fake_podman(tmp_path)
+    env = {"PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}"}
+    db = tmp_path / "m.db"
+    toy = ("--graph", "tests.cli.graphs:verified_graph", "--goal", "g", "--entry", "coordinator")
+    flags = ("--allow-full", "--allow-same-vendor")
+    none = "no entry for this identity: none is recorded"
+
+    def dry(*extra, as_json=False) -> Any:
+        p = graph_cli("--dry-run", "start", *toy, *flags, *extra, *(("--json",) if as_json else ()), db=db, env=env)
+        assert p.returncode == 0, p.stderr
+        return json.loads(p.stdout) if as_json else p.stdout
+
+    assert "  verifier: " in dry() and "    gate: not isolated (host sandbox)\n" in dry(), dry()
+    text = dry("--gate-backend", "podman")
+    assert f"    gate: not isolated ({none})\n" in text, text
+    assert text.count("    gate:") == 1, text  # only the verifier runs a gate
+    agents = {a["agent"]: a for a in dry("--gate-backend", "podman", as_json=True)["agents"]}
+    gate = agents["verifier"]["gate"]
+    assert (gate["reason"], gate["entry"], gate["probe_wired"]) == (none, False, True), gate
+    assert gate["identity"].startswith("podman-rootless | "), gate
+    assert "gate" not in agents["coordinator"], agents
+    for argv, said in ((("gate-status",), "host sandbox"), (("gate-status", "--gate-backend", "podman"), none)):
+        p = graph_cli(*argv, db=db, env=env)
+        assert p.returncode == 0 and f"gate: not isolated ({said})\n" in p.stdout, (p.stdout, p.stderr)
+    p = graph_cli("gate-status", "--gate-backend", "podman", "--json", db=db, env=env)
+    assert p.returncode == 0 and json.loads(p.stdout)["reason"] == none, p.stdout
+    asked = {line.split()[0] for line in log.read_text().splitlines()}
+    assert asked <= {"version", "info", "image"}, asked  # the identity's questions, never a container
     assert not db.exists()

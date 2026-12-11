@@ -831,12 +831,14 @@ def test_gate_facts_is_the_one_writer_of_a_gates_isolation_facts(repo, monkeypat
         "gate_kernel": "seen",
         "gate_kernel_probe": None,
         "gate_probe_reached": None,
+        "gate_reason": "not Linux",
     }
     assert gate_facts(_KernelBox("unseen"), repo, probe(("fail", ["read:token"], [])), never) == {
         "gate_isolation": key,
         "gate_kernel": "unseen",
         "gate_kernel_probe": "fail",
         "gate_probe_reached": "read:token",
+        "gate_reason": "not Linux",
     }
     assert gate_facts(_KernelBox("unseen"), repo, None, never)["gate_kernel_probe"] == "not run (no probe)"
     uncovered = _KernelBox("unseen")
@@ -846,8 +848,15 @@ def test_gate_facts_is_the_one_writer_of_a_gates_isolation_facts(repo, monkeypat
         "gate_kernel": "unseen",
         "gate_kernel_probe": None,
         "gate_probe_reached": None,
+        "gate_reason": "not Linux",
     }
-    written = {"gate_isolation": "w", "gate_kernel": "k", "gate_kernel_probe": "clean", "gate_probe_reached": None}
+    written = {
+        "gate_isolation": "w",
+        "gate_kernel": "k",
+        "gate_kernel_probe": "clean",
+        "gate_probe_reached": None,
+        "gate_reason": "w's",
+    }
     calls = []
 
     def spy(sandbox, checkout, probe, cancelled):
@@ -1091,3 +1100,44 @@ def test_a_cancelled_run_or_a_lost_lease_stops_the_kernel_probe_and_leaves_no_de
     assert ended[-1].cancelled and not ended[-1].timed_out, ended
     assert box.calls == [], "the test command ran after the lease was lost"
     assert wait_gone(grandchild(pids)), "the probe's grandchild survived the lost lease"
+
+
+def test_the_gate_records_and_reports_the_one_reason_it_is_not_isolated(repo, monkeypatch):
+    """Gate wiring 3.3, D3: `gate_facts` gives the gate's one fixed reason (`gate_reason`, None when it is
+    isolated), the verifier records it, and the `gate` report shown to the verifier carries it."""
+    from agentgraph.core import orchestrator
+    from agentgraph.core.orchestrator import GateEntry
+    from agentgraph.runners.sandbox import Identity
+
+    class Linux(_Box):
+        def identity(self):
+            return Identity("box", "1", "Linux", "image", "flags", kernel="6.1")
+
+    entry = GateEntry("box", "1", "Linux", "image", "flags", "p", "1", "0" * 40, kernels=("6.1",))
+    sha = git(repo, "rev-parse", "HEAD")
+    seen = []
+
+    class Spy(Inner):
+        def run(self, inp, ctx):
+            seen.append(inp.artifacts[GATE])
+            return super().run(inp, ctx)
+
+    def gate(box):
+        return (
+            VerifierHandoff(Spy(), ["true"], change_id="main", sandbox=box)
+            .run(
+                inp({HANDOFF: json.dumps({"branch": "main", "sha": sha})}),
+                RunContext("r1", "ver", 1, str(repo), state_dir=str(repo.parent / "state")),
+            )
+            .meta["gate_reason"]
+        )
+
+    assert gate(_Box(True)) == "not Linux"
+    assert gate(Linux(True)) == "no entry for this identity: none is recorded"
+    monkeypatch.setattr(orchestrator, "ISOLATED_GATES", frozenset({entry}))
+    assert gate(Linux(False)) == "the cache does not cover this checkout"
+    assert gate(Linux(True)) is None
+    assert [line for line in seen[-2].splitlines() if line.startswith("isolation:")] == [
+        "isolation: not isolated (the cache does not cover this checkout)"
+    ], seen[-2]
+    assert not [line for line in seen[-1].splitlines() if line.startswith("isolation:")], seen[-1]

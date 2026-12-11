@@ -1780,7 +1780,7 @@ MUTANTS += [
     Mutant(
         "the-cache-does-not-record-its-requirements",
         "tests/runners/test_sandbox.py::test_a_cache_counts_only_if_it_holds_the_bases_requirements",
-        [(SANDBOX_, '    " && cp /in/requirements.txt /deps/requirements.txt"', '    ""')],
+        [(SANDBOX_, '    " && cp /in/requirements.txt /in/lockfile /in/base.lock /deps/"', '    ""')],
     ),
     # C88's class in the podman gate: both cleanup steps run, and a failed removal is an error
     Mutant(
@@ -1833,7 +1833,13 @@ MUTANTS += [
     Mutant(  # the kernel rule: a probe that ran counts, whatever it found
         "a-dirty-kernel-probe-counts",
         "tests/core/test_gate_isolation.py::test_an_entry_covers_a_kernel_by_its_evidence_or_by_a_clean_probe_in_the_same_job",
-        [(ORC, "or probe == KERNEL_PROBE_CLEAN", "or probe is not None")],
+        [
+            (
+                ORC,
+                "kernel_unseen(key, kernel) or probe == KERNEL_PROBE_CLEAN",
+                "kernel_unseen(key, kernel) or probe is not None",
+            )
+        ],
     ),
     Mutant(  # the kernel rule: a clean probe or a seen release stands in for the identity
         "a-covered-kernel-skips-the-identity-match",
@@ -1981,8 +1987,8 @@ MUTANTS += [
         [
             (
                 SANDBOX_,
-                'return PodmanSandbox(cache=self.cache) if self.backend == "podman" else',
-                "return HostSandbox() if True else",
+                '        if self.backend != "podman":\n            return HostSandbox()\n',
+                "        return HostSandbox()\n",
             )
         ],
     ),
@@ -2277,7 +2283,7 @@ MUTANTS += [
     Mutant(  # the kernel rule: a verifier with no probe wired reports a clean one
         "a-missing-kernel-probe-counts-clean",
         "tests/runners/test_handoff.py::test_on_a_kernel_no_clean_probe_covered_the_probe_runs_first_in_the_same_job",
-        [(HANDOFF_, 'return "not run (no probe)"', 'return "clean"')],
+        [(HANDOFF_, "        return NO_PROBE, None", '        return "clean", None')],
     ),
     Mutant(  # the kernel rule: the agent's runner claims its kernel was probed clean
         "the-agents-runner-can-claim-a-clean-kernel-probe",
@@ -2926,7 +2932,11 @@ MUTANTS += [
         "gate-output-shown-unlabelled",
         "tests/runners/test_handoff.py::test_the_gate_output_reaches_the_verifier_as_data_with_the_exit_code_from_code",
         [
-            ("agentgraph/runners/handoff.py", "nexit {code}\\n{GATE_OUTPUT_LABEL}\\n{redact", "nexit {code}\\n{redact"),
+            (
+                "agentgraph/runners/handoff.py",
+                "nexit {code}\\n{why}{GATE_OUTPUT_LABEL}\\n{redact",
+                "nexit {code}\\n{why}{redact",
+            ),
             ("agentgraph/runners/handoff.py", "checked out in your workdir.{said}", "checked out in your workdir."),
         ],
     ),
@@ -4054,7 +4064,11 @@ MUTANTS += [
         "gate-output-shown-unlabelled-on-windows",
         "tests/runners/test_handoff.py::test_the_gate_output_reaches_the_verifier_as_data_with_the_exit_code_from_code",
         [
-            ("agentgraph/runners/handoff.py", "nexit {code}\\n{GATE_OUTPUT_LABEL}\\n{redact", "nexit {code}\\n{redact"),
+            (
+                "agentgraph/runners/handoff.py",
+                "nexit {code}\\n{why}{GATE_OUTPUT_LABEL}\\n{redact",
+                "nexit {code}\\n{why}{redact",
+            ),
             ("agentgraph/runners/handoff.py", "checked out in your workdir.{said}", "checked out in your workdir."),
         ],
         platform="win32",
@@ -4227,6 +4241,357 @@ MUTANTS += [
                 "    pass",
             )
         ],
+        platform="posix",
+    ),
+]
+
+
+MUTANTS += [  # gate wiring group 3 (3.1-3.4) and 2.7: saying why a gate is not isolated, and the cache
+    Mutant(
+        "no-entry-recorded-gives-no-reason",
+        "tests/core/test_gate_isolation.py::test_the_reason_a_gate_is_not_isolated_is_none_exactly_when_it_is",
+        [
+            (ORC, '            return f"{NO_ENTRY}: none is recorded"', "            return None"),
+        ],
+    ),
+    Mutant(
+        "the-nearest-entrys-difference-is-not-named",
+        "tests/core/test_gate_isolation.py::test_the_reason_a_gate_is_not_isolated_is_none_exactly_when_it_is",
+        [
+            (
+                ORC,
+                "return f\"{NO_ENTRY} (the nearest entry differs in {', '.join(differs(nearest)) or 'a substituted engine'})\"",
+                'return f"{NO_ENTRY}: none is recorded"',
+            ),
+        ],
+    ),
+    Mutant(
+        "a-covered-kernel-is-given-a-reason",
+        "tests/core/test_gate_isolation.py::test_the_reason_a_gate_is_not_isolated_is_none_exactly_when_it_is",
+        [
+            (
+                ORC,
+                "    if not kernel_unseen(key, kernel):\n        return None\n    release =",
+                '    if not kernel_unseen(key, kernel):\n        return "kernel covered"\n    release =',
+            ),
+        ],
+    ),
+    Mutant(
+        "no-probe-wired-reads-as-clean",
+        "tests/core/test_gate_isolation.py::test_the_reason_a_gate_is_not_isolated_is_none_exactly_when_it_is",
+        [
+            (ORC, "    if probe == NO_PROBE or (probe is None and not probe_wired):", "    if probe == NO_PROBE:"),
+        ],
+    ),
+    Mutant(
+        "a-probe-that-was-not-clean-gives-no-reason",
+        "tests/core/test_gate_isolation.py::test_the_reason_a_gate_is_not_isolated_is_none_exactly_when_it_is",
+        [
+            (ORC, '    return f"kernel {release} not covered: its probe was {probe}"', "    return None"),
+        ],
+    ),
+    Mutant(
+        "the-gate-reason-is-not-logged",
+        "tests/core/test_gate_isolation.py::test_a_gate_not_isolated_says_why_in_an_event_and_in_the_humans_question",
+        [
+            (
+                ORC,
+                '        if meta.get("gate_result") in (GATE_NOT_ISOLATED, GATE_DOGFOOD) and meta.get("gate_reason"):',
+                "        if False:",
+            ),
+        ],
+    ),
+    Mutant(
+        "the-humans-question-omits-the-gate-reason",
+        "tests/core/test_gate_isolation.py::test_a_gate_not_isolated_says_why_in_an_event_and_in_the_humans_question",
+        [
+            (
+                ORC,
+                'else f"its test gate is not isolated{self._why_not_isolated(run_id)}, so the pass counts only as "',
+                'else f"its test gate is not isolated, so the pass counts only as "',
+            ),
+        ],
+    ),
+    Mutant(
+        "notify-omits-the-gate-reason",
+        "tests/test_notify.py::test_an_accepted_run_says_why_its_gate_was_not_isolated",
+        [
+            (NOTIFY, 'kind += f" ({why[\'detail\']})" if why and why["detail"] else ""', 'kind += ""'),
+        ],
+    ),
+    Mutant(
+        "a-host-gate-gives-no-reason",
+        "tests/runners/test_sandbox.py::test_a_gate_on_windows_or_macos_reads_not_linux",
+        [
+            (SANDBOX_, "        return HOST_SANDBOX\n", "        return None\n"),
+        ],
+    ),
+    Mutant(
+        "a-gate-off-linux-is-not-named",
+        "tests/runners/test_sandbox.py::test_a_gate_on_windows_or_macos_reads_not_linux",
+        [
+            (SANDBOX_, "        return NOT_LINUX\n", "        pass\n"),
+        ],
+    ),
+    Mutant(
+        "a-missing-podman-is-not-named",
+        "tests/runners/test_sandbox.py::test_gate_readiness_names_the_one_reason_a_gate_is_not_isolated_here",
+        [
+            (SANDBOX_, "        return PODMAN_MISSING\n", "        pass\n"),
+        ],
+        platform="posix",
+    ),
+    Mutant(
+        "a-rootful-podman-is-not-named",
+        "tests/runners/test_sandbox.py::test_gate_readiness_names_the_one_reason_a_gate_is_not_isolated_here",
+        [
+            (SANDBOX_, "        return PODMAN_ROOTFUL\n", "        pass\n"),
+        ],
+        platform="posix",
+    ),
+    Mutant(
+        "a-cache-that-does-not-cover-is-not-named",
+        "tests/runners/test_sandbox.py::test_gate_readiness_names_the_one_reason_a_gate_is_not_isolated_here",
+        [
+            (SANDBOX_, "    return NOT_COVERED if covered is False else reason", "    return reason"),
+        ],
+        platform="posix",
+    ),
+    Mutant(
+        "no-engine-on-path-is-an-error",
+        "tests/runners/test_sandbox.py::test_gate_readiness_names_the_one_reason_a_gate_is_not_isolated_here",
+        [
+            (
+                SANDBOX_,
+                '    except FileNotFoundError:  # no engine on PATH: the identity reads "podman-missing" (gate wiring 3.1)\n        return 127, ""',
+                '    except FileNotFoundError:  # no engine on PATH: the identity reads "podman-missing" (gate wiring 3.1)\n        raise',
+            ),
+        ],
+        platform="posix",
+    ),
+    Mutant(
+        "readiness-starts-a-container",
+        "tests/runners/test_sandbox.py::test_gate_readiness_names_the_one_reason_a_gate_is_not_isolated_here",
+        [
+            (
+                SANDBOX_,
+                "    ident = sandbox.identity()\n    covered = sandbox.covers(checkout) if checkout is not None else None",
+                '    try:\n        sandbox.run(["true"], Path(tempfile.mkdtemp()), timeout=30, cap=1, cancelled=lambda: False)\n    except Exception:\n        pass\n    ident = sandbox.identity()\n    covered = sandbox.covers(checkout) if checkout is not None else None',
+            ),
+        ],
+        platform="posix",
+    ),
+    Mutant(
+        "gate-status-starts-a-container",
+        "tests/cli/test_commands.py::test_the_dry_run_and_gate_status_say_why_each_gate_is_not_isolated_and_start_no_container",
+        [
+            (
+                CLI,
+                "    choice, _ = gate_choice(args)\n    ready = dataclasses.asdict(gate_readiness(choice))",
+                '    choice, _ = gate_choice(args)\n    with contextlib.suppress(Exception):\n        choice.sandbox().run(["true"], Path(__file__).parent / "console", timeout=30, cap=1, cancelled=lambda: False)\n    ready = dataclasses.asdict(gate_readiness(choice))',
+            ),
+        ],
+        platform="posix",
+    ),
+    Mutant(
+        "the-dry-run-omits-the-gate",
+        "tests/cli/test_commands.py::test_the_dry_run_and_gate_status_say_why_each_gate_is_not_isolated_and_start_no_container",
+        [
+            (
+                CLI,
+                '            item["gate"] = gate_readiness_of(verifier.sandbox, verifier.kernel_probe)  # gate wiring 3.2',
+                "            pass",
+            ),
+        ],
+        platform="posix",
+    ),
+    Mutant(
+        "gate-facts-drops-the-gate-reason",
+        "tests/runners/test_handoff.py::test_the_gate_records_and_reports_the_one_reason_it_is_not_isolated",
+        [
+            (
+                HANDOFF_,
+                '        "gate_reason": why_not_isolated(sandbox, ident, isolation is not None, result, probe is not None),',
+                '        "gate_reason": None,',
+            ),
+        ],
+    ),
+    Mutant(
+        "the-gate-report-omits-the-reason",
+        "tests/runners/test_handoff.py::test_the_gate_records_and_reports_the_one_reason_it_is_not_isolated",
+        [
+            (
+                HANDOFF_,
+                '        why = f"isolation: not isolated ({facts[\'gate_reason\']})\\n" if facts["gate_reason"] else ""  # D3',
+                '        why = ""',
+            ),
+        ],
+    ),
+    Mutant(
+        "two-caches-give-two-identities",
+        "tests/runners/test_sandbox.py::test_two_caches_built_from_one_lockfile_give_one_identity",
+        [
+            (
+                SANDBOX_,
+                'template = [a.replace(str(self.cache), "<cache>") for a in template]',
+                "template = list(template)",
+            ),
+        ],
+    ),
+    Mutant(
+        "the-cache-records-no-lockfile",
+        "tests/runners/test_sandbox.py::test_the_cache_records_the_base_lockfile_and_a_differing_checkout_is_not_covered",
+        [
+            (
+                SANDBOX_,
+                '    " && cp /in/requirements.txt /in/lockfile /in/base.lock /deps/"',
+                '    " && cp /in/requirements.txt /deps/"',
+            ),
+        ],
+    ),
+    Mutant(
+        "the-gate-choice-reads-no-cache-record",
+        "tests/runners/test_sandbox.py::test_the_cache_records_the_base_lockfile_and_a_differing_checkout_is_not_covered",
+        [
+            (
+                SANDBOX_,
+                "        return PodmanSandbox(cache=self.cache, **cache_record(self.cache)) if self.cache else PodmanSandbox()",
+                "        return PodmanSandbox(cache=self.cache) if self.cache else PodmanSandbox()",
+            ),
+        ],
+    ),
+    Mutant(
+        "a-differing-lockfile-is-covered",
+        "tests/runners/test_sandbox.py::test_the_cache_records_the_base_lockfile_and_a_differing_checkout_is_not_covered",
+        [
+            (
+                SANDBOX_,
+                "            return (checkout / self.lockfile).read_bytes() == self.base_lock",
+                "            return True",
+            ),
+        ],
+    ),
+    Mutant(
+        "gate-cache-build-reads-the-working-tree",
+        "tests/cli/test_gate_cache.py::test_gate_cache_build_reads_the_bases_files_never_the_working_tree",
+        [
+            (
+                CLI,
+                "        reqs = sandbox.base_file(repo, args.base, args.requirements)",
+                "        reqs = (repo / args.requirements).read_bytes()",
+            ),
+        ],
+    ),
+    Mutant(
+        "a-cache-anywhere-is-accepted",
+        "tests/cli/test_gate_cache.py::test_a_gate_cache_inside_the_repository_a_worktree_or_the_state_directory_is_refused_through_a_link_too",
+        [
+            (
+                CLI,
+                "    for what, place in places:\n        place = place.resolve()\n",
+                "    for what, place in []:\n        place = place.resolve()\n",
+            ),
+        ],
+        platform="posix",
+    ),
+    Mutant(
+        "the-cache-check-follows-no-link",
+        "tests/cli/test_gate_cache.py::test_a_gate_cache_inside_the_repository_a_worktree_or_the_state_directory_is_refused_through_a_link_too",
+        [
+            (
+                CLI,
+                '        choice = GateChoice(backend or "host", Path(cache).resolve() if cache else None)',
+                '        choice = GateChoice(backend or "host", Path(cache).absolute() if cache else None)',
+            ),
+            (CLI, "    out = Path(args.dir).resolve()", "    out = Path(args.dir).absolute()"),
+            (CLI, "    where = cache.resolve()", "    where = cache.absolute()"),
+        ],
+        platform="posix",
+    ),
+    Mutant(
+        "a-worktree-is-not-a-place-the-cache-is-refused",
+        "tests/cli/test_gate_cache.py::test_a_gate_cache_inside_the_repository_a_worktree_or_the_state_directory_is_refused_through_a_link_too",
+        [
+            (
+                CLI,
+                '    return [("the repository", repo)] + [("a worktree", w) for w in worktrees]',
+                '    return [("the repository", repo)]',
+            ),
+        ],
+        platform="posix",
+    ),
+    Mutant(
+        "the-state-directory-is-not-a-place-the-cache-is-refused",
+        "tests/cli/test_gate_cache.py::test_a_gate_cache_inside_the_repository_a_worktree_or_the_state_directory_is_refused_through_a_link_too",
+        [
+            (
+                CLI,
+                '    places = [("the state directory", Path(db_path(args)).parent), *_repo_places(Path.cwd())]',
+                "    places = [*_repo_places(Path.cwd())]",
+            ),
+        ],
+        platform="posix",
+    ),
+    Mutant(
+        "a-record-that-names-no-lockfile-covers",
+        "tests/runners/test_sandbox.py::test_the_cache_records_the_base_lockfile_and_a_differing_checkout_is_not_covered",
+        [
+            (
+                SANDBOX_,
+                '    if not path:  # a record that names no lockfile would cover every checkout\n        return {"requirements": None}\n',
+                '    if not path:\n        return {"requirements": reqs}\n',
+            )
+        ],
+    ),
+    Mutant(
+        "the-cache-may-be-built-without-a-lockfile",
+        "tests/cli/test_gate_cache.py::test_gate_cache_build_reads_the_bases_files_never_the_working_tree",
+        [(CLI, '"--lockfile", required=True,', '"--lockfile", required=False,')],
+    ),
+    Mutant(
+        "a-dry-run-builds-the-cache",
+        "tests/cli/test_gate_cache.py::test_gate_cache_build_reads_the_bases_files_never_the_working_tree",
+        [
+            (
+                CLI,
+                '    if getattr(args, "dry_run", False):\n        print(f"dry run: would build',
+                '    if False:\n        print(f"dry run: would build',
+            )
+        ],
+    ),
+    Mutant(
+        "no-engine-is-a-traceback",
+        "tests/cli/test_gate_cache.py::test_gate_cache_build_reads_the_bases_files_never_the_working_tree",
+        [
+            (
+                CLI,
+                "    except (OSError, RunnerError) as e:  # no podman, say",
+                "    except RunnerError as e:  # no podman, say",
+            )
+        ],
+    ),
+    Mutant(
+        "a-cache-holding-a-place-is-accepted",
+        "tests/cli/test_gate_cache.py::test_a_gate_cache_inside_the_repository_a_worktree_or_the_state_directory_is_refused_through_a_link_too",
+        [(CLI, "        if where in place.parents:", "        if False:")],
+        platform="posix",
+    ),
+    Mutant(
+        "an-agents-repository-is-not-a-place",
+        "tests/cli/test_gate_cache.py::test_a_gate_cache_inside_the_repository_a_worktree_or_the_state_directory_is_refused_through_a_link_too",
+        [
+            (
+                CLI,
+                "        refuse_a_cache_inside(choice.cache, args, [n.workdir for n in nodes if n.workdir])",
+                "        pass",
+            )
+        ],
+        platform="posix",
+    ),
+    Mutant(
+        "a-git-error-skips-the-cache-check",
+        "tests/cli/test_gate_cache.py::test_a_gate_cache_inside_the_repository_a_worktree_or_the_state_directory_is_refused_through_a_link_too",
+        [(CLI, '        if "not a git repository" in res.stderr:', "        if True:")],
         platform="posix",
     ),
 ]

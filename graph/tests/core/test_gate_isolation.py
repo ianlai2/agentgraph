@@ -8,8 +8,11 @@ test gate ends `ungated`, never `done`.
 """
 
 import json
+from typing import Any
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from agentgraph.core import Control, Limits, Node, RunResult
 from agentgraph.core.orchestrator import (
@@ -274,3 +277,90 @@ def test_a_gate_whose_kernel_probe_reached_a_canary_waits_for_the_human_saying_n
         assert [tuple(e) for e in events] == [("v", "read:mailbox, signal:host")]
         (ask,) = asks(orc, row["id"])
         assert "test command did not run" in ask and "passed" not in ask, ask
+
+
+_FIELDS = ("backend", "version", "OS", "image", "flags")
+
+
+@settings(max_examples=600, deadline=None, derandomize=True)
+@given(
+    differ=st.sets(st.sampled_from(_FIELDS)),
+    substituted=st.booleans(),
+    kernel=st.sampled_from(["6.1-a", "6.2-b", ""]),
+    probe=st.sampled_from([None, "clean", "fail", "inconclusive", "not run (no probe)"]),
+    wired=st.booleans(),
+    entries=st.integers(0, 2),
+)
+def test_the_reason_a_gate_is_not_isolated_is_none_exactly_when_it_is(
+    differ, substituted, kernel, probe, wired, entries
+):
+    """Gate wiring 3.1, D3: one function says why a gate is not isolated, from the identity, the kernel release
+    and the probe, in fixed words: no entry (and which fields differ from the nearest one, or that none is
+    recorded), or a kernel release no clean probe covered with no probe wired, or a probe that was not clean.
+    Its answer is None exactly when the gate counts as isolated; for the dry run a wired probe not yet run
+    counts as clean."""
+    from agentgraph.core import orchestrator
+    from agentgraph.core.orchestrator import gate_isolated, gate_reason
+
+    entry = GateEntry("podman-rootless", "5.7.0", "Linux", "image@sha256:0", "f" * 16, "p", "1", "0" * 40, ("6.1-a",))
+    other = GateEntry("podman-rootless", "5.8.0", "Linux", "image@sha256:1", "f" * 16, "p", "2", "1" * 40, ("6.1-a",))
+    parts = [("x" if f in differ else v) for f, v in zip(_FIELDS, entry.key.split(" | "), strict=True)]
+    key = " | ".join(parts) + (" | substituted" if substituted else "")
+    saved = orchestrator.ISOLATED_GATES
+    orchestrator.ISOLATED_GATES = frozenset([entry, other][:entries])
+    try:
+        reason = gate_reason(key, kernel, probe, wired)
+        ran = probe if probe is not None else ("clean" if wired else None)
+        assert (reason is None) == gate_isolated(key, kernel, ran), reason
+    finally:
+        orchestrator.ISOLATED_GATES = saved
+    unseen = kernel != "6.1-a"
+    if entries == 0:
+        assert reason == "no entry for this identity: none is recorded"
+    elif entries == 1 and (differ or substituted):
+        named = ", ".join(f for f in _FIELDS if f in differ) or "a substituted engine"
+        assert reason == f"no entry for this identity (the nearest entry differs in {named})"
+    elif not differ and not substituted and unseen:
+        release = kernel or "unknown"
+        if probe == "not run (no probe)" or (probe is None and not wired):
+            assert reason == f"kernel {release} not covered and no probe wired"
+        elif probe not in (None, "clean"):
+            assert reason == f"kernel {release} not covered: its probe was {probe}"
+
+
+def test_a_gate_not_isolated_says_why_in_an_event_and_in_the_humans_question(make_orc):
+    """Gate wiring 3.3, D3: the verifier reports why its gate is not isolated (`gate_reason`, one fixed
+    reason); the record's gate result keeps its fixed words, an event carries the reason, and the human
+    gate's question says it."""
+    from .test_final_gate import Verifier
+
+    def run(inp, ctx):
+        sha = json.loads(inp.artifacts["handoff"])["sha"]
+        meta = {"verdict": "pass", "gate_result": "pass", "sha": sha, "gate_reason": "podman rootful"}
+        return RunResult(act(send=[("c", "pass")]), meta)
+
+    impl = FnRunner(lambda inp, ctx: act(send=[("v", "verify")], artifacts={"handoff": handoff("a" * 40)}))
+    nodes = [
+        Node("c", FnRunner(finish_when_told), "", ["i"], can_finish=True),
+        Node("i", impl, "", ["v"]),
+        Node("v", Verifier(run), "", ["c"]),
+    ]
+    orc = make_orc(nodes)
+    row = drive(orc, "g", "c")
+    assert row["status"] == "awaiting_acceptance", dict(row)
+    assert [r["gate_result"] for r in records(orc, row["id"]) if r["agent"] == "v"] == [GATE_NOT_ISOLATED]
+    events = orc.store.db.execute(
+        "SELECT agent, detail FROM events WHERE run_id=? AND kind='gate_not_isolated'", (row["id"],)
+    ).fetchall()
+    assert [tuple(e) for e in events] == [("v", "podman rootful")]
+    (ask,) = asks(orc, row["id"])
+    assert "not isolated (podman rootful)" in ask, ask
+    from agentgraph.console.server import Console  # the console shows both: the question and the event
+
+    console = Console(orc.store.path, "t" * 32)
+    try:
+        shown: Any = console.get(f"/api/runs/{row['id']}")
+    finally:
+        console.control.store.close()
+    assert any("not isolated (podman rootful)" in a["content"] for a in shown["asks"]), shown["asks"]
+    assert ("gate_not_isolated", "podman rootful") in [(e["kind"], e["detail"]) for e in shown["events"]]

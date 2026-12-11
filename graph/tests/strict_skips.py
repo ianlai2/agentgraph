@@ -41,6 +41,13 @@ EXPECTED: dict[str, set[str]] = {
         "win32"
     },
     "tests/runners/test_gate_probe.py::test_the_script_runs_the_packages_probe": {"win32"},
+    "tests/runners/test_sandbox.py::test_gate_readiness_names_the_one_reason_a_gate_is_not_isolated_here": {"win32"},
+    "tests/cli/test_commands.py::test_the_dry_run_and_gate_status_say_why_each_gate_is_not_isolated_and_start_no_container": {
+        "win32"
+    },
+    "tests/cli/test_gate_cache.py::test_a_gate_cache_inside_the_repository_a_worktree_or_the_state_directory_is_refused_through_a_link_too": {
+        "win32"
+    },
     "tests/runners/test_gate_probe.py::test_a_cancelled_probe_stops_its_whole_tree_and_is_never_clean": {"win32"},
     "tests/runners/test_gate_probe.py::test_the_probe_is_clean_only_when_its_child_exits_0_and_names_nothing_it_reached": {
         "win32"

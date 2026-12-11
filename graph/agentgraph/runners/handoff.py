@@ -31,7 +31,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from agentgraph.core.orchestrator import GATE_PROBE_FAILED, kernel_unseen
+from agentgraph.core.orchestrator import GATE_PROBE_FAILED, NO_PROBE, kernel_unseen
 from agentgraph.core.types import (
     HANDOFF,
     AgentInput,
@@ -44,7 +44,7 @@ from agentgraph.core.types import (
 )
 
 from .env import redact
-from .sandbox import GateSandbox, HostSandbox
+from .sandbox import GateSandbox, HostSandbox, why_not_isolated
 from .worktree import CHANGE_ID, NO_REPO_CODE, Worktrees, _set_writable
 
 VERDICT = "verdict"
@@ -168,6 +168,8 @@ def gate_facts(
         "gate_kernel": ident.kernel,
         "gate_kernel_probe": result,
         "gate_probe_reached": reached,
+        # gate wiring D3: the one fixed reason it is not isolated, None when it is
+        "gate_reason": why_not_isolated(sandbox, ident, isolation is not None, result, probe is not None),
     }
 
 
@@ -177,7 +179,7 @@ def _probe_kernel(sandbox: GateSandbox, probe: Probe | None, cancelled: Callable
     `fail`, the canaries it reached. Fails closed: no probe wired, one that raises or one whose answer is
     not a verdict is never "clean"."""
     if probe is None:
-        return "not run (no probe)", None
+        return NO_PROBE, None
     from agentgraph.runners.kernel_probe import Verdict  # the trusted package's own (D2a)
 
     root = None
@@ -252,7 +254,8 @@ class VerifierHandoff(_Wrapper):
         tail = "\n".join((r.stdout + r.stderr).strip().splitlines()[-40:])
         # The output is written by the code under test: it can forge an exit line or address the verifier, so
         # it is labelled as data, after the lines agentgraph wrote itself (runner hardening 1.2).
-        report = f"$ {' '.join(self.test_command)}\nexit {code}\n{GATE_OUTPUT_LABEL}\n{redact(tail, os.environ)}"
+        why = f"isolation: not isolated ({facts['gate_reason']})\n" if facts["gate_reason"] else ""  # D3
+        report = f"$ {' '.join(self.test_command)}\nexit {code}\n{why}{GATE_OUTPUT_LABEL}\n{redact(tail, os.environ)}"
         return ("pass" if r.returncode == 0 and not r.timed_out else "fail"), str(code), report, facts
 
     def _check_branch_head(self, repo: Worktrees, handoff: Any, sha: str) -> None:
@@ -295,7 +298,7 @@ class VerifierHandoff(_Wrapper):
         # Stated, not left NULL; and `inconclusive`, not `none`, so nothing reads a gate that never ran as a
         # pass (steering's addendum, point 1). `final` still accepts it: that policy is the user's (D-away-19).
         gate, isolation = "inconclusive", {"gate_isolation": None, "gate_kernel": None, "gate_kernel_probe": None}
-        isolation["gate_probe_reached"] = None
+        isolation["gate_probe_reached"] = isolation["gate_reason"] = None
         shown = {k: v for k, v in inp.artifacts.items() if k != GATE}  # only this run's gate is ever shown
         said = ""
         if self.test_command:  # in its own checkout: the code it runs can't touch what the agent reviews (7.1)

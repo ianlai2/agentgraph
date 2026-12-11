@@ -14,15 +14,15 @@ Nothing here starts before the proposal is reviewed by steering and approved by 
 - [x] 2.4 `gate_facts(sandbox, checkout, probe)`: the one writer of the three gate facts. `_gate` uses it, and a test pins that they agree.
 - [x] 2.5 An explicit `podman` choice with a graph that does not declare `gate`: `start` and `serve` refuse, with the reason.
 - [x] 2.6 The probe and `gate_facts` come from the orchestrator's installed package: a checkout and an implementer's worktree that carry clean-reporting copies change nothing.
-- [ ] 2.7 The cache: `graph gate-cache build --base <ref> DIR` from the base's lockfile. A path inside the repository, a worktree or the state directory is refused, the mount is read-only, and a differing lockfile reads "the cache does not cover this checkout". One mutant each.
+- [x] 2.7 The cache: `graph gate-cache build --base <ref> DIR` from the base's lockfile. A path inside the repository, a worktree or the state directory is refused, the mount is read-only, and a differing lockfile reads "the cache does not cover this checkout". One mutant each.
 - [x] 2.8 `AGENTGRAPH_GATE_BACKEND` is read by the CLI at start only, and is absent from `child_env`.
 
 ## 3. Saying why
 
-- [ ] 3.1 `gate_readiness(choice, checkout)` and its fixed reasons, each tested on a scripted podman, on Windows and on macOS.
-- [ ] 3.2 `graph --dry-run start` prints readiness per verifier (and in `--json`). `graph gate-status` prints it for this machine. Neither starts a container.
-- [ ] 3.3 The verdict's `gate` artifact carries the reason, and notify and the console show it.
-- [ ] 3.4 Two caches built from one lockfile give one identity.
+- [x] 3.1 `gate_readiness(choice, checkout)` and its fixed reasons, each tested on a scripted podman, on Windows and on macOS.
+- [x] 3.2 `graph --dry-run start` prints readiness per verifier (and in `--json`). `graph gate-status` prints it for this machine. Neither starts a container.
+- [x] 3.3 The verdict's `gate` artifact carries the reason, and notify and the console show it.
+- [x] 3.4 Two caches built from one lockfile give one identity.
 
 ## 4. End to end and docs
 

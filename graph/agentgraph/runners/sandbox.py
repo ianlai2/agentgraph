@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
+from agentgraph.core.orchestrator import NO_ENTRY, gate_reason
 from agentgraph.core.types import RunnerError
 
 from .env import child_env
@@ -134,7 +135,10 @@ Call = Callable[[list[str]], tuple[int, str]]
 
 def _call(argv: list[str]) -> tuple[int, str]:
     env = {k: v for k in _CLIENT_ENV if (v := os.environ.get(k)) is not None}
-    res = subprocess.run(argv, capture_output=True, text=True, env=env, timeout=120)
+    try:
+        res = subprocess.run(argv, capture_output=True, text=True, env=env, timeout=120)
+    except FileNotFoundError:  # no engine on PATH: the identity reads "podman-missing" (gate wiring 3.1)
+        return 127, ""
     return res.returncode, res.stdout
 
 
@@ -277,8 +281,23 @@ class PodmanSandbox:
 _BUILD = (
     "python -m venv /deps/venv && /deps/venv/bin/pip install --no-cache-dir --disable-pip-version-check"
     " --require-hashes --no-deps --only-binary=:all: -r /in/requirements.txt"
-    " && cp /in/requirements.txt /deps/requirements.txt"  # what the cache holds, read by `covers`
+    " && cp /in/requirements.txt /in/lockfile /in/base.lock /deps/"  # its record, read by `cache_record`
 )
+_RECORD = ("requirements.txt", "lockfile", "base.lock")
+
+
+def cache_record(cache: Path) -> dict[str, Any]:
+    """Gate wiring 2.7: what `build_cache` recorded in `cache` (the base's requirements, the lockfile's path and
+    its bytes at the base), as `PodmanSandbox`'s arguments. A directory no build filled has no record, so its
+    sandbox covers nothing."""
+    try:
+        reqs, lockfile, base_lock = ((cache / name).read_bytes() for name in _RECORD)
+    except OSError:
+        return {"requirements": None}
+    path = lockfile.decode(errors="replace").strip()
+    if not path:  # a record that names no lockfile would cover every checkout
+        return {"requirements": None}
+    return {"requirements": reqs, "lockfile": path, "base_lock": base_lock}
 
 
 def build_cache(
@@ -290,18 +309,24 @@ def build_cache(
     call: Call = _call,
     run: Callable[..., ProcResult] = run_tree,
     timeout: float = 900.0,
+    lockfile: str | None = None,
+    base_lock: bytes | None = None,
 ) -> ProcResult:
     """Fill `out` from the base's hash-pinned requirements (for a uv project, `uv export --frozen` of the
     base's `uv.lock`) in a container of its own: the registries over the network, the requirements read-only,
     `out` the only writable mount, no host credentials or environment. `out` stays owned by the container's
-    user; the gate mounts it read-only."""
+    user; the gate mounts it read-only. `lockfile` (a path in the checkout) and `base_lock` (its bytes at the
+    base) are recorded beside the requirements, so a checkout whose lockfile differs is not covered (2.7)."""
     name = f"agentgraph-cache-{secrets.token_hex(6)}"
     out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="agentgraph-cache-") as scratch:
         (Path(scratch) / "requirements.txt").write_bytes(requirements)
+        (Path(scratch) / "lockfile").write_bytes((lockfile or "").encode())
+        (Path(scratch) / "base.lock").write_bytes((base_lock or b"") if lockfile else b"")
         # G4: the container's user owns nothing here, so it reads as "other"; the mount is read-only anyway.
         Path(scratch).chmod(0o755)
-        (Path(scratch) / "requirements.txt").chmod(0o644)
+        for name in _RECORD:
+            (Path(scratch) / name).chmod(0o644)
         call([podman, "unshare", "chown", "-R", GATE_USER, str(out)])
         argv = [
             podman, "run", "--rm", "--name", name, "--http-proxy=false",
@@ -361,7 +386,9 @@ class GateChoice:
 
     def sandbox(self) -> GateSandbox:
         """A sandbox of its own for each gate or job."""
-        return PodmanSandbox(cache=self.cache) if self.backend == "podman" else HostSandbox()
+        if self.backend != "podman":
+            return HostSandbox()
+        return PodmanSandbox(cache=self.cache, **cache_record(self.cache)) if self.cache else PodmanSandbox()
 
     def interpreter(self) -> str:
         """The Python a gate command names (codex review of b19356b, row 2): the image's `python`, found on the
@@ -376,3 +403,58 @@ class GateChoice:
         from agentgraph.runners.kernel_probe import run  # the trusted package's own (D2a)
 
         return run
+
+
+# Gate wiring 3.1, D3: the machine's reasons a gate is not isolated, before `gate_reason`'s identity and kernel ones
+HOST_SANDBOX = "host sandbox"
+NOT_LINUX = "not Linux"
+PODMAN_MISSING = "podman missing"
+PODMAN_ROOTFUL = "podman rootful"
+NOT_COVERED = "the cache does not cover this checkout"
+
+
+def why_not_isolated(
+    sandbox: GateSandbox, ident: Identity, covered: bool | None, probe: str | None, probe_wired: bool
+) -> str | None:
+    """The one fixed reason a gate on `sandbox` (whose identity is `ident`) is not isolated, or None when it
+    is: host sandbox, not Linux, podman missing, podman rootful, no entry, a cache that does not cover the
+    checkout (`covered` False; None when no checkout was named), then the kernel rule's. `probe` is the
+    probe's result, None when not run yet (the dry run), when a wired probe counts as clean."""
+    if isinstance(sandbox, HostSandbox) or ident.backend == "host":
+        return HOST_SANDBOX
+    if ident.os != "Linux":
+        return NOT_LINUX
+    if ident.backend == "podman-missing":
+        return PODMAN_MISSING
+    if ident.backend == "podman-rootful":
+        return PODMAN_ROOTFUL
+    reason = gate_reason(ident.key(), ident.kernel, probe, probe_wired)
+    if reason is not None and reason.startswith(NO_ENTRY):
+        return reason
+    return NOT_COVERED if covered is False else reason
+
+
+@dataclass(frozen=True)
+class Readiness:
+    """Whether a gate can be isolated on this machine (D3), for `--dry-run` and `graph gate-status`."""
+
+    identity: str
+    entry: bool
+    kernel: str
+    covered: bool | None
+    probe_wired: bool
+    reason: str | None
+
+
+def readiness(sandbox: GateSandbox, probe: object, checkout: Path | None = None) -> Readiness:
+    """`sandbox`'s readiness, asking its engine only the identity's questions: no container starts."""
+    ident = sandbox.identity()
+    covered = sandbox.covers(checkout) if checkout is not None else None
+    reason = why_not_isolated(sandbox, ident, covered, None, probe is not None)
+    entry = not (gate_reason(ident.key(), ident.kernel, None, True) or "").startswith(NO_ENTRY)
+    return Readiness(ident.key(), entry, ident.kernel, covered, probe is not None, reason)
+
+
+def gate_readiness(choice: GateChoice, checkout: Path | None = None) -> Readiness:
+    """The readiness of the gate `choice` builds, for `checkout` when one is named (gate wiring 3.1)."""
+    return readiness(choice.sandbox(), choice.probe(), checkout)
