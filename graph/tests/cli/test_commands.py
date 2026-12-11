@@ -90,3 +90,51 @@ def test_start_against_a_database_of_another_graph(tmp_path):
     p = graph_cli("start", "--goal", "g", "--entry", "reviewer", db=db)  # demo graph has a reviewer
     assert p.returncode != 0 and "reviewer" in p.stderr
     assert len(p.stderr.strip().splitlines()) == 1, p.stderr
+
+
+def test_the_gate_backend_is_chosen_by_flag_or_environment_and_handed_to_a_graph_that_takes_it(tmp_path):
+    """Gate wiring 2.2 and 2.3: `--gate-backend` and `--gate-cache` on `start` and `serve`, the variable
+    `AGENTGRAPH_GATE_BACKEND` with the flag winning; a graph whose callable takes `gate` gets the choice,
+    and a graph that takes none is called as before when nothing was chosen. A bad combination is refused
+    before anything runs."""
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    db = tmp_path / "m.db"
+    gated = ("--graph", "tests.cli.graphs:gated_graph", "--goal", "g", "--entry", "planner")
+
+    def said(*extra, env=None):
+        p = graph_cli("--dry-run", "start", *gated, *extra, db=db, env=env)
+        assert p.returncode == 0, p.stderr
+        return next(line for line in p.stderr.splitlines() if line.startswith("gate choice:"))
+
+    assert said() == "gate choice: host None"
+    assert said("--gate-backend", "podman") == "gate choice: podman None"
+    assert said("--gate-backend", "podman", "--gate-cache", str(cache)) == f"gate choice: podman {cache}"
+    assert said(env={"AGENTGRAPH_GATE_BACKEND": "podman"}) == "gate choice: podman None"
+    assert said("--gate-backend", "host", env={"AGENTGRAPH_GATE_BACKEND": "podman"}) == "gate choice: host None"
+    p = graph_cli("--dry-run", "serve", "--graph", "tests.cli.graphs:gated_graph", "--gate-backend", "podman", db=db)
+    assert "gate choice: podman None" in p.stderr, p.stderr
+    for bad, why in (
+        (("--gate-cache", str(cache)), "--gate-cache needs --gate-backend podman"),
+        (("--gate-backend", "podman", "--gate-cache", str(tmp_path / "none")), "not a directory"),
+    ):
+        p = graph_cli("start", *gated, *bad, db=db)
+        assert p.returncode != 0 and why in p.stderr, p.stderr
+    p = graph_cli("start", *gated, db=db, env={"AGENTGRAPH_GATE_BACKEND": "docker"})
+    assert p.returncode != 0 and "unknown gate backend 'docker'" in p.stderr, p.stderr
+    assert not db.exists()
+    p = graph_cli("--dry-run", "start", "--graph", "tests.cli.graphs:headless_graph", *gated[2:], db=db)
+    assert p.returncode == 0, p.stderr
+
+
+def test_an_explicit_podman_choice_with_a_graph_that_takes_no_gate_is_refused(tmp_path):
+    """Gate wiring 2.5, D1: a podman choice, by the flag or the variable, with a graph whose callable does not
+    take `gate` is refused by `start` and `serve` before anything runs, instead of a silent host gate."""
+    db = tmp_path / "m.db"
+    plain = ("--graph", "tests.cli.graphs:headless_graph")
+    why = "--gate-backend podman was chosen, but graph tests.cli.graphs:headless_graph does not take a `gate`"
+    for cmd, extra in (("start", ("--goal", "g", "--entry", "planner")), ("serve", ("--port", "0"))):
+        for flag, env in ((("--gate-backend", "podman"), None), ((), {"AGENTGRAPH_GATE_BACKEND": "podman"})):
+            p = graph_cli(cmd, *plain, *extra, *flag, db=db, env=env)
+            assert p.returncode != 0 and why in p.stderr, (cmd, p.stderr)
+    assert not db.exists()

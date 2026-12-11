@@ -1846,16 +1846,13 @@ MUTANTS += [
         [
             (
                 HANDOFF_,
-                "        probe, reached = (None, None)\n",
-                "        probe, reached, later = (None, None, False)\n",
+                "        facts = gate_facts(self.sandbox, path, self.kernel_probe)\n",
+                '        facts = {"gate_kernel_probe": None}\n',
             ),
-            (HANDOFF_, "            probe, reached = self._probe_kernel(ctx)\n", "            later = True\n"),
             (
                 HANDOFF_,
                 "cancelled=ctx.cancelled)\n        code = ",
-                "cancelled=ctx.cancelled)\n"
-                '        facts["gate_kernel_probe"] = self._probe_kernel(ctx)[0] if later else None\n'
-                "        code = ",
+                "cancelled=ctx.cancelled)\n        facts = gate_facts(self.sandbox, path, self.kernel_probe)\n        code = ",
             ),
         ],
     ),
@@ -1865,8 +1862,8 @@ MUTANTS += [
         [
             (
                 HANDOFF_,
-                'leaves the gate not isolated\n            return "inconclusive"',
-                'leaves the gate not isolated\n            return "clean"',
+                'leaves the gate not isolated\n        return "inconclusive"',
+                'leaves the gate not isolated\n        return "clean"',
             )
         ],
     ),
@@ -1876,8 +1873,8 @@ MUTANTS += [
         [
             (
                 HANDOFF_,
-                '        if not isinstance(verdict, Verdict) or verdict.result not in ("clean", "fail", "inconclusive"):',
-                "        if not isinstance(verdict, Verdict):",
+                '    if not isinstance(verdict, Verdict) or verdict.result not in ("clean", "fail", "inconclusive"):',
+                "    if not isinstance(verdict, Verdict):",
             )
         ],
     ),
@@ -1887,30 +1884,36 @@ MUTANTS += [
         [
             (
                 HANDOFF_,
-                "        if not isinstance(verdict, Verdict) or verdict.result",
-                "        if isinstance(verdict, str):\n            return verdict, None\n"
-                "        if not isinstance(verdict, Verdict) or verdict.result",
+                "    if not isinstance(verdict, Verdict) or verdict.result",
+                "    if isinstance(verdict, str):\n        return verdict, None\n"
+                "    if not isinstance(verdict, Verdict) or verdict.result",
             )
         ],
     ),
     Mutant(  # gate wiring 1.2, D2: the test command runs on a sandbox the probe showed leaking
         "a-failed-kernel-probe-still-runs-the-test-command",
         "tests/runners/test_handoff.py::test_a_kernel_probe_that_reached_a_canary_stops_the_test_command",
-        [(HANDOFF_, '        if probe == "fail":  # the sandbox leaks', "        if False:  # the sandbox leaks")],
+        [
+            (
+                HANDOFF_,
+                '        if facts["gate_kernel_probe"] == "fail":  # the sandbox leaks',
+                "        if False:  # the sandbox leaks",
+            )
+        ],
     ),
     Mutant(  # gate wiring 1.2: the probe's root is left behind
         "the-kernel-probes-root-is-left-behind",
         "tests/runners/test_handoff.py::test_a_kernel_probe_that_reached_a_canary_stops_the_test_command",
-        [(HANDOFF_, "                shutil.rmtree(root, ignore_errors=True)\n", "")],
+        [(HANDOFF_, "            shutil.rmtree(root, ignore_errors=True)\n", "")],
     ),
-    Mutant(  # gate wiring 1.2: the probe's root is the checkout's parent, not the state dir's temp area
-        "the-kernel-probe-runs-outside-the-state-dir",
+    Mutant(  # gate wiring 1.2: the probe's root is the orchestrator's working directory, not the temp area
+        "the-kernel-probe-runs-in-the-working-directory",
         "tests/runners/test_handoff.py::test_a_kernel_probe_that_reached_a_canary_stops_the_test_command",
         [
             (
                 HANDOFF_,
-                'base = Path(ctx.state_dir) / "tmp" if ctx.state_dir',
-                "base = Path(ctx.workdir) if ctx.state_dir",
+                '        root = Path(tempfile.mkdtemp(prefix="agentgraph-probe-"))',
+                '        root = Path(tempfile.mkdtemp(prefix="agentgraph-probe-", dir=os.getcwd()))',
             )
         ],
     ),
@@ -1956,6 +1959,135 @@ MUTANTS += [
         "the-human-is-not-told-the-tests-never-ran",
         "tests/core/test_gate_isolation.py::test_a_gate_whose_kernel_probe_reached_a_canary_waits_for_the_human_saying_nothing_was_tested",
         [(ORC, "            if self._latest_gate(run_id, verifiers) == GATE_PROBE_FAILED\n", "            if False\n")],
+    ),
+    Mutant(  # gate wiring 2.1: an unknown backend is taken
+        "an-unknown-gate-backend-is-taken",
+        "tests/runners/test_sandbox.py::test_a_gate_choice_builds_its_sandbox_and_probe_and_refuses_a_bad_combination",
+        [(SANDBOX_, "        if self.backend not in GATE_BACKENDS:", "        if False:")],
+    ),
+    Mutant(  # gate wiring 2.1: a cache with the host gate is taken
+        "a-cache-with-the-host-gate-is-taken",
+        "tests/runners/test_sandbox.py::test_a_gate_choice_builds_its_sandbox_and_probe_and_refuses_a_bad_combination",
+        [(SANDBOX_, '        if self.cache is not None and self.backend != "podman":', "        if False:")],
+    ),
+    Mutant(  # gate wiring 2.1: a cache that is not a directory is taken
+        "a-missing-gate-cache-is-taken",
+        "tests/runners/test_sandbox.py::test_a_gate_choice_builds_its_sandbox_and_probe_and_refuses_a_bad_combination",
+        [(SANDBOX_, "        if self.cache is not None and not Path(self.cache).is_dir():", "        if False:")],
+    ),
+    Mutant(  # gate wiring 2.1: the podman choice builds a host gate
+        "the-podman-choice-builds-a-host-gate",
+        "tests/runners/test_sandbox.py::test_a_gate_choice_builds_its_sandbox_and_probe_and_refuses_a_bad_combination",
+        [
+            (
+                SANDBOX_,
+                'return PodmanSandbox(cache=self.cache) if self.backend == "podman" else',
+                "return HostSandbox() if True else",
+            )
+        ],
+    ),
+    Mutant(  # gate wiring 2.1, D2: the podman choice wires no kernel probe
+        "the-podman-choice-wires-no-probe",
+        "tests/runners/test_sandbox.py::test_a_gate_choice_builds_its_sandbox_and_probe_and_refuses_a_bad_combination",
+        [
+            (
+                SANDBOX_,
+                '        if self.backend != "podman":\n            return None',
+                "        if True:\n            return None",
+            )
+        ],
+    ),
+    Mutant(  # gate wiring 2.2: the variable wins over the flag
+        "the-gate-variable-wins-over-the-flag",
+        "tests/cli/test_commands.py::test_the_gate_backend_is_chosen_by_flag_or_environment_and_handed_to_a_graph_that_takes_it",
+        [
+            (
+                CLI,
+                'backend = getattr(args, "gate_backend", None) or os.environ.get(GATE_BACKEND_VAR) or None',
+                'backend = os.environ.get(GATE_BACKEND_VAR) or getattr(args, "gate_backend", None) or None',
+            )
+        ],
+    ),
+    Mutant(  # gate wiring 2.3: the graph never gets the choice
+        "the-graph-never-gets-the-gate-choice",
+        "tests/cli/test_commands.py::test_the_gate_backend_is_chosen_by_flag_or_environment_and_handed_to_a_graph_that_takes_it",
+        [(CLI, "nodes = fn(gate=gate) if takes_gate and gate is not None else fn()", "nodes = fn()")],
+    ),
+    Mutant(  # gate wiring 2.5: an explicit podman choice runs a graph that takes no gate on the host
+        "podman-runs-a-graph-that-takes-no-gate-on-the-host",
+        "tests/cli/test_commands.py::test_an_explicit_podman_choice_with_a_graph_that_takes_no_gate_is_refused",
+        [(CLI, '    if chosen and getattr(gate, "backend", "host") == "podman" and not takes_gate:', "    if False:")],
+    ),
+    Mutant(  # gate wiring 2.3: the toy graph's verifier ignores the choice
+        "the-toy-verifier-ignores-the-gate-choice",
+        "tests/runners/test_toy_graph.py::test_the_bundled_graphs_take_the_gate_choice_for_every_verifier",
+        [(TOY, "                sandbox=gate.sandbox(),\n                kernel_probe=gate.probe(),\n", "")],
+    ),
+    Mutant(  # gate wiring 2.3: the dogfood graph drops the choice
+        "the-dogfood-graph-drops-the-gate-choice",
+        "tests/runners/test_toy_graph.py::test_the_bundled_graphs_take_the_gate_choice_for_every_verifier",
+        [("agentgraph/examples/dogfood_graph.py", "TEST_HINT, gate)", "TEST_HINT)")],
+    ),
+    Mutant(  # steering, group 1: the verifier is told the gate always ran
+        "the-toy-verifier-is-told-the-gate-always-ran",
+        "tests/runners/test_toy_graph.py::test_the_toy_verifier_is_told_what_the_gate_artifact_holds_and_that_isolation_is_not_its_to_judge",
+        [
+            (
+                TOY,
+                "says whether agentgraph ran `{{test}}` on this checkout and, if it did, holds its",
+                "holds the output of `{{test}}`, already run on this checkout, and",
+            )
+        ],
+    ),
+    Mutant(  # the owner's rule: the verifier is not told isolation is not its to judge
+        "the-toy-verifier-is-not-told-isolation-is-not-its-to-judge",
+        "tests/runners/test_toy_graph.py::test_the_toy_verifier_is_told_what_the_gate_artifact_holds_and_that_isolation_is_not_its_to_judge",
+        [
+            (
+                TOY,
+                "Judge the change only: whether the gate\nis isolated is reported by the gate and is not a ground to fail the change.",
+                "",
+            )
+        ],
+    ),
+    Mutant(  # gate wiring 2.4: the verifier writes a fact of its own beside gate_facts'
+        "the-verifier-writes-a-gate-fact-of-its-own",
+        "tests/runners/test_handoff.py::test_gate_facts_is_the_one_writer_of_a_gates_isolation_facts",
+        [
+            (
+                HANDOFF_,
+                "        facts = gate_facts(self.sandbox, path, self.kernel_probe)\n",
+                "        facts = gate_facts(self.sandbox, path, self.kernel_probe)\n"
+                '        facts["gate_kernel"] = self.sandbox.identity().kernel\n',
+            )
+        ],
+    ),
+    Mutant(  # gate wiring 2.4: gate_facts probes a covered kernel release
+        "gate-facts-probes-a-covered-release",
+        "tests/runners/test_handoff.py::test_gate_facts_is_the_one_writer_of_a_gates_isolation_facts",
+        [
+            (
+                HANDOFF_,
+                "    if isolation is not None and kernel_unseen(isolation, ident.kernel):",
+                "    if isolation is not None:",
+            )
+        ],
+    ),
+    Mutant(  # gate wiring 2.6, D2a: the probe's child takes a planted copy from PYTHONPATH
+        "the-gate-runs-a-planted-probe",
+        "tests/runners/test_handoff.py::test_the_kernel_probe_comes_from_the_trusted_package_never_a_planted_copy",
+        [(GATE_PROBE, '    argv = [sys.executable, "-I", "-m", MODULE,', '    argv = [sys.executable, "-m", MODULE,')],
+    ),
+    Mutant(  # gate wiring 2.8: an operator's extra allowlist passes the gate backend to a child
+        "the-gate-backend-reaches-a-child",
+        "tests/runners/test_env.py::test_the_gate_backend_variable_never_reaches_a_child",
+        [
+            (
+                "agentgraph/runners/env.py",
+                '"AGENTGRAPH_CHILD_ENV_ALLOW", GATE_BACKEND_VAR}',
+                '"AGENTGRAPH_CHILD_ENV_ALLOW"}',
+            )
+        ],
     ),
     Mutant(  # gate wiring 1.1: the script keeps a probe of its own
         "the-script-keeps-its-own-probe",
@@ -2067,7 +2199,7 @@ MUTANTS += [
     Mutant(  # gate isolation 3.2: a run the cache does not cover still reports the identity
         "an-uncovered-run-reports-isolation",
         "tests/runners/test_handoff.py::test_the_verifier_reports_its_gates_identity_for_this_run_and_nothing_else_can",
-        [(HANDOFF_, "isolation = ident.key() if self.sandbox.covers(path) else None", "isolation = ident.key()")],
+        [(HANDOFF_, "isolation = ident.key() if sandbox.covers(checkout) else None", "isolation = ident.key()")],
     ),
     Mutant(  # gate isolation 3.3: the sandboxed gate's copy is not taken from the fresh checkout
         "the-sandboxed-gate-copies-nothing",

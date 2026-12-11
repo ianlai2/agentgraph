@@ -13,7 +13,7 @@ GRAPH = Path(__file__).resolve().parents[2]
 def graph_cli(
     *args: str, db: Path | None = None, env: dict | None = None, timeout: float = 60
 ) -> subprocess.CompletedProcess[str]:
-    e = {**os.environ, **(env or {})}
+    e = {k: v for k, v in os.environ.items() if k != "AGENTGRAPH_GATE_BACKEND"} | (env or {})
     e.pop("AGENTGRAPH_ALLOW_SAME_VENDOR", None)
     if db is not None:
         e["AGENTGRAPH_DB"] = str(db)

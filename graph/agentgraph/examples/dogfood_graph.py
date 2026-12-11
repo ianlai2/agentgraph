@@ -19,6 +19,7 @@ import shlex
 import sys
 
 from agentgraph.core import Node
+from agentgraph.runners.sandbox import GateChoice
 
 from .toy_ml_graph import build
 
@@ -41,7 +42,7 @@ def gate_argv() -> list[str]:
     return ["sh", "-c", f"PYTHONPATH=graph exec {py} -m pytest -q -p no:cacheprovider {TEST}"]
 
 
-def graph() -> list[Node]:
+def graph(gate: GateChoice | None = None) -> list[Node]:
     from agentgraph.runners.specs import make_runner, parse_spec
 
     workdir = os.environ.get("DOGFOOD_WORKDIR")
@@ -59,7 +60,7 @@ def graph() -> list[Node]:
     def make(agent: str, permission: str):
         return make_runner(agent, specs[agent], permission, timeout=timeout, test_command=TEST_HINT)
 
-    nodes = build(make, gate_argv(), CHANGE, TEST_HINT)
+    nodes = build(make, gate_argv(), CHANGE, TEST_HINT, gate)
     for n in nodes:
         n.workdir = workdir
     return nodes

@@ -27,6 +27,7 @@ from typing import Any
 
 from agentgraph.core import Node
 from agentgraph.runners.handoff import HANDOFF, VERDICT, ImplementerHandoff, VerifierHandoff
+from agentgraph.runners.sandbox import GateChoice
 
 SOURCE = Path(__file__).parent / "toy_ml"
 CHANGE = "toy-change"
@@ -56,9 +57,11 @@ only agent you can message) a short note of what you changed."""
 
 VERIFIER_ = f"""{PIPELINE}
 You verify one commit, checked out read-only in your working directory. The `gate`
-artifact holds the output of `{{test}}`, already run on this checkout. Read the changed code
-and the gate output. Reply with an artifact `{VERDICT}` whose content starts with "pass:" or "fail:"
-followed by one sentence of reasons, and send the coordinator the same text. Do not edit files."""
+artifact says whether agentgraph ran `{{test}}` on this checkout and, if it did, holds its
+output. Read the changed code and the gate artifact. Judge the change only: whether the gate
+is isolated is reported by the gate and is not a ground to fail the change.
+Reply with an artifact `{VERDICT}` whose content starts with "pass:" or "fail:" followed by
+one sentence of reasons, and send the coordinator the same text. Do not edit files."""
 IMPLEMENTER, VERIFIER = IMPLEMENTER_.replace("{test}", TEST_COMMAND), VERIFIER_.replace("{test}", TEST_COMMAND)
 
 
@@ -67,9 +70,12 @@ def build(
     test_argv: list[str] | None = None,
     change: str = CHANGE,
     test_hint: str = TEST_COMMAND,
+    gate: GateChoice | None = None,
 ) -> list[Node]:
     """The graph, given `make(agent, permission) -> runner`. `test_argv` is the verifier's gate;
-    `test_hint` is the same command as the agents should run it."""
+    `test_hint` is the same command as the agents should run it; `gate` is the operator's gate choice
+    (gate wiring D1), whose sandbox and kernel probe every verifier's test gate uses."""
+    gate = gate or GateChoice()
     test_argv = test_argv or [sys.executable, "-m", "unittest"]
     return [
         Node("coordinator", make("coordinator", "read-only"), COORDINATOR, ["implementer"], can_finish=True),
@@ -83,7 +89,13 @@ def build(
         ),
         Node(
             "verifier",
-            VerifierHandoff(make("verifier", "read-only"), test_command=test_argv, change_id=change),
+            VerifierHandoff(
+                make("verifier", "read-only"),
+                test_command=test_argv,
+                change_id=change,
+                sandbox=gate.sandbox(),
+                kernel_probe=gate.probe(),
+            ),
             VERIFIER_.replace("{test}", test_hint),
             ["coordinator"],
             role="verifier",
@@ -91,7 +103,7 @@ def build(
     ]
 
 
-def graph() -> list[Node]:
+def graph(gate: GateChoice | None = None) -> list[Node]:
     from agentgraph.runners.specs import make_runner, parse_spec
 
     specs = {
@@ -105,7 +117,7 @@ def graph() -> list[Node]:
     def make(agent: str, permission: str):
         return make_runner(agent, specs[agent], permission, timeout=timeout, test_command=TEST_COMMAND)
 
-    return build(make)
+    return build(make, gate=gate)
 
 
 def prepare(dest: str | Path) -> Path:

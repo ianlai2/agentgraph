@@ -380,3 +380,28 @@ def test_a_job_reads_what_it_wrote_where_the_backend_ran_it(tmp_path):
     host = JobRunner([sys.executable, "-c", write], "analyst", sandbox=HostSandbox())
     res = host.run(inp(), RunContext("r", "trainer", workdir=str(co), state_dir=state))
     assert json.loads(res.action["send"][0]["content"])["metrics"] == {"acc": 0.7}
+
+
+def test_a_gate_choice_builds_its_sandbox_and_probe_and_refuses_a_bad_combination(tmp_path):
+    """Gate wiring 2.1, D1: one `GateChoice(backend, cache)` builds every gate's sandbox and its kernel probe
+    (none for the host gate, the package's whole probe for podman). A bad combination is refused when the
+    choice is built, before anything runs. Building it starts no container."""
+    from agentgraph.runners import kernel_probe
+    from agentgraph.runners.sandbox import GateChoice
+
+    host = GateChoice()
+    assert (host.backend, host.cache, host.probe()) == ("host", None, None)
+    assert isinstance(host.sandbox(), HostSandbox)
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    pod = GateChoice("podman", cache)
+    box = pod.sandbox()
+    assert isinstance(box, PodmanSandbox) and box.cache == cache and pod.probe() is kernel_probe.run
+    assert pod.sandbox() is not box, "each gate gets a sandbox of its own"
+    for backend, given, why in (
+        ("docker", None, "unknown gate backend 'docker'"),
+        ("host", cache, "--gate-cache needs --gate-backend podman"),
+        ("podman", tmp_path / "none", "not a directory"),
+    ):
+        with pytest.raises(ValueError, match=why):
+            GateChoice(backend, given)

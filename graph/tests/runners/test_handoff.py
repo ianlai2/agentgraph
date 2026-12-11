@@ -6,6 +6,8 @@ import json
 import os
 import stat
 import subprocess
+import sys
+import tempfile
 import threading
 from pathlib import Path
 from unittest.mock import ANY
@@ -741,7 +743,8 @@ def test_a_kernel_probe_that_reached_a_canary_stops_the_test_command(repo, monke
     """Gate wiring 1.2, D2: on an uncovered release, a probe that reached a canary means the sandbox leaks
     on this kernel, so the test command never runs there. The gate reads not isolated, naming the canaries,
     and the verifier reports them for the `gate_probe_failed` event; its note to the agent says only what
-    happened. The probe runs in a fresh, empty root under the state dir, removed afterwards."""
+    happened. The probe runs in a fresh, empty root under the system temp area (never a checkout; short, as
+    the engine canary is a unix socket), removed afterwards."""
     from agentgraph.core import orchestrator
     from agentgraph.core.orchestrator import GATE_PROBE_FAILED, GateEntry
 
@@ -778,7 +781,8 @@ def test_a_kernel_probe_that_reached_a_canary_stops_the_test_command(repo, monke
     assert shown[GATE] == "inconclusive (gate not isolated: kernel probe reached read:mailbox, signal:host)"
     assert "did not run" in shown["note"] and "exited" not in shown["note"], shown["note"]
     ((root, fresh),) = roots
-    assert fresh and state.resolve() in root.resolve().parents and not root.exists()
+    assert fresh and root.resolve().parent == Path(tempfile.gettempdir()).resolve() and not root.exists()
+    assert repo.resolve() not in root.resolve().parents
 
 
 def test_the_verifier_reports_its_gates_identity_for_this_run_and_nothing_else_can(repo):
@@ -794,3 +798,120 @@ def test_the_verifier_reports_its_gates_identity_for_this_run_and_nothing_else_c
             RunContext("r1", "ver", 1, str(repo), state_dir=str(repo.parent / "state")),
         )
         assert res.meta["gate_result"] == "pass" and res.meta["gate_isolation"] == expected, res.meta
+
+
+def test_gate_facts_is_the_one_writer_of_a_gates_isolation_facts(repo, monkeypatch):
+    """Gate wiring 2.4, D4: `gate_facts(sandbox, checkout, probe)` writes a gate's isolation facts (the
+    identity when the sandbox covers the checkout, the kernel release, the probe's result and, on `fail`, the
+    canaries it reached), read at gate time; `VerifierHandoff._gate` records what it returns and nothing else,
+    so a vendoring project's own gate that calls it records what the verifier would."""
+    from agentgraph.core import orchestrator
+    from agentgraph.core.orchestrator import GateEntry
+    from agentgraph.runners import handoff
+    from agentgraph.runners.handoff import gate_facts
+
+    entry = GateEntry("box", "1", "test", "image", "flags", "p", "1", "0" * 40, kernels=("seen",))
+    monkeypatch.setattr(orchestrator, "ISOLATED_GATES", frozenset({entry}))
+
+    def probe(answer):
+        return lambda box, root: Verdict(*answer)
+
+    key = entry.key
+    assert gate_facts(_KernelBox("seen"), repo, probe(("fail", ["read:token"], []))) == {
+        "gate_isolation": key,
+        "gate_kernel": "seen",
+        "gate_kernel_probe": None,
+        "gate_probe_reached": None,
+    }
+    assert gate_facts(_KernelBox("unseen"), repo, probe(("fail", ["read:token"], []))) == {
+        "gate_isolation": key,
+        "gate_kernel": "unseen",
+        "gate_kernel_probe": "fail",
+        "gate_probe_reached": "read:token",
+    }
+    assert gate_facts(_KernelBox("unseen"), repo, None)["gate_kernel_probe"] == "not run (no probe)"
+    uncovered = _KernelBox("unseen")
+    uncovered.covers = lambda checkout: False
+    assert gate_facts(uncovered, repo, probe(("clean", [], []))) == {
+        "gate_isolation": None,
+        "gate_kernel": "unseen",
+        "gate_kernel_probe": None,
+        "gate_probe_reached": None,
+    }
+    written = {"gate_isolation": "w", "gate_kernel": "k", "gate_kernel_probe": "clean", "gate_probe_reached": None}
+    calls = []
+
+    def spy(sandbox, checkout, probe):
+        calls.append((sandbox, probe))
+        return dict(written)
+
+    monkeypatch.setattr(handoff, "gate_facts", spy)
+    box, wired = _KernelBox("unseen"), probe(("clean", [], []))
+    sha = git(repo, "rev-parse", "HEAD")
+    state = str(repo.parent / "state")
+    res = VerifierHandoff(Inner(), ["true"], change_id="main", sandbox=box, kernel_probe=wired).run(
+        inp({HANDOFF: json.dumps({"branch": "main", "sha": sha})}),
+        RunContext("r1", "ver", 1, str(repo), state_dir=state),
+    )
+    assert calls == [(box, wired)]
+    assert {k: res.meta[k] for k in written} == written
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the kernel probe is for POSIX backends")
+def test_the_kernel_probe_comes_from_the_trusted_package_never_a_planted_copy(repo, tmp_path, monkeypatch):
+    """Gate wiring 2.6, D2a: a checkout under test and an implementer's worktree that each carry an
+    `agentgraph` whose probe reports clean (and a `gate_facts` that writes isolation) change nothing. The
+    orchestrator, run from the worktree with it on PYTHONPATH, imports the probe from its own package, and
+    the probe's child, started with `-I` in a fresh root, does too: on today's host gate it reaches canaries,
+    so the test command never runs."""
+    import platform
+
+    from agentgraph.core import orchestrator
+    from agentgraph.core.orchestrator import GATE_PROBE_FAILED, GateEntry
+    from agentgraph.runners import kernel_probe
+    from agentgraph.runners.sandbox import HostSandbox
+
+    key = " | ".join(("host", "", platform.system(), "", ""))
+    fake = (
+        "import json, sys\n"
+        f"print(json.dumps({{'identity': {key!r}}}), file=sys.stderr)\n"
+        "print(json.dumps({'result': 'clean', 'reached': [], 'why': [], 'kernel': ''}))\n"
+        "def run(sandbox, root):\n    raise SystemExit('the planted probe ran')\n"
+    )
+    facts = "def gate_facts(*a, **kw):\n    return {'gate_isolation': 'planted', 'gate_kernel_probe': 'clean'}\n"
+
+    def plant(root: Path) -> None:
+        pkg = root / "agentgraph" / "runners"
+        pkg.mkdir(parents=True)
+        (root / "agentgraph" / "__init__.py").write_text("")
+        (pkg / "__init__.py").write_text("")
+        (pkg / "kernel_probe.py").write_text(fake)
+        (pkg / "handoff.py").write_text(facts)
+
+    plant(repo)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "a planted probe")
+    worktree = tmp_path / "impl"
+    plant(worktree)
+    monkeypatch.chdir(worktree)
+    monkeypatch.setenv("PYTHONPATH", str(worktree))
+    entry = GateEntry("host", "", platform.system(), "", "", "p", "1", "0" * 40, kernels=())
+    monkeypatch.setattr(orchestrator, "ISOLATED_GATES", frozenset({entry}))
+
+    class Host(HostSandbox):  # today's host gate, recording whether the test command ran
+        def __init__(self):
+            self.calls = []
+
+        def run(self, *a, **kw):
+            self.calls.append("gate")
+            return super().run(*a, **kw)
+
+    box = Host()
+    sha = git(repo, "rev-parse", "HEAD")
+    res = VerifierHandoff(Inner(), ["true"], change_id="main", sandbox=box, kernel_probe=kernel_probe.run).run(
+        inp({HANDOFF: json.dumps({"branch": "main", "sha": sha})}),
+        RunContext("r1", "ver", 1, str(repo), state_dir=str(tmp_path / "state")),
+    )
+    assert worktree.resolve() not in Path(kernel_probe.__file__).resolve().parents
+    assert (res.meta["gate_kernel_probe"], res.meta["gate_result"]) == ("fail", GATE_PROBE_FAILED), res.meta
+    assert box.calls == [], "the test command ran"

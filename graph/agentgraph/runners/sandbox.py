@@ -17,7 +17,7 @@ import tempfile
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 from agentgraph.core.types import RunnerError
 
@@ -334,3 +334,37 @@ def base_file(repo: Path, ref: str, path: str) -> bytes:
     if res.returncode != 0:
         raise RunnerError(f"{path} is not in {ref}: {res.stderr.decode(errors='replace').strip()[:200]}")
     return res.stdout
+
+
+GATE_BACKENDS = ("host", "podman")
+
+
+@dataclass(frozen=True)
+class GateChoice:
+    """Gate wiring D1: the operator's one choice of where every gate runs agent-written code, built once by the
+    CLI (`--gate-backend`, `--gate-cache`) and handed to a graph that takes `gate`. A bad combination is refused
+    when it is built, before anything runs; building it starts no container. No module-level default: a
+    process may hold two graphs with different choices."""
+
+    backend: str = "host"
+    cache: Path | None = None
+
+    def __post_init__(self) -> None:
+        if self.backend not in GATE_BACKENDS:
+            raise ValueError(f"unknown gate backend {self.backend!r}; use one of {list(GATE_BACKENDS)}")
+        if self.cache is not None and self.backend != "podman":
+            raise ValueError("--gate-cache needs --gate-backend podman")
+        if self.cache is not None and not Path(self.cache).is_dir():
+            raise ValueError(f"the gate cache {self.cache} is not a directory")
+
+    def sandbox(self) -> GateSandbox:
+        """A sandbox of its own for each gate or job."""
+        return PodmanSandbox(cache=self.cache) if self.backend == "podman" else HostSandbox()
+
+    def probe(self) -> Callable[[GateSandbox, Path], Any] | None:
+        """The kernel probe for this backend: the package's whole probe for podman (D2), none for the host."""
+        if self.backend != "podman":
+            return None
+        from agentgraph.runners.kernel_probe import run  # the trusted package's own (D2a)
+
+        return run

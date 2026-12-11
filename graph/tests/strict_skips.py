@@ -41,6 +41,9 @@ EXPECTED: dict[str, set[str]] = {
         "win32"
     },
     "tests/runners/test_gate_probe.py::test_the_script_runs_the_packages_probe": {"win32"},
+    "tests/runners/test_handoff.py::test_the_kernel_probe_comes_from_the_trusted_package_never_a_planted_copy": {
+        "win32"
+    },
     "tests/runners/test_gate_probe.py::test_the_gate_runs_the_whole_probe_in_a_child_of_the_trusted_package": {"win32"},
     # junctions: Windows only
     "tests/runners/test_worktree.py::test_the_walk_never_enters_a_junction": {"linux", "darwin"},

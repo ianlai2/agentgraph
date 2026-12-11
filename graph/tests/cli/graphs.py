@@ -24,3 +24,9 @@ def chatty_graph():
     """Like live_graph, prints while it is built; that must not corrupt `--json` output."""
     print("live runners: planner=claude-cli:opus")
     return headless_graph()
+
+
+def gated_graph(gate=None):
+    """Gate wiring 2.3: a graph that takes the CLI's gate choice says what it got (stdout goes to stderr)."""
+    print(f"gate choice: {gate.backend} {gate.cache}" if gate is not None else "gate choice: none")
+    return headless_graph()

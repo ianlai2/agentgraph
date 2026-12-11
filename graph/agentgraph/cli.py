@@ -18,6 +18,7 @@ import argparse
 import asyncio
 import contextlib
 import importlib
+import inspect
 import json
 import os
 import signal
@@ -68,7 +69,25 @@ def runs_db_path(args) -> str:
     return os.path.abspath(args.runs_db or os.path.join(os.path.dirname(db_path(args)), "runs.db"))
 
 
-def load_graph(spec: str) -> list[Node]:
+def gate_choice(args) -> tuple[Any, bool]:
+    """Gate wiring D1: the operator's choice of gate backend, built once, and whether it was chosen (by the flag
+    or `AGENTGRAPH_GATE_BACKEND`, the flag winning) rather than defaulted. This is the one read of the
+    variable; no child environment carries it. A bad combination is refused here, before anything runs."""
+    from agentgraph.runners.env import GATE_BACKEND_VAR
+    from agentgraph.runners.sandbox import GateChoice
+
+    backend = getattr(args, "gate_backend", None) or os.environ.get(GATE_BACKEND_VAR) or None
+    cache = getattr(args, "gate_cache", None)
+    try:
+        return GateChoice(backend or "host", Path(cache) if cache else None), backend is not None
+    except ValueError as e:
+        raise CliError(str(e)) from None
+
+
+def load_graph(spec: str, gate: Any = None, chosen: bool = False) -> list[Node]:
+    """Build the graph `module:callable`. A callable that takes `gate` gets the gate choice (gate wiring D1);
+    a podman choice the operator made, with a callable that takes none, is refused rather than run on the
+    host sandbox."""
     mod_name, _, fn_name = spec.partition(":")
     if not mod_name or not fn_name:
         raise CliError(f"--graph must look like module:callable, got {spec!r}")
@@ -79,8 +98,14 @@ def load_graph(spec: str) -> list[Node]:
     fn = getattr(mod, fn_name, None)
     if not callable(fn):
         raise CliError(f"{mod_name!r} has no callable {fn_name!r}")
+    takes_gate = "gate" in inspect.signature(fn).parameters
+    if chosen and getattr(gate, "backend", "host") == "podman" and not takes_gate:
+        raise CliError(
+            f"--gate-backend podman was chosen, but graph {spec} does not take a `gate`, so its gates would run "
+            "in the host sandbox"
+        )
     with contextlib.redirect_stdout(sys.stderr):  # a graph's own chatter must not corrupt --json output
-        nodes = fn()
+        nodes = fn(gate=gate) if takes_gate and gate is not None else fn()
     if not isinstance(nodes, list) or not all(isinstance(n, Node) for n in nodes):
         raise CliError(f"{spec} must return a list of Node")
     return nodes
@@ -97,7 +122,8 @@ def limits_from(args) -> Limits:
 
 
 def validated(args) -> tuple[list[Node], Limits]:
-    nodes = load_graph(args.graph or GRAPHS[mode(args)])
+    choice, chosen = gate_choice(args)
+    nodes = load_graph(args.graph or GRAPHS[mode(args)], choice, chosen)
     limits = limits_from(args)
     try:
         check_graph(nodes, limits)
@@ -394,6 +420,13 @@ def parser() -> argparse.ArgumentParser:
             action="store_true",
             help="run a CLI whose flags have no probe evidence (codex, gemini, opencode, an unprobed claude version), at any level",
         )
+        p.add_argument(
+            "--gate-backend",
+            choices=["host", "podman"],
+            help="where every test gate runs agent-written code (default: AGENTGRAPH_GATE_BACKEND or host); "
+            "podman needs a graph that takes `gate`",
+        )
+        p.add_argument("--gate-cache", help="with --gate-backend podman: a dependency cache from `build_cache`")
         p.add_argument("--json", action="store_true", help="with --dry-run: print the plan as JSON")
 
     p = sub.add_parser("start", help="start a run", parents=[common])

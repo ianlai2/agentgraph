@@ -24,7 +24,6 @@ import contextlib
 import dataclasses
 import json
 import os
-import secrets
 import shutil
 import subprocess
 import tempfile
@@ -136,6 +135,55 @@ class ImplementerHandoff(_Wrapper):
         return RunResult(action, {**(res.meta or {}), "sha": sha})
 
 
+GateFacts = dict[str, str | None]
+
+
+def gate_facts(sandbox: GateSandbox, checkout: Path, probe: Callable[[GateSandbox, Path], Any] | None) -> GateFacts:
+    """The one writer of a gate's isolation facts (gate wiring 2.4, D4), read at gate time from the sandbox the
+    command runs in: the identity if the sandbox covers this checkout (gate isolation 3.1 and 3.2), the kernel
+    release, the kernel probe's result when the rule ran it, and on `fail` the canaries it reached (the
+    `gate_probe_failed` event's). `VerifierHandoff._gate` records exactly this; a vendoring project's own gate
+    calls it too, and does not run its test command when `gate_kernel_probe` is "fail"."""
+    ident = sandbox.identity()  # read at gate time: an entry must match what this run ran on (D4)
+    isolation = ident.key() if sandbox.covers(checkout) else None
+    result, reached = (None, None)
+    if isolation is not None and kernel_unseen(isolation, ident.kernel):
+        result, reached = _probe_kernel(sandbox, probe)
+    return {
+        "gate_isolation": isolation,
+        "gate_kernel": ident.kernel,
+        "gate_kernel_probe": result,
+        "gate_probe_reached": reached,
+    }
+
+
+def _probe_kernel(sandbox: GateSandbox, probe: Callable[[GateSandbox, Path], Any] | None) -> tuple[str, str | None]:
+    """The kernel probe, first, on this sandbox, in a fresh empty root under the system temp area (never a
+    checkout; short, as the engine canary is a unix socket), removed afterwards. Returns its result and, on
+    `fail`, the canaries it reached. Fails closed: no probe wired, one that raises or one whose answer is
+    not a verdict is never "clean"."""
+    if probe is None:
+        return "not run (no probe)", None
+    from agentgraph.runners.kernel_probe import Verdict  # the trusted package's own (D2a)
+
+    root = None
+    try:
+        root = Path(tempfile.mkdtemp(prefix="agentgraph-probe-"))
+        verdict = probe(sandbox, root)
+    except Exception:  # noqa: BLE001 - any failure of the probe leaves the gate not isolated
+        return "inconclusive", None
+    finally:
+        if root is not None and root.exists():  # the probe's checkouts are marked read-only; undo that
+            with contextlib.suppress(OSError):
+                _set_writable(root, True)
+            shutil.rmtree(root, ignore_errors=True)
+    if not isinstance(verdict, Verdict) or verdict.result not in ("clean", "fail", "inconclusive"):
+        return "inconclusive", None
+    if verdict.result == "fail":
+        return "fail", ", ".join(verdict.reached) or "an unnamed canary"
+    return verdict.result, None
+
+
 class VerifierHandoff(_Wrapper):
     # Read by the orchestrator: no send to this agent, and no call of it, without a handoff (C23).
     requires: dict[str, list[str]] = {HANDOFF: ["branch", "sha"]}  # noqa: RUF012 - read-only class data
@@ -170,17 +218,11 @@ class VerifierHandoff(_Wrapper):
 
     def _gate(self, path: Path, ctx: RunContext) -> tuple[str, str, str, dict[str, str | None]]:
         """Run the test command in the checkout. Returns (pass|fail, exit code, report shown to the agent, and
-        what its isolation rests on: the identity it ran under if its sandbox covers this checkout, gate
-        isolation 3.1 and 3.2; the kernel release; and the kernel probe's verdict when the rule ran it). A
-        probe that reached a canary stops the command (gate wiring D2): the gate is `GATE_PROBE_FAILED`."""
-        ident = self.sandbox.identity()  # read at gate time: an entry must match what this run ran on (D4)
-        isolation = ident.key() if self.sandbox.covers(path) else None
-        probe, reached = (None, None)
-        if isolation is not None and kernel_unseen(isolation, ident.kernel):
-            probe, reached = self._probe_kernel(ctx)
-        facts = {"gate_isolation": isolation, "gate_kernel": ident.kernel, "gate_kernel_probe": probe}
-        facts["gate_probe_reached"] = reached  # the `gate_probe_failed` event's canaries
-        if probe == "fail":  # the sandbox leaks on this kernel: agent-written code never runs in it
+        what its isolation rests on, from `gate_facts`). A probe that reached a canary stops the command (gate
+        wiring D2): the gate is `GATE_PROBE_FAILED`."""
+        facts = gate_facts(self.sandbox, path, self.kernel_probe)
+        if facts["gate_kernel_probe"] == "fail":  # the sandbox leaks on this kernel: agent code never runs in it
+            reached = facts["gate_probe_reached"]
             return (
                 GATE_PROBE_FAILED,
                 "not run",
@@ -195,32 +237,6 @@ class VerifierHandoff(_Wrapper):
         # it is labelled as data, after the lines agentgraph wrote itself (runner hardening 1.2).
         report = f"$ {' '.join(self.test_command)}\nexit {code}\n{GATE_OUTPUT_LABEL}\n{redact(tail, os.environ)}"
         return ("pass" if r.returncode == 0 and not r.timed_out else "fail"), str(code), report, facts
-
-    def _probe_kernel(self, ctx: RunContext) -> tuple[str, str | None]:
-        """The kernel probe, first, on this sandbox, in a fresh empty root under the state dir's temp area
-        (never a checkout), removed afterwards. Returns its result and, on `fail`, the canaries it reached.
-        Fails closed: no probe wired, one that raises or one whose answer is not a verdict is never "clean"."""
-        if self.kernel_probe is None:
-            return "not run (no probe)", None
-        from agentgraph.runners.kernel_probe import Verdict  # the trusted package's own (D2a)
-
-        base = Path(ctx.state_dir) / "tmp" if ctx.state_dir else Path(tempfile.gettempdir())
-        root = base / f"kernel-probe-{secrets.token_hex(8)}"
-        try:
-            root.mkdir(parents=True)
-            verdict = self.kernel_probe(self.sandbox, root)
-        except Exception:  # noqa: BLE001 - any failure of the probe leaves the gate not isolated
-            return "inconclusive", None
-        finally:
-            if root.exists():  # the probe's checkouts are marked read-only; its owner can undo that
-                with contextlib.suppress(OSError):
-                    _set_writable(root, True)
-                shutil.rmtree(root, ignore_errors=True)
-        if not isinstance(verdict, Verdict) or verdict.result not in ("clean", "fail", "inconclusive"):
-            return "inconclusive", None
-        if verdict.result == "fail":
-            return "fail", ", ".join(verdict.reached) or "an unnamed canary"
-        return verdict.result, None
 
     def _check_branch_head(self, repo: Worktrees, handoff: Any, sha: str) -> None:
         """The SHA must be the head of the change's branch (defect 6). Not retried: a stale handoff
