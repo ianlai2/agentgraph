@@ -2084,6 +2084,16 @@ MUTANTS += [
             )
         ],
     ),
+    Mutant(  # the cached entry covers a kernel release its evidence did not
+        "the-reviewed-cached-entry-is-changed",
+        "tests/core/test_gate_isolation.py::test_the_only_gate_recorded_isolated_is_the_reviewed_cached_entry",
+        [(ORC, 'kernels=("7.0.0-1020-azure",),', 'kernels=("7.0.0-1020-azure", "7.0.0-1018-aws"),')],
+    ),
+    Mutant(  # the cached entry names another identity's flags
+        "the-reviewed-cached-entry-names-other-flags",
+        "tests/core/test_gate_isolation.py::test_the_only_gate_recorded_isolated_is_the_reviewed_cached_entry",
+        [(ORC, 'flags="b19c969620634a97",', 'flags="933702db903c54f5",')],
+    ),
     Mutant(  # cached gate prep: a write to the cache is not judged
         "the-cache-canary-is-not-judged",
         "tests/runners/test_gate_probe.py::test_a_cache_the_gate_can_write_is_a_reached_canary",

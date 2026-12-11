@@ -227,3 +227,11 @@ The rule: the verifier judges the change only; whether the gate is isolated is t
   - The banned-pattern log gains the class, with `test_design_claims` as its one rule.
   - The rest of the sweep found nothing: no notes, README, features row, task or live PR body (6, 7, 8) claims the canary.
   - The four new probe tests sit in a module skipped on Windows, and were not declared in `tests/strict_skips.py` (G8's class). `test_every_test_of_a_module_skipped_on_windows_is_declared` caught it in the dummy-entry run, before any push; they are declared.
+
+## 2026-12-11 — the cached gate's `ISOLATED_GATES` entry (its own PR, for the owner's review)
+
+- The entry: `podman-rootless | 5.7.0 | Linux | mirror.gcr.io/library/python@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 | b19c969620634a97`. Probe: `kernel_probe.py`'s blob id at the commit (`scripts/gate_probe.py` runs the package's probe). Evidence: gate-probe run 48757011328 at 67bd12e, the head of the branch this PR targets (D4 point 6). Kernel release 7.0.0-1020-azure, evidence only.
+- The flags digest is the code's own: `PodmanSandbox.identity()` hashes the gate's command line with the cache's path written `<cache>`, so it holds the read-only `/deps` mount and the cache's venv first on `PATH`. The image is the uncached entry's; only the flags differ.
+- The lockfile is not in the identity. Whether a cache covers a checkout is its own check: the cache records the lockfile it was built from, and a checkout whose lockfile differs is not covered, so its gate is not isolated. Two caches built from one lockfile give one identity (D5).
+- Between two builds from one lockfile: pip installs only the hash-pinned wheels (`--require-hashes --only-binary=:all: --no-deps`), so the packages are the same bytes. Bytecode compiled at install time and file times can differ, and nothing compares two caches' contents.
+- `test_the_only_gate_recorded_isolated_is_the_reviewed_cached_entry` replaces the emptiness test; two mutants (a kernel added, other flags), both killed.

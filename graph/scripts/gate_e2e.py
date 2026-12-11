@@ -8,7 +8,7 @@ hosted Linux runner (rootless podman, the gate's image pulled by digest).
    Read back: the identity (`graph gate-status --json` on this machine), the run's status, the verifier's
    gate result in its run record, the reason in the `gate_not_isolated` event and the gate artifact, and the
    test command's exit code and the marker line unittest prints. With no `ISOLATED_GATES` entry for that
-   identity (none is recorded on this branch) the run must wait for the human gate, saying why; with one,
+   identity (the uncached gate's is not one) the run must wait for the human gate, saying why; with one,
    the run must end `done`. Nothing here answers the human gate: `serve` is stopped, its tree killed.
 2. In this process, the verifier's gate run directly on the handed-off commit, with an entry patched in for
    the honest identity and no kernel release covered, so the kernel probe must run. The patch is in this

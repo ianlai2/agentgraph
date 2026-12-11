@@ -167,11 +167,25 @@ def test_an_entry_covers_a_kernel_by_its_evidence_or_by_a_clean_probe_in_the_sam
     assert not orchestrator.kernel_unseen(entry.key + " | substituted", "6.2-b"), "no entry: nothing to probe"
 
 
-def test_no_gate_is_recorded_isolated_on_this_branch():
-    """Steering's limit: an entry comes only in its own PR, with the probe's evidence and the owner's review."""
+def test_the_only_gate_recorded_isolated_is_the_reviewed_cached_entry():
+    """Steering's limit: an entry comes only in its own PR, with the probe's evidence and the owner's review.
+    The cached entry: the rootless podman gate with the dependency cache, from the base's probe run named in
+    it (D4 point 6)."""
     from agentgraph.core import orchestrator
+    from agentgraph.core.orchestrator import GateEntry
 
-    assert frozenset() == orchestrator.ISOLATED_GATES
+    reviewed = GateEntry(
+        backend="podman-rootless",
+        version="5.7.0",
+        os="Linux",
+        image="mirror.gcr.io/library/python@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016",
+        flags="b19c969620634a97",
+        probe="cce2f0e7a606e9e534897c38072bfcb403a7488a",
+        ci_run="48757011328",
+        commit="67bd12e2566ad224b6326e21ca245036343575d0",
+        kernels=("7.0.0-1020-azure",),
+    )
+    assert frozenset({reviewed}) == orchestrator.ISOLATED_GATES
 
 
 def test_an_entry_names_the_identity_the_way_the_backend_does():
