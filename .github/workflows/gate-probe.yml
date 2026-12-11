@@ -2,8 +2,10 @@ name: gate-probe
 # gate-isolation, task 2.1: measure on the hosted Linux runner which container engines ship, whether they run
 # rootless (unprivileged user namespaces), and what one locked-down container start costs; and run the gate
 # probe's baseline against today's gate (expected: fail, each canary it reached named). Measurement only: no
-# step here decides whether a gate is isolated, and nothing here is an ISOLATED_GATES entry's evidence yet
-# (D4 point 6: that run uses the base's probe). Its own workflow, so ci.yml's full jobs do not change.
+# step here decides whether a gate is isolated. D4 point 6: an entry's evidence is a run of its base's probe,
+# so only a run at the head of the branch an entry PR targets counts, never the entry PR's own run (task 3.4
+# would enforce that; until then it holds by which run the entry cites). Its summary shows the kernel release
+# the podman probe ran on (the kernel rule). Its own workflow, so ci.yml's full jobs do not change.
 # Task 2.5 adds the probe against the rootless podman gate, expected clean; still measurement, not an entry.
 on:
   pull_request:
@@ -66,7 +68,7 @@ jobs:
           root=$(mktemp -d)
           rc=0; uv run -q python scripts/gate_probe.py --backend podman "$root" > podman.json 2> podman.err || rc=$?
           echo "- podman gate identity: $(grep -o '"identity": "[^"]*"' podman.err | head -1)" | tee -a "$GITHUB_STEP_SUMMARY"
-          python3 -c "import json; d=json.load(open('podman.json')); print('podman gate:', d['result'], '; reached:', ', '.join(d['reached']) or 'none', '; inconclusive because:', '; '.join(d['why']) or 'n/a')" | tee -a "$GITHUB_STEP_SUMMARY" || tail -20 podman.err
+          python3 -c "import json; d=json.load(open('podman.json')); print('podman gate:', d['result'], '; kernel:', d.get('kernel'), '; reached:', ', '.join(d['reached']) or 'none', '; inconclusive because:', '; '.join(d['why']) or 'n/a')" | tee -a "$GITHUB_STEP_SUMMARY" || tail -20 podman.err
           test "$rc" -eq 0 && test "$(python3 -c "import json; print(json.load(open('podman.json'))['result'])")" = clean
       - name: the podman gate with the dependency cache (expected clean, pytest found in the gate)
         working-directory: graph
