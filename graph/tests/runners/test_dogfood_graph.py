@@ -40,8 +40,17 @@ def test_the_dogfood_graph_needs_a_clone(monkeypatch):
     from agentgraph.examples.dogfood_graph import graph
 
     monkeypatch.delenv("DOGFOOD_WORKDIR", raising=False)
-    with pytest.raises(SystemExit, match="DOGFOOD_WORKDIR"):
+    # The refusal must come first, whatever CLIs this machine has: a graph built past it fails here by
+    # assertion, on whatever it raised next (no CLI on PATH, say) or on not raising at all.
+    try:
         graph()
+    except (Exception, SystemExit) as e:  # noqa: BLE001 - which one it was is the assertion
+        refused = e
+    else:
+        pytest.fail("the dogfood graph was built with no DOGFOOD_WORKDIR")
+    assert isinstance(refused, SystemExit) and "DOGFOOD_WORKDIR" in str(refused), (
+        f"the graph got past the missing clone to {type(refused).__name__}"
+    )
 
 
 def test_rehearsal_of_the_dogfood_run(tmp_path):
