@@ -254,13 +254,18 @@ def test_each_mutant_run_keeps_its_own_hypothesis_examples(tmp_path, monkeypatch
 
     def run(cmd, cwd, env, **kw):
         seen.append(env.get("AGENTGRAPH_EXAMPLE_DB"))
+        if Path(env["PROVE_OUTCOME"]).name == "unchanged.json":  # the target first runs unchanged, and passes
+            report = {"test": "t", "when": "call", "outcome": "passed", "kind": None, "type": None}
+            Path(env["PROVE_OUTCOME"]).write_text(json.dumps({"exit": 0, "reports": [report]}))
+            return subprocess.CompletedProcess(cmd, 0, "", "")
         return subprocess.CompletedProcess(cmd, 1, "", "")
 
     monkeypatch.setattr(prove_tests.subprocess, "run", run)
     m = Mutant("mbx-x", "t", [("a.py", "x = 1", "x = 2")])
     prove_tests.run_mutant(src, m, tmp_path / "examples")
     prove_tests.run_mutant(src, m)
-    assert seen == [str(tmp_path / "examples" / "mbx-x"), None]
+    # each mutant run gets its own database; the unchanged run before it never does
+    assert seen == [None, str(tmp_path / "examples" / "mbx-x"), None, None]
 
 
 def test_the_mailbox_machine_uses_the_example_database_it_is_given(tmp_path):
@@ -273,3 +278,156 @@ def test_the_mailbox_machine_uses_the_example_database_it_is_given(tmp_path):
     out = subprocess.run([sys.executable, "-c", code], cwd=GRAPH, env=env, capture_output=True, text=True)
     assert out.returncode == 0, out.stderr[-800:]
     assert Path(out.stdout.strip()) == tmp_path / "db", out.stdout
+
+
+FIXTURE_CODE = "def double(x):\n    return x * 2\n\n\ndef ready():\n    return True\n"
+FIXTURE_TESTS = """import os
+import pytest
+from agentgraph.m import double, ready
+
+STATE = []
+
+
+@pytest.fixture
+def setup():
+    assert ready(), "not ready"
+    return 1
+
+
+def test_double():
+    assert double(2) == 4
+
+
+def test_double_by_fail():
+    if double(2) != 4:
+        pytest.fail("double is wrong")
+
+
+def test_double_raises_on_text():
+    with pytest.raises(TypeError):
+        double(None)
+
+
+def test_with_setup(setup):
+    assert double(setup) == 2
+
+
+def test_double_or_timeout():
+    if double(2) != 4:
+        pytest.fail("Timeout >60.0s")  # what pytest-timeout raises when a test runs out of time
+
+
+def test_double_or_exit():
+    if double(2) != 4:
+        os._exit(1)
+
+
+def test_a_sets_state():
+    STATE.append(1)
+
+
+def test_b_needs_a():
+    assert STATE == [1] and double(1) == 2
+"""
+
+
+def _fixture_tree(root: Path) -> Path:
+    """A tiny tree laid out as graph/ is: a package named agentgraph and its tests."""
+    src = root / "graph"
+    (src / "agentgraph").mkdir(parents=True)
+    (src / "tests").mkdir()
+    (src / "agentgraph" / "__init__.py").write_text("")
+    (src / "agentgraph" / "m.py").write_text(FIXTURE_CODE)
+    (src / "tests" / "__init__.py").write_text("")
+    (src / "tests" / "test_m.py").write_text(FIXTURE_TESTS)
+    return src
+
+
+def _judge(src: Path, name: str, test: str, old: str, new: str, expect: tuple[str, ...] = ()) -> str:
+    m = Mutant(name, f"tests/test_m.py::{test}", [("agentgraph/m.py", old, new)], expect=expect)
+    _, (res,) = prove_tests.prove([m], src, jobs=1)
+    return res.status
+
+
+def test_a_mutant_counts_only_when_its_target_fails_by_an_assertion(tmp_path, monkeypatch):
+    """The harness sweep, hole (b): a mutant counted as caught on any failure. It counts only when the target
+    fails in its own call by an assertion, `pytest.fail` or `pytest.raises`, or by an exception type the
+    mutant names as the defect's expected symptom; never by a name or other error, a set-up error, a timeout
+    or a run that ended before pytest could record it."""
+    monkeypatch.setattr(prove_tests, "ENFORCE", True)
+    src = _fixture_tree(tmp_path)
+    wrong = ("return x * 2", "return x * 3")
+    named = ("return x * 2", "return x * two")
+    raising = ("return x * 2", "raise ValueError(x)")
+    got = {
+        "assertion": _judge(src, "a", "test_double", *wrong),
+        "pytest.fail": _judge(src, "b", "test_double_by_fail", *wrong),
+        "pytest.raises": _judge(src, "c", "test_double_raises_on_text", "return x * 2", "return 0"),
+        "expected exception": _judge(src, "d", "test_double", *raising, expect=("ValueError",)),
+        "name error": _judge(src, "e", "test_double", *named),
+        "unexpected exception": _judge(src, "f", "test_double", *raising),
+        "set-up error": _judge(
+            src, "g", "test_with_setup", "    return True", "    return False"
+        ),  # an assertion, in set-up
+        "timeout": _judge(src, "h", "test_double_or_timeout", *wrong),
+        "no record": _judge(src, "i", "test_double_or_exit", *wrong),
+        "syntax error": _judge(src, "j", "test_double", "return x * 2", "return x *"),
+    }
+    assert got == {
+        "assertion": "killed",
+        "pytest.fail": "killed",
+        "pytest.raises": "killed",
+        "expected exception": "killed",
+        "name error": "not-caught",
+        "unexpected exception": "not-caught",
+        "set-up error": "not-caught",
+        "timeout": "not-caught",
+        "no record": "not-caught",
+        "syntax error": "error",
+    }
+
+
+def test_the_target_must_pass_unchanged_in_the_mutants_own_copy(tmp_path, monkeypatch):
+    """Hole (a): the baseline ran every target together in another copy, so a target that passes only
+    beside another test (here, one that needs test_a's state) passed there and then failed alone in the
+    mutant's copy, which counted as catching the mutant. Each target now runs unchanged, alone, in the
+    mutant's own copy first, and must pass."""
+    monkeypatch.setattr(prove_tests, "ENFORCE", True)
+    src = _fixture_tree(tmp_path)
+    ms = [
+        Mutant("a", "tests/test_m.py::test_a_sets_state", [("agentgraph/m.py", "return x * 2", "return x * 3")]),
+        Mutant("b", "tests/test_m.py::test_b_needs_a", [("agentgraph/m.py", "return x * 2", "return x * 3")]),
+    ]
+    _, results = prove_tests.prove(ms, src, jobs=1)
+    b = next(r for r in results if r.name == "b")
+    assert b.status == "error" and "does not pass unchanged in the mutant's copy" in b.detail, b
+
+
+def test_no_mutant_expects_a_name_import_syntax_or_attribute_error():
+    """An expected exception is the defect's symptom the test names; these are the mutant's own breakage."""
+    bad = {m.name: m.expect for m in prove_tests.MUTANTS if set(m.expect) & prove_tests.NEVER_EXPECTED}
+    assert not bad
+    assert {"NameError", "ImportError", "SyntaxError", "AttributeError", "TimeoutError"} <= prove_tests.NEVER_EXPECTED
+    assert not [m.name for m in prove_tests.MUTANTS if m.expect and not m.why], "an expected type with no reason"
+
+
+def test_a_listed_mutant_is_reported_uncounted_and_never_fails_the_run(tmp_path, monkeypatch):
+    """The sweep's list of mutants that no longer count and are not yet fixed: each is reported with its
+    reason, never as killed, and does not fail the run; every listed name is a mutant."""
+    assert set(prove_tests.UNCOUNTED) <= {m.name for m in prove_tests.MUTANTS}
+    monkeypatch.setattr(prove_tests, "ENFORCE", True)
+    monkeypatch.setattr(prove_tests, "UNCOUNTED", {"e": "a reason"})
+    src = _fixture_tree(tmp_path)
+    m = Mutant("e", "tests/test_m.py::test_double", [("agentgraph/m.py", "return x * 2", "return x * two")])
+    code, (res,) = prove_tests.prove([m], src, jobs=1)
+    assert (code, res.status) == (0, "uncounted") and "a reason" in res.detail and "NameError" in res.detail
+
+
+def test_a_report_only_leg_prints_what_would_not_count_and_still_counts_it(tmp_path, monkeypatch, capsys):
+    """For the sweep's first head only: Windows prints each mutant that would no longer count, so its list
+    comes from a run, and still counts it; Linux enforces."""
+    assert prove_tests.ENFORCE or not sys.platform.startswith("linux")  # Linux enforces
+    monkeypatch.setattr(prove_tests, "ENFORCE", False)
+    src = _fixture_tree(tmp_path)
+    assert _judge(src, "e", "test_double", "return x * 2", "return x * two") == "killed"
+    assert "would-not-count e: failed by NameError" in capsys.readouterr().out
