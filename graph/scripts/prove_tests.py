@@ -2111,7 +2111,7 @@ MUTANTS += [
             (
                 HANDOFF_,
                 "gate_facts(self.sandbox, path, self.kernel_probe, ctx.cancelled)",
-                "gate_facts(self.sandbox, path, self.kernel_probe)",
+                "gate_facts(self.sandbox, path, self.kernel_probe, lambda: False)",
             ),
         ],
     ),
@@ -4782,6 +4782,8 @@ MUTANTS += [  # gate wiring group 3 (3.1-3.4) and 2.7: saying why a gate is not 
             ),
         ],
         platform="posix",
+        expect=("FileNotFoundError",),
+        why="with no engine on PATH the readiness check raises it instead of reading podman missing: the defect itself",
     ),
     Mutant(
         "readiness-starts-a-container",
@@ -4983,6 +4985,8 @@ MUTANTS += [  # gate wiring group 3 (3.1-3.4) and 2.7: saying why a gate is not 
                 "    except RunnerError as e:  # no podman, say",
             )
         ],
+        expect=("FileNotFoundError",),
+        why="with no engine the command ends in this traceback instead of exit 2: the defect itself",
     ),
     Mutant(
         "a-cache-holding-a-place-is-accepted",
@@ -5237,6 +5241,7 @@ UNCOUNTED = {
             "heartbeat-cancels-on-one-failure",
             "a-renewal-has-no-deadline",
             "a-quiet-run-with-nothing-dead-ends-dead-lettered",
+            "a-stopped-gate-is-not-passable",
         ],
         "caught only by the real-time cap of the run it drives (`drive`, `orc.wait`): the run never ends",
     ),
