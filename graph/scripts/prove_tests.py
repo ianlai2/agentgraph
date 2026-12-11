@@ -2164,7 +2164,7 @@ MUTANTS += [
             (
                 HANDOFF_,
                 "gate_facts(self.sandbox, path, self.kernel_probe, ctx.cancelled)",
-                "gate_facts(self.sandbox, path, self.kernel_probe)",
+                "gate_facts(self.sandbox, path, self.kernel_probe, lambda: False)",
             ),
         ],
     ),
@@ -2522,6 +2522,8 @@ MUTANTS += [
                 '        if False and "job_isolation" not in {r["name"]',
             )
         ],
+        expect=("OperationalError",),
+        why="the old records database has no job_isolation column: the defect itself",
     ),
     # gate isolation 2.4: the dependency cache's build, its mount and the lockfile it covers
     Mutant(
@@ -2968,6 +2970,33 @@ MUTANTS += [
                 '    if first["kind"] in COUNTS:\n',
             )
         ],
+    ),
+    Mutant(
+        "a-runs-temp-folder-lengthens-every-path",
+        "tests/test_prove_tests.py::test_each_run_has_a_short_temp_folder_of_its_own_removed_after_it",
+        [
+            (
+                "scripts/prove_tests.py",
+                '    tmp = tempfile.mkdtemp(prefix="t")\n',
+                '    tmp = tempfile.mkdtemp(prefix="t", dir=work.parent)\n',
+            )
+        ],
+    ),
+    Mutant(
+        "a-runs-temp-folder-is-shared",
+        "tests/test_prove_tests.py::test_each_run_has_a_short_temp_folder_of_its_own_removed_after_it",
+        [
+            (
+                "scripts/prove_tests.py",
+                '    tmp = tempfile.mkdtemp(prefix="t")\n',
+                '    tmp = str(work.parent / "t")\n    os.makedirs(tmp, exist_ok=True)\n',
+            )
+        ],
+    ),
+    Mutant(
+        "a-runs-temp-folder-is-left-behind",
+        "tests/test_prove_tests.py::test_each_run_has_a_short_temp_folder_of_its_own_removed_after_it",
+        [("scripts/prove_tests.py", "        shutil.rmtree(tmp, ignore_errors=True)\n", "        pass\n")],
     ),
     Mutant(
         "the-target-is-not-run-unchanged-first",
@@ -4841,6 +4870,8 @@ MUTANTS += [  # gate wiring group 3 (3.1-3.4) and 2.7: saying why a gate is not 
             ),
         ],
         platform="posix",
+        expect=("FileNotFoundError",),
+        why="with no engine on PATH the readiness check raises it instead of reading podman missing: the defect itself",
     ),
     Mutant(
         "readiness-starts-a-container",
@@ -5042,6 +5073,8 @@ MUTANTS += [  # gate wiring group 3 (3.1-3.4) and 2.7: saying why a gate is not 
                 "    except RunnerError as e:  # no podman, say",
             )
         ],
+        expect=("FileNotFoundError",),
+        why="with no engine the command ends in this traceback instead of exit 2: the defect itself",
     ),
     Mutant(
         "a-cache-holding-a-place-is-accepted",
@@ -5318,6 +5351,7 @@ UNCOUNTED = {
             "heartbeat-cancels-on-one-failure",
             "a-renewal-has-no-deadline",
             "a-quiet-run-with-nothing-dead-ends-dead-lettered",
+            "a-stopped-gate-is-not-passable",
         ],
         "caught only by the real-time cap of the run it drives (`drive`, `orc.wait`): the run never ends",
     ),
@@ -5404,10 +5438,10 @@ def _pytest(
     env = {**os.environ, "PYTHONPATH": str(work), "PYTHONDONTWRITEBYTECODE": "1"}
     env.pop("AGENTGRAPH_EXAMPLE_DB", None)
     env.pop("PROVE_OUTCOME", None)
-    # each run has a temporary directory of its own, so runs side by side never see each other's files
-    tmp = work.parent / f"tmp-{outcome.stem if outcome is not None else 'run'}"
-    tmp.mkdir(exist_ok=True)
-    env.update({"TMPDIR": str(tmp), "TEMP": str(tmp), "TMP": str(tmp)})
+    # each run has a temporary directory of its own, so runs side by side never see each other's files; it
+    # sits right in the system's, so the paths a test builds there (a socket's, say) stay as short as in a plain run
+    tmp = tempfile.mkdtemp(prefix="t")
+    env.update({"TMPDIR": tmp, "TEMP": tmp, "TMP": tmp})
     if examples is not None:  # speed item 2: the Hypothesis examples of this mutant's last run, replayed first
         env["AGENTGRAPH_EXAMPLE_DB"] = str(examples)
     plug: list[str] = []
@@ -5416,7 +5450,10 @@ def _pytest(
         env["PROVE_OUTCOME"] = str(outcome)
         plug = ["-p", PLUGIN]
     cmd = [sys.executable, "-m", "pytest", "-x", "-q", "-p", "no:cacheprovider", *plug, "--timeout=60", *tests]
-    return subprocess.run(cmd, cwd=work, env=env, capture_output=True, text=True, timeout=600)
+    try:
+        return subprocess.run(cmd, cwd=work, env=env, capture_output=True, text=True, timeout=600)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def _reports(outcome: Path) -> list[dict] | None:
