@@ -150,7 +150,7 @@ def gate_facts(
     sandbox: GateSandbox,
     checkout: Path,
     probe: Probe | None,
-    cancelled: Callable[[], bool] = lambda: False,
+    cancelled: Callable[[], bool],
 ) -> GateFacts:
     """The one writer of a gate's isolation facts (gate wiring 2.4, D4), read at gate time from the sandbox the
     command runs in: the identity if the sandbox covers this checkout (gate isolation 3.1 and 3.2), the kernel

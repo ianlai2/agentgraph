@@ -2204,6 +2204,17 @@ MUTANTS += [
             ),
         ],
     ),
+    Mutant(  # row 1: a vendoring gate may leave the run's cancel out
+        "gate-facts-may-leave-the-cancel-out",
+        "tests/runners/test_handoff.py::test_gate_facts_is_the_one_writer_of_a_gates_isolation_facts",
+        [
+            (
+                HANDOFF_,
+                "    probe: Probe | None,\n    cancelled: Callable[[], bool],\n) -> GateFacts:",
+                "    probe: Probe | None,\n    cancelled: Callable[[], bool] = lambda: False,\n) -> GateFacts:",
+            )
+        ],
+    ),
     Mutant(  # gate wiring 2.8: an operator's extra allowlist passes the gate backend to a child
         "the-gate-backend-reaches-a-child",
         "tests/runners/test_env.py::test_the_gate_backend_variable_never_reaches_a_child",

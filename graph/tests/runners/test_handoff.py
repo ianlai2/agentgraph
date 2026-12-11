@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import stat
@@ -819,23 +820,28 @@ def test_gate_facts_is_the_one_writer_of_a_gates_isolation_facts(repo, monkeypat
     def probe(answer):
         return lambda box, root, cancelled: Verdict(*answer)
 
+    def never() -> bool:
+        return False
+
+    # the run's cancel is required: a vendoring gate cannot leave its probe running past a cancel by omission
+    assert inspect.signature(gate_facts).parameters["cancelled"].default is inspect.Parameter.empty
     key = entry.key
-    assert gate_facts(_KernelBox("seen"), repo, probe(("fail", ["read:token"], []))) == {
+    assert gate_facts(_KernelBox("seen"), repo, probe(("fail", ["read:token"], [])), never) == {
         "gate_isolation": key,
         "gate_kernel": "seen",
         "gate_kernel_probe": None,
         "gate_probe_reached": None,
     }
-    assert gate_facts(_KernelBox("unseen"), repo, probe(("fail", ["read:token"], []))) == {
+    assert gate_facts(_KernelBox("unseen"), repo, probe(("fail", ["read:token"], [])), never) == {
         "gate_isolation": key,
         "gate_kernel": "unseen",
         "gate_kernel_probe": "fail",
         "gate_probe_reached": "read:token",
     }
-    assert gate_facts(_KernelBox("unseen"), repo, None)["gate_kernel_probe"] == "not run (no probe)"
+    assert gate_facts(_KernelBox("unseen"), repo, None, never)["gate_kernel_probe"] == "not run (no probe)"
     uncovered = _KernelBox("unseen")
     uncovered.covers = lambda checkout: False
-    assert gate_facts(uncovered, repo, probe(("clean", [], []))) == {
+    assert gate_facts(uncovered, repo, probe(("clean", [], [])), never) == {
         "gate_isolation": None,
         "gate_kernel": "unseen",
         "gate_kernel_probe": None,

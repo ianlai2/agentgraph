@@ -73,3 +73,7 @@
   - Five probe-answer mutants survived: random answers seldom landed one field away from clean. The strategies now make each field the clean one about half the time, with an explicit example for each single step away from clean.
   - `the-probe-runs-in-the-orchestrators-process` was anchored on the old default `spawn` and is now re-anchored.
   - Each of the seven was killed with `--only`. `prove_tests.py --changed origin/gate-isolation`: 315 of 315 killed. The full suite with `--strict-skips` passes.
+- Before reporting this round, two more fixes:
+  - The new gate-probe step piped its check into `tee`. The workflow sets no shell, so Actions runs `bash -e` without pipefail, and a failed check could not turn the step red. The check now writes to a file, and its exit status decides the step. Simulated here with the host gate standing in: exit 0 as written, exit 1 with a missing interpreter.
+  - `gate_facts`' `cancelled` is now required, so a vendoring gate cannot leave its probe running past a cancel by omission (new mutant `gate-facts-may-leave-the-cancel-out`).
+  - `prove_tests.py --changed origin/gate-isolation`: 316 of 316 killed.
