@@ -248,10 +248,13 @@ def real_clock_runs(tests: Path) -> dict[str, int]:
       caller's, so it is counted where the call names no clock;
     - an `Orchestrator(...)` given no limits;
     - a call of a test helper that makes either, at any depth, defined in the file or imported by name from
-      another file under `tests`.
+      another file under `tests`;
+    - each under another name: an import's `as`, a module-level `x = name`, or a module's attribute (`m.Limits`);
+    - a call whose `**` expansion the rule cannot read (anything but the enclosing function's own `**` parameter,
+      which passes it on, or a dict literal with string keys) counts as one on the real clock (codex round 17).
     What no rule over tests can see: product code that reads the clock itself, whatever clock its run was
-    given (a lock's wait, a process poll), and a helper reached other than by its name (a fixture passed
-    around, `getattr`, a lambda)."""
+    given (a lock's wait, a process poll), and a helper reached other than by its name or one of those aliases
+    (a fixture passed around, `getattr`, a lambda, an alias made inside a function)."""
     import ast
 
     trees = {f: ast.parse(f.read_text(encoding="utf-8")) for f in sorted(tests.rglob("*.py"))}
@@ -260,32 +263,82 @@ def real_clock_runs(tests: Path) -> dict[str, int]:
         f: {n.name for n in t.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))} for f, t in trees.items()
     }
     imported: dict[Path, dict[str, tuple[Path, str]]] = {f: {} for f in trees}
+    renamed: dict[Path, dict[str, str]] = {f: {} for f in trees}  # a local name for another: `as`, `x = name`
+    passed_on: dict[int, str | None] = {}  # each call's enclosing function's `**` parameter
+    in_builder: set[int] = set()  # calls inside a builder's own definition: its caller names the clock
     for f, t in trees.items():
         for n in ast.walk(t):
-            if isinstance(n, ast.ImportFrom) and n.module in by_module:
-                imported[f].update({a.asname or a.name: (by_module[n.module], a.name) for a in n.names})
+            if isinstance(n, ast.ImportFrom):
+                renamed[f].update({a.asname: a.name for a in n.names if a.asname})
+                if n.module in by_module:
+                    imported[f].update({a.asname or a.name: (by_module[n.module], a.name) for a in n.names})
+            elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):  # outer first, so the innermost wins
+                kw = n.args.kwarg.arg if n.args.kwarg else None
+                passed_on.update({id(c): kw for c in ast.walk(n) if isinstance(c, ast.Call)})
+                if n.name in LIMIT_BUILDERS:
+                    in_builder.update(id(c) for c in ast.walk(n) if isinstance(c, ast.Call))
+        for n in t.body:
+            if isinstance(n, ast.Assign) and isinstance(n.value, ast.Name):
+                renamed[f].update({x.id: n.value.id for x in n.targets if isinstance(x, ast.Name)})
+
+    def local(f: Path, name: str) -> str:
+        seen = set()
+        while name in renamed[f] and name not in seen and name not in imported[f]:
+            seen.add(name)
+            name = renamed[f][name]
+        return name
+
+    def named(f: Path, call: ast.Call) -> str | None:
+        if isinstance(call.func, ast.Attribute):
+            return call.func.attr
+        if not isinstance(call.func, ast.Name):
+            return None
+        name = local(f, call.func.id)
+        return imported[f][name][1] if name in imported[f] else renamed[f].get(name, name)
 
     def callee(f: Path, call: ast.Call) -> tuple[Path, str] | None:
         if not isinstance(call.func, ast.Name):
             return None
-        return (f, call.func.id) if call.func.id in defs[f] else imported[f].get(call.func.id)
+        name = local(f, call.func.id)
+        return (f, name) if name in defs[f] else imported[f].get(name)
 
-    passers: set[tuple[Path, str]] = set()  # helpers that pass `**` on to a builder: builders themselves
+    passers: dict[tuple[Path, str], str] = {}  # helpers that pass `**` on to a builder, with what it must name
 
-    def builder(f: Path, call: ast.Call) -> bool:
-        return isinstance(call.func, ast.Name) and call.func.id in LIMIT_BUILDERS or callee(f, call) in passers
+    def needs(f: Path, call: ast.Call) -> str | None:
+        """What a call must name to give its run a clock, if it builds one."""
+        name = named(f, call)
+        if name in LIMIT_BUILDERS:
+            return "clock"
+        if name == "Orchestrator" and len(call.args) < 3:
+            return "limits"
+        return passers.get(callee(f, call))  # pyright: ignore[reportArgumentType]
+
+    def keywords(call: ast.Call) -> tuple[set[str], bool]:
+        """The keywords a call names (any other `**` names none) and whether it passes its function's `**` on."""
+        names, passes = set(), False
+        for k in call.keywords:
+            v = k.value
+            if k.arg is not None:
+                names.add(k.arg)
+            elif isinstance(v, ast.Name) and v.id == passed_on.get(id(call)):
+                passes = True
+            elif isinstance(v, ast.Dict) and all(
+                isinstance(x, ast.Constant) and isinstance(x.value, str) for x in v.keys
+            ):
+                names |= {x.value for x in v.keys if isinstance(x, ast.Constant)}
+        return names, passes
 
     def builds(f: Path, call: ast.Call) -> bool:
-        named = {k.arg for k in call.keywords}
-        if None in named:  # `**kw`: passed on, so the caller's call is the one counted
+        need = needs(f, call)
+        if need is None or id(call) in in_builder:
             return False
-        if builder(f, call):
-            return "clock" not in named
-        is_orc = isinstance(call.func, ast.Name) and call.func.id == "Orchestrator"
-        return is_orc and len(call.args) < 3 and "limits" not in named
+        names, passes = keywords(call)
+        return not passes and need not in names  # passed on: the caller's call is the one counted
 
-    def passes_on(f: Path, call: ast.Call) -> bool:
-        return builder(f, call) and None in {k.arg for k in call.keywords}
+    def passes_on(f: Path, call: ast.Call) -> str | None:
+        need = needs(f, call)
+        names, passes = keywords(call)
+        return need if need is not None and passes and need not in names else None
 
     helpers: set[tuple[Path, str]] = set()
 
@@ -300,8 +353,9 @@ def real_clock_runs(tests: Path) -> dict[str, int]:
                 if not isinstance(d, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     continue
                 calls = [c for c in ast.walk(d) if isinstance(c, ast.Call)]
-                if (f, d.name) not in passers and any(passes_on(f, c) for c in calls):
-                    passers.add((f, d.name))
+                passing = next((k for c in calls if (k := passes_on(f, c))), None)
+                if (f, d.name) not in passers and passing:
+                    passers[(f, d.name)] = passing
                     grew = True
                 if (f, d.name) not in helpers and reaching(f, d):
                     helpers.add((f, d.name))
@@ -404,6 +458,17 @@ HELPER_BYPASSES = {
     # limits passed on with `**` are the caller's: counted where the call names no clock
     "from tests.core.conftest import fast_limits\n\n\ndef mk(**kw):\n    return fast_limits(**kw)\n\n\n"
     "def test_x():\n    mk()\n    mk(clock=lambda: 0.0)\n": 1,
+    # codex round 17, row 2: an expansion the rule cannot read is a run on the real clock
+    "from tests.core.conftest import fast_limits\n\n\ndef test_x():\n    fast_limits(**{})\n": 1,
+    "from tests.core.conftest import fast_limits\n\n\ndef test_x(opts):\n    fast_limits(**opts)\n": 1,
+    "from tests.core.conftest import fast_limits\n\n\ndef test_x():\n    fast_limits(**{'clock': lambda: 0.0})\n"
+    "    fast_limits()\n": 1,
+    # codex round 17, row 3: a builder or an orchestrator under another name, imported or assigned
+    "from tests.core.conftest import fast_limits as limits\n\n\ndef test_x():\n    limits()\n": 1,
+    "from agentgraph.core import Orchestrator as Orc\n\n\ndef test_x():\n    Orc([], 'm.db')\n": 1,
+    "from tests.core.conftest import fast_limits\n\nlimits = fast_limits\n\n\ndef test_x():\n    limits()\n": 1,
+    "import tests.core.conftest as c\n\n\ndef test_x():\n    c.fast_limits()\n": 1,
+    "from tests.helpers import go as run\n\n\ndef test_x():\n    run()\n": 1,
 }
 HELPERS = "from tests.core.conftest import fast_limits\n\n\ndef build():\n    return fast_limits()\n\n\ndef go():\n    build()\n"
 
