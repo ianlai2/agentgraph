@@ -84,32 +84,27 @@ def test_a_failure_claim_needs_a_job_that_ran_and_failed():
     assert cc.check(claim, recorded({**GREEN, "conclusion": "cancelled"}, jobs=stopped)) == []  # C54's run
 
 
-def test_a_green_on_a_re_run_needs_its_attempt_and_flake_named():
-    """C85 (checklist item 26): a run that was green only on a re-run is not proof. A green claim on it must name
-    the attempt and the flake's Corrections id on its line; a run whose attempt is not recorded fails closed.
-    A failure claim needs neither: a re-run cannot make a red result look better."""
-    fetch = recorded({**GREEN, "run_attempt": 2})
-    assert "attempt 2" in " ".join(cc.check(cc.claims("CI run 1 on d52188d: green")[0], fetch))
-    fixed = lambda cid, run_id: None  # noqa: E731 - the Corrections log names C85's fix, an ancestor of the head
-    named = cc.claims("CI run 1 on d52188d: green on attempt 2, after the flake C85")[0]
-    assert cc.check(named, fetch, fixed) == []
-    assert cc.check(named, fetch)  # nothing to check the Corrections log with
-    assert cc.check(named, fetch, lambda cid, run_id: "not fixed")
-    assert cc.check(cc.claims("CI run 1 on d52188d: green on attempt 1, after the flake C85")[0], fetch)
-    assert cc.check(cc.claims("CI run 1 on d52188d: green on attempt 2")[0], fetch)  # no flake named
+def test_a_green_claim_on_a_re_run_always_fails():
+    """Checklist item 26, as the owner decided after codex round 11 row 4: a run that was green only on a
+    re-run never backs a green claim, whatever the line names; a run whose attempt is not recorded fails
+    closed. A failure claim is unaffected: a re-run cannot make a red result look better."""
+    for n in (2, 3):
+        fetch = recorded({**GREEN, "run_attempt": n})
+        for line in ("green", f"green on attempt {n}, after the flake C85"):
+            why = " ".join(cc.check(cc.claims(f"CI run 1 on d52188d: {line}")[0], fetch))
+            assert f"attempt {n}" in why and "push the fix" in why, why
     assert cc.check(cc.claims("CI run 1 on d52188d: green")[0], recorded({**GREEN, "run_attempt": None}))
+    assert cc.check(cc.claims("CI run 1 on d52188d: green")[0], recorded(GREEN)) == []
     failed = [{"id": 7, "name": "graph (ubuntu-latest)", "conclusion": "failure", "steps": [{"conclusion": "failure"}]}]
     red = recorded({**GREEN, "conclusion": "failure", "run_attempt": 2}, jobs=failed)
     assert cc.check(cc.claims("CI run 1 on d52188d: red")[0], red) == []
-
 
 def test_each_claim_prints_the_attempt_of_its_run(monkeypatch, capsys):
     monkeypatch.setenv("PR_BODY", "CI run 1 on d52188d: green on attempt 2, after the flake C85")
     monkeypatch.setenv("GITHUB_TOKEN", "t")
     monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
     monkeypatch.setattr(cc, "api_fetch", lambda repo, token: recorded({**GREEN, "run_attempt": 2}))
-    monkeypatch.setattr(cc.check_report, "fixed_at", lambda head, repo=".": lambda cid, run_id: None)
-    assert cc.main(["check_claims.py"]) == 0
+    assert cc.main(["check_claims.py"]) == 1  # a re-run never backs a green
     assert "CI run 1 on d52188d: attempt 2" in capsys.readouterr().err
 
 

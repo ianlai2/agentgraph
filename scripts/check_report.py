@@ -21,7 +21,7 @@ import os
 import re
 import subprocess
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 import urllib.request
 from pathlib import Path
 
@@ -32,13 +32,6 @@ RUN = re.compile(r"^[*_ \t]*full CI:[*_ \t]*run\s+(\d+)", re.IGNORECASE | re.MUL
 RUN_LINE = re.compile(r"^[*_ \t]*full CI:[*_ \t]*run\s+(\d+).*$", re.IGNORECASE | re.MULTILINE)
 # C85 (checklist item 26): a green that needed a re-run is not proof unless the line citing it names the
 # attempt and the flake's Corrections id (`attempt 2 ... C85`). check_claims.py applies the same rule.
-ATTEMPT = re.compile(r"\battempt (\d+)\b", re.IGNORECASE)
-FLAKE = re.compile(r"\bC\d+\b")
-FIXED_IN = re.compile(r"\bfixed in `?([0-9a-f]{7,40})\b")
-FAILED_TEST = re.compile(r"([\w./-]+\.py)::[\w\[\]./-]+")  # the test a flake's row names, `path.py::name`
-NAMED_FILE = re.compile(r"`([\w./-]+\.\w+)(?:::[^`]*)?`")  # a file a row names in backticks
-# Why a Corrections id does not name a fixed flake (codex round 9, row 9); None when it does
-Fixed = Callable[[str, object], "str | None"]  # (Corrections id, run id) -> why it backs no re-run
 WORKFLOW = ".github/workflows/ci.yml"
 # Every job of ci.yml at the run's commit is required, read from the file at that commit (codex round 11,
 # row 1), but `changes`, which only decides whether code changed. A required job counts as run only when
@@ -178,7 +171,6 @@ def problems(
     run: dict | None = None,
     jobs: list[dict] | None = None,
     head: str | None = None,
-    fixed: Fixed | None = None,
     need: Need | None = None,
 ) -> list[str]:
     """Why `body` may not say it is ready to merge; empty if it may, or if its verdict is no."""
@@ -210,8 +202,7 @@ def problems(
     green = {name for j in jobs or [] if (name := j.get("name")) in need and ran(j, need[name])}
     if missing := sorted(set(need) - green):
         out.append(f"full CI run {rid} has no green {', '.join(missing)}")
-    line = next(m[0] for m in RUN_LINE.finditer(body) if m[1] == rid)
-    if why := rerun_problem(run, line, f"full CI run {rid}", fixed):
+    if why := rerun_problem(run, f"full CI run {rid}"):
         out.append(why)
     return out
 
@@ -222,78 +213,20 @@ def attempt(run: dict) -> int | None:
     return n if isinstance(n, int) and not isinstance(n, bool) and n >= 1 else None
 
 
-def rerun_problem(run: dict, line: str, where: str, fixed: Fixed | None = None) -> str | None:
-    """Why a green `run` cannot back `line` because it needed a re-run (C85, checklist item 26); None if it can.
-    A re-run counts only if the line names the attempt and a Corrections id whose row names the commit that
-    fixed the flake, an ancestor of the head (`fixed`, codex round 9, row 9)."""
+def rerun_problem(run: dict, where: str) -> str | None:
+    """Why a green `run` cannot back a green or "ready" because it needed a re-run; None if it can. As the owner
+    decided (codex round 11 row 4, checklist item 26), a green on any attempt but the first never counts,
+    whatever the line names: the flake is recorded under the failure protocol, its fix pushed, and the new
+    head must be green on attempt 1. A run whose attempt is not recorded fails closed."""
     n = attempt(run)
     if n is None:
         return f"{where}: the API does not say which attempt it is, so it cannot back a green"
-    if n == 1:
-        return None
-    named, ids = ATTEMPT.search(line), FLAKE.findall(line)
-    if not (named and int(named[1]) == n and ids):
+    if n > 1:
         return (
-            f"{where} was green only on attempt {n}: a re-run is not proof (checklist item 26) unless the line "
-            f"names attempt {n} and the flake's Corrections id (C<n>)"
+            f"{where} was green only on attempt {n}: a re-run never counts (checklist item 26); record the flake, "
+            "push the fix, and cite a run of the new head that is green on attempt 1"
         )
-    if fixed is None:
-        return f"{where} was green only on attempt {n}, and there is no Corrections log to check {ids[0]} against"
-    # codex round 10, row 2: every id the line cites must qualify, not any one of them
-    whys = [fixed(cid, run.get("id")) for cid in dict.fromkeys(ids)]
-    if any(whys):
-        return f"{where} was green only on attempt {n}: {'; '.join(w for w in whys if w)}"
     return None
-
-
-def flake_fix(
-    cid: str,
-    run_id: object,
-    notes: str,
-    is_ancestor: Callable[[str], bool],
-    changed: Callable[[str], set[str]],
-) -> str | None:
-    """Why `cid` names no fixed flake of run `run_id`: its Corrections row must name the failing test
-    (`path.py::name`), the run whose attempt was red (`run <id>`), and `fixed in <commit>`, an ancestor of the
-    head that changes that test's file or a file the row names (codex round 10, row 2)."""
-    rows = [x for x in notes.splitlines() if re.match(rf"^\|\s*{re.escape(cid)}\s*\|", x)]
-    if not rows:
-        return f"{cid} has no Corrections row at the head"
-    row = "\n".join(rows)
-    tests = FAILED_TEST.findall(row)
-    if not tests:
-        return f"{cid}'s Corrections row names no failing test (`path.py::name`)"
-    if not re.search(rf"\brun {re.escape(str(run_id))}\b", row):
-        return f"{cid}'s Corrections row does not name the red attempt's run (run {run_id})"
-    shas = [m[1] for m in FIXED_IN.finditer(row)]
-    if not shas:
-        return f"{cid}'s Corrections row names no 'fixed in <commit>'"
-    named = set(tests) | set(NAMED_FILE.findall(row))
-    for sha in shas:
-        if not is_ancestor(sha):
-            return f"the commit that fixed {cid} ({sha}) is not an ancestor of the head"
-        files = changed(sha)
-        if not any(f == p or f.endswith("/" + p) for f in files for p in named):
-            return f"the commit that fixed {cid} ({sha}) changes neither the test nor a file its row names"
-    return None
-
-
-def fixed_at(head: str, repo: str = ".") -> Fixed:
-    """`flake_fix` against every Corrections log (`openspec/**/notes.md`) as it is at `head` in `repo`."""
-
-    def git(*args: str) -> subprocess.CompletedProcess:
-        return subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, encoding="utf-8")
-
-    listed = git("ls-tree", "-r", "--name-only", head, "--", "openspec").stdout.splitlines()
-    notes = "\n".join(git("show", f"{head}:{p}").stdout for p in listed if p.endswith("notes.md"))
-
-    def is_ancestor(sha: str) -> bool:
-        return git("merge-base", "--is-ancestor", sha, head).returncode == 0
-
-    def changed(sha: str) -> set[str]:
-        return set(git("diff-tree", "--root", "--no-commit-id", "--name-only", "-r", "-m", sha).stdout.split())
-
-    return lambda cid, run_id: flake_fix(cid, run_id, notes, is_ancestor, changed)
 
 
 def ran(job: dict, need: tuple[str, ...]) -> bool:
@@ -336,7 +269,7 @@ def main(argv: list[str]) -> int:
         except WorkflowError as e:
             print(f"report: {e}", file=sys.stderr)
             need = None
-        found = problems(body, run, _get(api + "/jobs?per_page=100", token)["jobs"], head, fixed_at(str(head)), need)
+        found = problems(body, run, _get(api + "/jobs?per_page=100", token)["jobs"], head, need)
     for p in found:
         print(f"report: {p}", file=sys.stderr)
     print("report: ok" if not found else "report: not ready", file=sys.stderr)
