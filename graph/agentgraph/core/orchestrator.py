@@ -625,7 +625,8 @@ class Orchestrator:
 
     def _unverified(self, node: Node, run_id: str, meta: dict, board: dict[str, str]) -> tuple[str, str | None]:
         """Why a `final` must wait (review risk 7), or "" when it may go: in a graph with a verifier,
-        the latest verdict must be `pass`, its gate `pass` or `none`, and its SHA the current handoff's.
+        the latest verdict must be `pass`, its gate `pass` or one that never ran (`inconclusive`, or `none` in old
+        records), and its SHA the current handoff's.
         Also returns that verdict's gate, so a run that ends without one can say so. `board` is the board as
         the finishing action leaves it, its own artifacts applied (codex round 9, row 3)."""
         verifiers = [n for n in self.nodes.values() if _role(n) == "verifier"]

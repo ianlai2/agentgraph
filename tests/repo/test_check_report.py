@@ -261,6 +261,73 @@ def test_the_required_jobs_are_ci_ymls_at_the_runs_commit(tmp_path):
     assert problems(body, run, a, HEAD, need=check_report.jobs_at(before, repo=str(tmp_path))) == []
     assert "could not be read" in " ".join(problems(body, run, a, HEAD, need=None))
 
+CI_TEXT = (ROOT / CI).read_text(encoding="utf-8")
+
+
+def _swap(text: str, old: str, new: str) -> str:
+    assert text.count(old) == 1, old
+    return text.replace(old, new, 1)
+
+
+def _listed(text: str, skip: tuple[str, int | None]) -> list[dict]:
+    """The job list GitHub would give a run of `text` (from a YAML parser, not the reader under test), every
+    job and named step green but one: the `skip` job (its first by that name), or that job's step at index."""
+    jobs, done = [], False
+    for _, shown, named in _yaml_jobs(text):
+        steps = [{"name": st, "conclusion": "success"} for st in named]
+        job = {"name": shown, "conclusion": "success", "steps": steps}
+        if shown == skip[0] and not done:
+            done = True
+            if skip[1] is None:
+                job = {"name": shown, "conclusion": "skipped", "steps": []}
+            else:
+                steps.insert(skip[1], {"name": steps[skip[1]]["name"], "conclusion": "skipped"})
+        jobs.append(job)
+    return jobs
+
+
+# Codex round 12, rows 1, 2 and 5: the checker keys jobs by the name GitHub lists and steps by their names,
+# and leaves unnamed steps out. Each ci.yml below breaks one of those assumptions, with a run of it in which
+# a check was skipped while every name the checker looks for still shows green.
+_UNNAMED = _swap(CI_TEXT, "      - name: checks in the copy\n        run: |\n", "      - run: |\n")
+UNSOUND = {
+    "two jobs share the name": (_swap(CI_TEXT, "  docker:\n", "  docker:\n    name: vendored\n"), ("vendored", None)),
+    "two steps of job 'vendored' share the name": (
+        _swap(CI_TEXT, "      - name: checks in the copy\n", "      - name: copy graph/ alone\n"),
+        ("vendored", 0),
+    ),
+    "a run step with no name": (_UNNAMED, ("vendored", None)),
+}
+
+
+def _unnamed_run(jobs: list[dict]) -> list[dict]:
+    """The unnamed step's run: GitHub lists it as `Run ...`, skipped, beside the named step that passed."""
+    for job in jobs:
+        if job["name"] == "vendored":
+            job.update(conclusion="success", steps=[{"name": "copy graph/ alone", "conclusion": "success"},
+                                                    {"name": "Run cd ../graph-copy", "conclusion": "skipped"}])  # fmt: skip
+    return jobs
+
+
+@pytest.mark.parametrize("rule", sorted(UNSOUND))
+def test_a_workflow_whose_names_do_not_key_one_job_or_step_backs_no_ready(rule, monkeypatch, capsys):
+    """Codex round 12, rows 1, 2 and 5: the name-keyed lookups are sound only if job names are unique, step
+    names are unique within a job and every run step is named. The reader refuses a ci.yml that breaks any of
+    them at the run's own commit, so the old checker's pass on these runs (one check skipped) is a refusal."""
+    text, skip = UNSOUND[rule]
+    listed = _listed(text, skip)
+    if rule == "a run step with no name":
+        listed = _unnamed_run(listed)
+    run = {"head_sha": HEAD, "conclusion": "success", "path": CI, "run_attempt": 1}
+    for name, value in (("GITHUB_TOKEN", "t"), ("GITHUB_REPOSITORY", "o/r"), ("HEAD_SHA", HEAD)):
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("PR_BODY", "Full CI: run 123, all jobs green.\n\nReady to merge: yes.")
+    monkeypatch.setattr(check_report, "_get", lambda url, token: {"jobs": listed} if url.endswith("per_page=100") else run)
+    monkeypatch.setattr(check_report, "jobs_at", lambda sha, path: check_report.required_jobs(text))
+    assert check_report.main(["check_report.py", "--online"]) == 1, rule
+    assert rule in capsys.readouterr().err
+
+
 def test_a_report_with_no_verdict_line_is_refused():
     """Review row E: a body with no "Ready to merge:" line at all passed, so a report could drop its verdict."""
     assert problems("Full CI: run 123, all green.")
