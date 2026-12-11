@@ -4,6 +4,7 @@
 
 | Id | Date | Where | Class | Fix |
 |---|---|---|---|---|
+| R1 | 2026-12-11 | CI run 48836277658 on db63317, graph (windows-latest): failed, `test_a_killed_holder_frees_the_lock_with_no_stale_lock_broken` | [windows-process-identity] (new): the test took `Popen.pid` for the process that holds the lock; on Windows a venv's `python.exe` is a launcher that starts the interpreter as a child, so the lock named another pid (`assert '2128' == '3512'`). Not re-run. The holder now prints its own pid and the tests use that. No rule yet catches a test that equates `Popen.pid` with the script's own pid; recorded under failures not yet prevented. |
 
 ## 2026-12-11 — the system's lock (Claude)
 

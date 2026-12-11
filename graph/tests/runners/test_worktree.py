@@ -244,19 +244,21 @@ class Ticks:
 # "child" it first starts a child that inherits every inheritable descriptor and outlives it (an agent or a
 # job started while the lock is held); the child reads the holder's stdin, so the test ends it by closing it.
 HOLD = """
-import subprocess, sys
+import os, subprocess, sys
 from pathlib import Path
 from agentgraph.runners import worktree
 with worktree._locked(Path(sys.argv[1])):
     child = None
     if sys.argv[2] == "child":
         child = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], close_fds=False)
-    print("held", child.pid if child else 0, flush=True)
+    print("held", os.getpid(), child.pid if child else 0, flush=True)
     sys.stdin.read()
 """
 
 
-def _killed_holder(target: Path, child: bool) -> tuple[subprocess.Popen, int]:
+def _killed_holder(target: Path, child: bool) -> tuple[subprocess.Popen, int, int]:
+    """The holder's pid is the one it prints: on Windows a venv's `python.exe` is a launcher, so `Popen.pid`
+    is not the process that holds the lock (registry-os-lock, R1)."""
     env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[2])}
     holder = subprocess.Popen(
         [sys.executable, "-c", HOLD, str(target), "child" if child else "none"],
@@ -270,7 +272,7 @@ def _killed_holder(target: Path, child: bool) -> tuple[subprocess.Popen, int]:
     assert said[:1] == ["held"], said
     holder.kill()
     holder.wait()
-    return holder, int(said[1])
+    return holder, int(said[1]), int(said[2])
 
 
 def test_two_holders_in_one_process_exclude_each_other(tmp_path):
@@ -295,9 +297,9 @@ def test_a_killed_holder_frees_the_lock_with_no_stale_lock_broken(tmp_path):
     from agentgraph.runners import worktree
 
     target = tmp_path / "registry.json"
-    holder, _ = _killed_holder(target, child=False)
+    _, held_by, _ = _killed_holder(target, child=False)
     lock = tmp_path / ("registry.json" + worktree.LOCK_SUFFIX)
-    assert lock.read_text().strip() == str(holder.pid)
+    assert lock.read_text().strip() == str(held_by)
     with worktree._locked(target, wait=10.0):  # the system frees it once the holder is gone: an event, capped
         assert lock.read_text().strip() == str(os.getpid())
 
@@ -309,7 +311,7 @@ def test_a_child_started_while_the_lock_is_held_does_not_keep_it(tmp_path):
     from agentgraph.runners.procs import pid_alive
 
     target = tmp_path / "registry.json"
-    holder, child = _killed_holder(target, child=True)
+    holder, _, child = _killed_holder(target, child=True)
     try:
         with worktree._locked(target, wait=10.0):
             assert pid_alive(child), "the child did not outlive its holder, so this proves nothing"
