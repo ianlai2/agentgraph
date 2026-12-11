@@ -30,7 +30,7 @@ LOG = "killed    x  t\nkilled=286 survived=0 missing=0 error=0 of 286 mutants\n"
 def recorded(run: dict, log: str = LOG, jobs: list | None = None):
     jobs = jobs if jobs is not None else [
         {"id": 7, "name": n, "conclusion": "success", "steps": [{"name": s, "conclusion": "success"} for s in steps]}
-        for n, steps in cc.check_report.CHECK_STEPS.items()
+        for n, steps in cc.check_report.jobs_at(SHA, repo=str(ROOT)).items()
     ]
 
     def fetch(what: str, rid: int):

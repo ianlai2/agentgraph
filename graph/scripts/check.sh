@@ -17,7 +17,10 @@ case "$shard" in
   slow) select=("${slow[@]}") ;;
   *) echo "GRAPH_SHARD must be all, fast or slow, not $shard" >&2; exit 2 ;;
 esac
-if [ "$shard" != slow ]; then
+# GRAPH_LIST_TESTS (codex round 11, row 5): list the test ids this shard runs, through the very pytest line
+# below, and run nothing; the CI-cost rule unions them per system against the whole suite.
+listing="${GRAPH_LIST_TESTS:+1}"
+if [ "$shard" != slow ] && [ -z "$listing" ]; then
   run uv run ruff check .
   run uv run ruff format --check .
   run uv run pyright --pythonplatform Linux
@@ -27,8 +30,9 @@ fi
 # The slowest tests go to the job's summary as well as the log: the owner wants speed measured.
 log="$(mktemp)"
 echo "::group::uv run pytest -rs --strict-skips --durations=15"
-uv run pytest -rs --strict-skips --durations=15 ${select[@]+"${select[@]}"} 2>&1 | tee "$log"
+uv run pytest ${listing:+--collect-only} -rs --strict-skips --durations=15 ${select[@]+"${select[@]}"} 2>&1 | tee "$log"
 echo "::endgroup::"
+if [ -n "$listing" ]; then rm -f "$log"; exit 0; fi
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
   {
     echo "### Slowest tests on $(uname -s)"

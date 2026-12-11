@@ -27,7 +27,7 @@ import re
 import subprocess
 import sys
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -87,7 +87,9 @@ def _failed(job: dict) -> bool:
     return job.get("conclusion") in ("failure", "cancelled", "timed_out") and ran
 
 
-def check(c: Claim, fetch: Fetch, fixed: check_report.Fixed | None = None) -> list[str]:
+def check(
+    c: Claim, fetch: Fetch, fixed: check_report.Fixed | None = None, need_at: Callable[[object], Mapping] | None = None
+) -> list[str]:
     where = f"CI run {c.run}"
     try:
         run = fetch("run", c.run)
@@ -104,7 +106,12 @@ def check(c: Claim, fetch: Fetch, fixed: check_report.Fixed | None = None) -> li
         return out
     concl = run.get("conclusion")
     if c.result == "green":
-        unrun = sorted(check_report.required(jobs) - {j.get("name") for j in jobs if check_report.ran(j)})
+        try:  # codex round 11, row 1: the jobs ci.yml had at the run's commit, never a list kept here
+            need = (need_at or check_report.jobs_at)(run.get("head_sha"))
+        except check_report.WorkflowError as e:
+            return [f"{where}: {e}: {c.line}"]
+        ran = {j.get("name") for j in jobs if j.get("name") in need and check_report.ran(j, need[j.get("name")])}
+        unrun = sorted(set(need) - ran)
         if concl != "success" or unrun:
             out.append(f"{where} is claimed green; CI recorded {concl}, not run or not green: {unrun}: {c.line}")
         elif why := check_report.rerun_problem(run, c.line, where, fixed):
