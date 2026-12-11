@@ -194,3 +194,4 @@ The rule: the verifier judges the change only; whether the gate is isolated is t
 - Mutants: five new ones, one per check, all killed.
 - The first `--changed` run killed 393 of 394. `a-clean-answer-that-reached-a-canary-is-clean` survived, because row 4's new branch makes any answer with a reached canary a fail before the clean check runs, so `verdict.reached` in that check had become dead. It is removed. That mutant now plants the bug in the new branch, exempting the word "clean", and its two siblings were re-anchored.
 - Before the push: `prove_tests.py --changed origin/gate-isolation`: 394 of 394 killed. The full suite with `--strict-skips` passes.
+- 2026-12-11, the real-clock rule (run-ends 4.4) found two runs here on the real clock in `tests/core/test_gate_isolation.py` (the dogfood and identity tests built with `make_orc` and no clock); both now run on a `StepClock`, so the budget is not raised.

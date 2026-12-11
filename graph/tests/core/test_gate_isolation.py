@@ -23,7 +23,7 @@ from agentgraph.core.orchestrator import (
     check_graph,
 )
 
-from .conftest import FnRunner, act, drive, records
+from .conftest import FnRunner, StepClock, act, drive, records
 from .test_final_gate import finish_when_told, graph, handoff, verifier
 
 
@@ -267,7 +267,7 @@ def test_a_gate_whose_kernel_probe_reached_a_canary_waits_for_the_human_saying_n
             Node("i", impl, "", ["v"]),
             Node("v", Verifier(run), "", ["c"]),
         ]
-        orc = make_orc(nodes, dogfood=dogfood, allow_full=dogfood)
+        orc = make_orc(nodes, dogfood=dogfood, allow_full=dogfood, clock=StepClock())
         row = drive(orc, "g", "c")
         assert row["status"] == "awaiting_acceptance", (dogfood, dict(row))
         assert [r["gate_result"] for r in records(orc, row["id"]) if r["agent"] == "v"] == [GATE_PROBE_FAILED]
@@ -345,7 +345,7 @@ def test_a_gate_not_isolated_says_why_in_an_event_and_in_the_humans_question(mak
         Node("i", impl, "", ["v"]),
         Node("v", Verifier(run), "", ["c"]),
     ]
-    orc = make_orc(nodes)
+    orc = make_orc(nodes, clock=StepClock())
     row = drive(orc, "g", "c")
     assert row["status"] == "awaiting_acceptance", dict(row)
     assert [r["gate_result"] for r in records(orc, row["id"]) if r["agent"] == "v"] == [GATE_NOT_ISOLATED]
