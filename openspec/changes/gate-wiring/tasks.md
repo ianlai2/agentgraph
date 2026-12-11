@@ -12,6 +12,10 @@ Nothing here starts before the proposal is reviewed by steering and approved by 
 - [ ] 2.2 `--gate-backend` and `--gate-cache` on `start` and `serve`; `AGENTGRAPH_GATE_BACKEND` with the flag winning.
 - [ ] 2.3 `load_graph` passes `gate=choice` only to a callable that declares `gate`. The bundled graphs declare it and use it for every verifier and sandboxed job.
 - [ ] 2.4 `gate_facts(sandbox, checkout, probe)`: the one writer of the three gate facts. `_gate` uses it, and a test pins that they agree.
+- [ ] 2.5 An explicit `podman` choice with a graph that does not declare `gate`: `start` and `serve` refuse, with the reason.
+- [ ] 2.6 The probe and `gate_facts` come from the orchestrator's installed package: a checkout and an implementer's worktree that carry clean-reporting copies change nothing.
+- [ ] 2.7 The cache: `graph gate-cache build --base <ref> DIR` from the base's lockfile. A path inside the repository, a worktree or the state directory is refused, the mount is read-only, and a differing lockfile reads "the cache does not cover this checkout". One mutant each.
+- [ ] 2.8 `AGENTGRAPH_GATE_BACKEND` is read by the CLI at start only, and is absent from `child_env`.
 
 ## 3. Saying why
 
@@ -22,6 +26,6 @@ Nothing here starts before the proposal is reviewed by steering and approved by 
 
 ## 4. End to end and docs
 
-- [ ] 4.1 The `gate-probe` workflow runs one gate through `graph start --gate-backend podman` on the hosted runner. Its record says isolated on a covered kernel, or probed on an uncovered one.
+- [ ] 4.1 A required CI job runs one gate through `graph start --gate-backend podman` on the hosted runner, and reads back the identity, the probe result, the gate artifact's reason and the test command's result. Its failing variants (a leaking flag, which changes the identity; an entry patched in-process, by a pytest on the runner, over a leaking sandbox, which the probe catches) must each read "not isolated", and the job fails otherwise.
 - [ ] 4.2 AGENTS.md rows, the features map, the README's gate section, and "Getting an isolated gate" for a vendoring project (D4), with the reasons it reports when it cannot.
 - [ ] 4.3 The re-vendor migration note gains `GateChoice`, `gate_facts`, the `gate` parameter and the new reasons, each with the line the template changes.

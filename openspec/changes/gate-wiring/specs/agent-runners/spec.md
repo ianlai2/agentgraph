@@ -18,6 +18,19 @@ A gate choice of `podman` SHALL wire the canary probe (the whole probe, from the
 - **WHEN** the gate runs
 - **THEN** no probe runs and nothing else is skipped
 
+### Requirement: The probe and the gate facts come from trusted code
+The kernel probe and `gate_facts` SHALL be loaded from the orchestrator's own installed package, never from the checkout under test or anything an implementer can write. The dependency cache SHALL be built from the lockfile at the approved base, outside the repository and every worktree, and mounted read-only in the gate.
+
+#### Scenario: A checkout that carries its own probe
+- **GIVEN** a checkout and an implementer's worktree that each carry `agentgraph/runners/kernel_probe.py` reporting `clean`
+- **WHEN** the gate runs its kernel probe
+- **THEN** the trusted probe runs, and the planted one is never imported
+
+#### Scenario: A checkout the cache does not cover
+- **GIVEN** a cache built from the base's lockfile, and a checkout whose lockfile differs
+- **WHEN** the gate passes
+- **THEN** it reads "inconclusive (gate not isolated: the cache does not cover this checkout)"
+
 ### Requirement: A gate's isolation facts have one writer
 Every gate that runs agent-written code, in this repo or in a project that vendors `graph/`, SHALL record its isolation facts (`gate_isolation`, `gate_kernel`, `gate_kernel_probe`) through `gate_facts(sandbox, checkout, probe)`, read at gate time from the sandbox the command ran in.
 

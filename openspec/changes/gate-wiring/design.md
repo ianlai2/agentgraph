@@ -17,8 +17,10 @@ Non-goals: new backends, new entries, any change to what the human gate decides.
 
 - Flags on `start` and `serve` (shared with `--allow-full`): `--gate-backend {host,podman}`, default `host`, also read from `AGENTGRAPH_GATE_BACKEND` with the flag winning; and `--gate-cache DIR`, accepted only with `podman`.
 - `agentgraph.runners.sandbox.GateChoice(backend, cache)` builds the sandbox (`sandbox()`) and the probe (`probe()`, `None` for `host`). It is built once in `cli.validated`, and a bad combination is a `CliError` before anything runs: `--gate-cache` with `host`, a cache directory that does not exist, or a name outside the list.
-- `load_graph` passes it to a graph callable whose signature has a `gate` parameter (`fn(gate=choice)`). A callable without one is called as today. A graph that ignores the choice builds the host sandbox, and dry run says so per verifier.
+- `load_graph` passes it to a graph callable whose signature has a `gate` parameter (`fn(gate=choice)`). With the default `host`, a callable without one is called as today.
+- An explicit choice fails closed. If `podman` was chosen (by the flag or the environment) and the graph callable does not declare `gate`, `start` and `serve` refuse before anything runs: "--gate-backend podman was chosen, but graph <spec> does not take a `gate`, so its gates would run in the host sandbox". Running a host gate the user did not ask for, and saying so only in a dry run, is the wrong default. Choosing `podman` on a machine where it cannot be isolated still starts (open question below), and every gate reads inconclusive.
 - Choosing `podman` needs `--allow-full`, as any gate does. It does not replace that opt-in: the sandbox contains agent code, but the operator still chooses to run it.
+- `AGENTGRAPH_GATE_BACKEND` is read by the CLI only, once, when `start` or `serve` builds the choice. No other code reads it. `child_env` never carries it (it is not on the allowlist), and no node's action can set it: a node's environment is built from the allowlist, never from the orchestrator's own.
 - Logged choice: no global or module-level default. A process can hold two graphs with different choices, and a test can build either without patching.
 
 ### D2. Where the kernel probe runs, and what each outcome reports
@@ -32,6 +34,17 @@ Non-goals: new backends, new entries, any change to what the human gate decides.
   - `inconclusive`, raised, or unknown: the test command runs as it does today, and the gate reads "inconclusive (gate not isolated: kernel probe inconclusive: <why>)".
   - `not run (no probe)`: as today, for a graph that wired none.
 - No outcome is a pass by itself. Only `clean` together with an entry's identity makes one.
+
+### D2a. Trusted code only
+
+The probe (`agentgraph.runners.kernel_probe`) and `gate_facts` are imported by the orchestrator's process from its own installed package, before any checkout exists. Nothing on the gate path imports from, or adds to `sys.path`, the checkout under test, the implementer's worktree, or any path an implementer's edit rules reach. The probe's canary root is a fresh directory under the state dir's temp area, never inside a checkout. A test plants `agentgraph/runners/kernel_probe.py` (reporting `clean`) and `gate_facts` in the checkout and in the implementer's worktree, and checks that the gate still uses the trusted ones. `tests/test_gate_reads.py`'s listing covers the probe's reads too.
+
+### D2b. The cache, from the approved base
+
+- Who builds it: the operator, with `build_cache` (exposed as `graph gate-cache build --base <ref> DIR`), from the lockfile read at the approved base ref through git (`base_file`), never from a working tree. Its build runs in a container of its own, as gate isolation's 2.4 has it.
+- Where it lives: outside the repository, every worktree and the state directory. `--gate-cache` (and `gate-cache build`) refuse a path inside any of them, resolved through links first.
+- How the gate sees it: mounted read-only at `/deps` (`type=bind,...,ro`). The gate's other mounts stay as they are.
+- Coverage: a checkout whose lockfile differs from the cache's base lockfile reads "inconclusive (gate not isolated: the cache does not cover this checkout)". The test command still runs, as today.
 
 ### D3. Saying why: dry run, `gate-status` and the verdict
 
@@ -67,6 +80,12 @@ The cached gate's flags digest differs from the uncached one's (the `/deps` moun
 Each test is written and seen failing before its code, and each has a named mutant in `prove_tests.py`:
 - the flag's default, the environment fallback, the flag winning, and the refused combinations (mutant: `--gate-cache` accepted with `host`);
 - `load_graph` passes the choice only to a callable that declares `gate` (mutant: always passed, so a graph without it breaks);
+- `podman` chosen, by the flag and by the environment, with a graph that does not declare `gate`: `start` and `serve` refuse (mutant: the host sandbox is kept silently);
+- the probe and `gate_facts` come from the trusted package when the checkout and the implementer's worktree carry their own clean-reporting copies (mutant: the gate imports from the checkout);
+- `--gate-cache` inside the repository, a worktree or the state directory is refused, through a link too (mutant: the path check removed);
+- the cache is mounted read-only (mutant: `,ro` dropped from the mount, caught by the argv test and by the probe's write canary on the cache);
+- a checkout whose lockfile differs from the cache's reads "the cache does not cover this checkout" (mutant: `covers` always true);
+- `AGENTGRAPH_GATE_BACKEND` is absent from `child_env`, even when set in the orchestrator's environment (mutant: the name added to the allowlist);
 - the bundled graph's verifiers use the choice's sandbox (mutant: the host sandbox kept);
 - `GateChoice("podman").probe()` is wired and `GateChoice("host").probe()` is `None` (mutant: no probe for podman);
 - a probe that reaches a canary stops the test command and reads "kernel probe reached …" (mutants: the command runs anyway; the result reads as a pass);
@@ -77,7 +96,13 @@ Each test is written and seen failing before its code, and each has a named muta
 - the probe in the package finds every canary the script found (the script's mutants re-pointed at the package);
 - two caches from one lockfile give one identity.
 
-On the hosted runner: the `gate-probe` workflow runs one gate through `graph start --gate-backend podman` with the scripted graph, and checks that its record says isolated on a covered kernel or probed on an uncovered one.
+On the hosted runner, a required job (not a measurement), because a path proven only against its stand-in is the failure class this project keeps meeting:
+- It runs one gate through `graph start --gate-backend podman` with the scripted graph and a real test command. It reads back from the run record and the verdict:
+  - the identity, which must equal the entry's key;
+  - the probe result (`clean`, or skipped on a covered kernel);
+  - the gate artifact's reason (none when isolated);
+  - the test command's result, read back from the gate's output (exit code and a marker line it prints).
+- Its failing variant runs the same gate with a deliberately leaking flag. A test-only `PodmanSandbox` subclass adds a host mount, which changes the identity, and must read "inconclusive (gate not isolated: no entry for this identity: flags)". A second variant keeps the probe honest: in the same job, a pytest on the runner patches an entry in for a leaking sandbox's identity, in-process only (no CLI flag or variable can add an entry), and its probe must read "reached" and its test command must not run. The job fails unless both variants read not isolated, so the end-to-end check can fail.
 
 ## Risks / Trade-offs
 
