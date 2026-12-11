@@ -26,7 +26,7 @@ jobs:
           set +e
           echo "## Engines on the runner" >> "$GITHUB_STEP_SUMMARY"
           for e in docker podman bwrap runc crun rootlesskit dockerd-rootless.sh dockerd-rootless-setuptool.sh; do
-            printf -- "- %s: %s\n" "$e" "$(command -v "$e" || echo absent)" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "- $e: $(command -v "$e" || echo absent)" | tee -a "$GITHUB_STEP_SUMMARY"
           done
           echo "- docker server: $(docker version --format '{{.Server.Version}}' 2>&1 | head -1)" | tee -a "$GITHUB_STEP_SUMMARY"
           echo "- docker security options: $(docker info --format '{{.SecurityOptions}}' 2>&1 | head -1)" | tee -a "$GITHUB_STEP_SUMMARY"

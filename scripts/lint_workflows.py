@@ -42,11 +42,13 @@ def lint(text: str) -> list[str]:
         return ["no jobs: the checks cannot read a workflow that has none"]
     for job_id, job in jobs.items():
         for step in job["steps"]:
+            text = step.get("run") or ""
+            joined = text.replace("\\\n", "")  # round 14, row 2: the shell joins a continued line
             out += [
-                f"a run step names {var} in job {job_id!r}: set it in the job's or the step's env, where the shard"
-                " audit reads it"
+                f"a run step names {var}{'' if var in text else ' across a continued line'} in job {job_id!r}: set"
+                " it in the job's or the step's env, where the shard audit reads it"
                 for var in SHARD_VARS
-                if var in (step.get("run") or "")
+                if var in joined
             ]
     return out
 

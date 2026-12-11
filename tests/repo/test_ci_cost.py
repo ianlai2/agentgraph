@@ -39,13 +39,15 @@ DOCS_ONLY = "openspec/*|*.md) ;;"
 # when a run measures longer. Run 48564345181 (1e2291e, 345 mutants): ubuntu 10.4, vendored 10.7.
 # Run-ends 3.5, after the Windows split: runs 48687960810 (cold cache), 48691286685 and 48692646960: Windows
 # graph 3.5, 3.7 and 4.2, its slow tests 4.9, 4.2 and 5.4, ubuntu 10.2, 7.8 and 8.9, vendored 10.3, 9.1 and
-# 7.6. A matrix job gives its time per system.
+# 7.6. Re-measured at the round 11 to 13 heads, runs 48695452434, 48698550273 and 48700862460: Windows graph
+# 4.0, 4.4 and 4.4, its slow tests 5.8, 5.1 and 5.4, ubuntu 7.7, 7.9 and 7.5, vendored 7.5, 7.6 and 7.6,
+# openspec 0.5, 0.3 and 0.3. A matrix job gives its time per system; each entry is the highest seen.
 MEASURED = {
-    "graph": {"ubuntu-latest": 10.4, "windows-latest": 4.2},
-    "graph-slow": 5.4,
+    "graph": {"ubuntu-latest": 10.4, "windows-latest": 4.4},
+    "graph-slow": 5.8,
     "vendored": 10.7,
     "docker": 0.2,
-    "openspec": 0.2,
+    "openspec": 0.5,
     "changes": 0.1,
     "report": 0.1,
 }

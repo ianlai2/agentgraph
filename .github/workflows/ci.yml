@@ -99,7 +99,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: windows-latest
-    timeout-minutes: 11  # twice its longest measured time, 5.4 min (run-ends 3.5)
+    timeout-minutes: 12  # at least twice its longest measured time, 5.8 min (run-ends 3.5, re-measured)
     env:
       GRAPH_SHARD: slow
     steps:

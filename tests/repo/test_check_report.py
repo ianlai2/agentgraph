@@ -398,6 +398,24 @@ def test_a_plain_run_command_that_goes_on_past_its_line_is_refused():
         check_report.parse_jobs(text)
 
 
+@pytest.mark.parametrize(
+    "run",
+    [
+        "run: \"GRAPH_\\x53HARD=fast graph/scripts/check.sh\"\n",
+        "run: 'GRAPH_SHARD=fast graph/scripts/check.sh'\n",
+        "run: GRAPH_\\SHARD=fast graph/scripts/check.sh\n",
+        "run: |\n          GRAPH_\\SHARD=fast graph/scripts/check.sh\n",
+    ],
+)
+def test_a_quoted_or_escaped_run_value_is_refused(run):
+    """Codex round 14, row 2: the checks read a `run` value's text, not its decoded value, so a quoted scalar
+    (whose escapes YAML decodes) or an escape (which the shell decodes) could spell a name the text check
+    misses; either is refused. A backslash that ends a block line is a continuation, read joined by the lint."""
+    text = _swap(CI_TEXT, "        run: graph/scripts/docker_smoke.sh\n", f"        {run}")
+    with pytest.raises(check_report.WorkflowError, match="quoted|escape"):
+        check_report.parse_jobs(text)
+
+
 def test_a_report_with_no_verdict_line_is_refused():
     """Review row E: a body with no "Ready to merge:" line at all passed, so a report could drop its verdict."""
     assert problems("Full CI: run 123, all green.")
