@@ -13,7 +13,7 @@ CREATE TABLE IF NOT EXISTS runs(
 CREATE TABLE IF NOT EXISTS messages(
   id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT, sender TEXT, recipient TEXT,
   content TEXT, status TEXT, attempts INT DEFAULT 0, lease_until REAL DEFAULT 0,
-  error TEXT, idem TEXT UNIQUE, created REAL);
+  error TEXT, idem TEXT UNIQUE, created REAL, dead_at REAL);
 CREATE INDEX IF NOT EXISTS ix_inbox ON messages(recipient, status, id);
 CREATE TABLE IF NOT EXISTS artifacts(
   run_id TEXT, key TEXT, content TEXT, author TEXT, updated REAL,
@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS events(
 _ADDED_COLUMNS = {
     "runs": {"tokens": "INT DEFAULT 0", "gpu_hours": "REAL DEFAULT 0", "started": "REAL"},
     "nodes": {"requires": "TEXT DEFAULT '{}'"},  # the inputs a node declares, for steers from any process
+    "messages": {"dead_at": "REAL"},  # when it died: a dead run's last error is the latest (codex round 10, row 4)
 }
 
 

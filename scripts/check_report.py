@@ -34,8 +34,10 @@ RUN_LINE = re.compile(r"^[*_ \t]*full CI:[*_ \t]*run\s+(\d+).*$", re.IGNORECASE 
 ATTEMPT = re.compile(r"\battempt (\d+)\b", re.IGNORECASE)
 FLAKE = re.compile(r"\bC\d+\b")
 FIXED_IN = re.compile(r"\bfixed in `?([0-9a-f]{7,40})\b")
+FAILED_TEST = re.compile(r"([\w./-]+\.py)::[\w\[\]./-]+")  # the test a flake's row names, `path.py::name`
+NAMED_FILE = re.compile(r"`([\w./-]+\.\w+)(?:::[^`]*)?`")  # a file a row names in backticks
 # Why a Corrections id does not name a fixed flake (codex round 9, row 9); None when it does
-Fixed = Callable[[str], "str | None"]
+Fixed = Callable[[str, object], "str | None"]  # (Corrections id, run id) -> why it backs no re-run
 WORKFLOW = ".github/workflows/ci.yml"
 FULL_JOBS = frozenset({"graph (ubuntu-latest)", "graph (windows-latest)", "vendored", "docker", "openspec"})
 # The steps of each job that check something: ci.yml's named `run` steps (tests/repo/test_check_report.py reads
@@ -109,22 +111,42 @@ def rerun_problem(run: dict, line: str, where: str, fixed: Fixed | None = None) 
         )
     if fixed is None:
         return f"{where} was green only on attempt {n}, and there is no Corrections log to check {ids[0]} against"
-    whys = [fixed(cid) for cid in ids]
-    if all(whys):
+    # codex round 10, row 2: every id the line cites must qualify, not any one of them
+    whys = [fixed(cid, run.get("id")) for cid in dict.fromkeys(ids)]
+    if any(whys):
         return f"{where} was green only on attempt {n}: {'; '.join(w for w in whys if w)}"
     return None
 
 
-def flake_fix(cid: str, notes: str, is_ancestor: Callable[[str], bool]) -> str | None:
-    """Why `cid` names no fixed flake: its Corrections row must name `fixed in <commit>`, an ancestor of the head."""
+def flake_fix(
+    cid: str,
+    run_id: object,
+    notes: str,
+    is_ancestor: Callable[[str], bool],
+    changed: Callable[[str], set[str]],
+) -> str | None:
+    """Why `cid` names no fixed flake of run `run_id`: its Corrections row must name the failing test
+    (`path.py::name`), the run whose attempt was red (`run <id>`), and `fixed in <commit>`, an ancestor of the
+    head that changes that test's file or a file the row names (codex round 10, row 2)."""
     rows = [x for x in notes.splitlines() if re.match(rf"^\|\s*{re.escape(cid)}\s*\|", x)]
     if not rows:
         return f"{cid} has no Corrections row at the head"
-    shas = [m[1] for r in rows for m in FIXED_IN.finditer(r)]
+    row = "\n".join(rows)
+    tests = FAILED_TEST.findall(row)
+    if not tests:
+        return f"{cid}'s Corrections row names no failing test (`path.py::name`)"
+    if not re.search(rf"\brun {re.escape(str(run_id))}\b", row):
+        return f"{cid}'s Corrections row does not name the red attempt's run (run {run_id})"
+    shas = [m[1] for m in FIXED_IN.finditer(row)]
     if not shas:
         return f"{cid}'s Corrections row names no 'fixed in <commit>'"
-    if not any(is_ancestor(sha) for sha in shas):
-        return f"the commit that fixed {cid} ({', '.join(shas)}) is not an ancestor of the head"
+    named = set(tests) | set(NAMED_FILE.findall(row))
+    for sha in shas:
+        if not is_ancestor(sha):
+            return f"the commit that fixed {cid} ({sha}) is not an ancestor of the head"
+        files = changed(sha)
+        if not any(f == p or f.endswith("/" + p) for f in files for p in named):
+            return f"the commit that fixed {cid} ({sha}) changes neither the test nor a file its row names"
     return None
 
 
@@ -140,7 +162,10 @@ def fixed_at(head: str, repo: str = ".") -> Fixed:
     def is_ancestor(sha: str) -> bool:
         return git("merge-base", "--is-ancestor", sha, head).returncode == 0
 
-    return lambda cid: flake_fix(cid, notes, is_ancestor)
+    def changed(sha: str) -> set[str]:
+        return set(git("diff-tree", "--root", "--no-commit-id", "--name-only", "-r", "-m", sha).stdout.split())
+
+    return lambda cid, run_id: flake_fix(cid, run_id, notes, is_ancestor, changed)
 
 
 def ran(job: dict) -> bool:

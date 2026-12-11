@@ -1,17 +1,37 @@
 """3.10 Verifiers use a different vendor from implementers, unless overridden."""
 
+import json
+from dataclasses import dataclass, field
+
 import pytest
 
 from agentgraph.core import Limits, Node, Orchestrator
 
 from .conftest import FnRunner, act, drive, records
 
+SHA = "a" * 40
+HANDOFF = {"handoff": json.dumps({"sha": SHA})}
+
+
+@dataclass
+class Implementer(FnRunner):
+    produces: frozenset = frozenset({"handoff"})
+
+
+@dataclass
+class Checker(FnRunner):
+    """A verifier ties its verdict to the commit it was handed (codex round 10, row 1)."""
+
+    requires: dict = field(default_factory=lambda: {"handoff": ["sha"]})
+
 
 def nodes():
-    impl = FnRunner(lambda i, c: act(send=[("verifier", "check sha")]), vendor="anthropic")
+    impl = Implementer(lambda i, c: act(send=[("verifier", "check sha")], artifacts=HANDOFF), vendor="anthropic")
     # A verifier states a verdict: in a graph with a verifier, a run ends only on `pass` (risk 7).
-    ver = FnRunner(
-        lambda i, c: act(final="verified"), vendor="anthropic", meta={"verdict": "pass", "gate_result": "none"}
+    ver = Checker(
+        lambda i, c: act(final="verified"),
+        vendor="anthropic",
+        meta={"verdict": "pass", "gate_result": "none", "sha": SHA},
     )
     return [
         Node("impl", impl, "", ["verifier"], role="implementer"),
@@ -48,12 +68,12 @@ def test_override_allowed_and_recorded(make_orc):
 
 
 def checker_nodes(role: str, verdict: str, artifact: str | None = None):
-    impl = FnRunner(lambda i, c: act(send=[("checker", "check sha")]), vendor="anthropic")
+    impl = Implementer(lambda i, c: act(send=[("checker", "check sha")], artifacts=HANDOFF), vendor="anthropic")
     arts = {"verdict": artifact} if artifact else None
-    chk = FnRunner(
+    chk = Checker(
         lambda i, c: act(final="checked", artifacts=arts),
         vendor="anthropic",
-        meta={"verdict": verdict, "gate_result": "pass"},
+        meta={"verdict": verdict, "gate_result": "pass", "sha": SHA},
     )
     return [
         Node("impl", impl, "", ["checker"], role="implementer"),

@@ -778,8 +778,10 @@ MUTANTS += [
         [
             (
                 ORC,
-                "\"UPDATE messages SET status='dead', error=? WHERE id=? AND status='leased' AND attempts=?\"",
-                "\"UPDATE messages SET status='dead', error=? WHERE id=? AND attempts<=?\"",
+                "\"UPDATE messages SET status='dead', error=?, dead_at=? WHERE id=? AND status='leased'\"\n"
+                '                        " AND attempts=?"',
+                "\"UPDATE messages SET status='dead', error=?, dead_at=? WHERE id=?\"\n"
+                '                        " AND attempts<=?"',
             )
         ],
     ),
@@ -1065,7 +1067,7 @@ MUTANTS += [
     Mutant(
         "an-old-verdict-counts",
         "tests/core/test_final_gate.py::test_a_verdict_on_an_older_handoff_does_not_count",
-        [(ORC, "if want and not (have and (have.startswith(want) or want.startswith(have))):", "if False:")],
+        [(ORC, "                if not _same_commit(have, want):", "                if False:")],
     ),
     Mutant(
         "a-rejected-calls-verdict-counts",
@@ -1476,8 +1478,8 @@ MUTANTS += [
         [
             (
                 ORC,
-                "\"UPDATE messages SET status='dead', error=? WHERE recipient=?",
-                "\"UPDATE messages SET status='queued', error=? WHERE recipient=?",
+                "\"UPDATE messages SET status='dead', error=?, dead_at=? WHERE recipient=?",
+                "\"UPDATE messages SET status='queued', error=?, dead_at=? WHERE recipient=?",
             )
         ],
     ),
@@ -2204,6 +2206,58 @@ MUTANTS += [
         "an-old-mailbox-gets-no-start-column",
         "tests/core/test_run_ends.py::test_a_mailbox_from_before_runs_had_a_start_time_gains_it",
         [("agentgraph/core/store.py", ', "started": "REAL"}', "}")],
+    ),
+    Mutant(
+        "a-final-whose-handoff-names-no-commit-goes",
+        "tests/core/test_final_gate.py::test_a_final_whose_handoff_names_no_commit_is_refused",
+        [
+            (
+                ORC,
+                '                if not want:\n                    return f"{key!r} names no commit',
+                '                if not want:\n                    continue\n                    return f"{key!r} names no commit',
+            )
+        ],
+    ),
+    Mutant(
+        "a-one-character-sha-prefix-counts",
+        "tests/core/test_final_gate.py::test_a_verdict_counts_for_a_handoff_only_by_a_sha_of_seven_or_more",
+        [(ORC, "(len(short) >= 7 and full.startswith(short))", "full.startswith(short)")],
+    ),
+    Mutant(
+        "a-verifier-with-no-input-backs-a-final",
+        "tests/core/test_final_gate.py::test_a_verifier_that_declares_no_input_cannot_back_a_final",
+        [(ORC, "            if not _requires(v):  # a verifier", "            if False:  # a verifier")],
+    ),
+    Mutant(
+        "a-cleanup-error-hides-a-spent-budget",
+        "tests/runners/test_job.py::test_an_error_after_the_last_charge_never_hides_that_the_budget_is_spent",
+        [
+            (
+                "agentgraph/runners/job.py",
+                'if over["budget"]:  # codex round 10, row 3',
+                "if False:  # codex round 10, row 3",
+            )
+        ],
+    ),
+    Mutant(
+        "a-dead-runs-last-error-is-its-highest-id",
+        "tests/core/test_run_ends.py::test_the_last_error_of_a_dead_lettered_run_is_the_latest_to_die",
+        [(ORC, '" ORDER BY COALESCE(dead_at, 0), id",', '" ORDER BY id",')],
+    ),
+    Mutant(
+        "a-failed-call-records-no-death-time",
+        "tests/core/test_run_ends.py::test_the_last_error_of_a_dead_lettered_run_is_the_latest_to_die[failed-call]",
+        [(ORC, "dead_at=? WHERE id=? AND status='leased'", "dead_at=NULL*? WHERE id=? AND status='leased'")],
+    ),
+    Mutant(
+        "an-expired-lease-records-no-death-time",
+        "tests/core/test_run_ends.py::test_the_last_error_of_a_dead_lettered_run_is_the_latest_to_die[expired-lease]",
+        [(ORC, "dead_at=? WHERE recipient=?", "dead_at=NULL*? WHERE recipient=?")],
+    ),
+    Mutant(
+        "an-old-mailbox-gets-no-death-time-column",
+        "tests/core/test_run_ends.py::test_a_mailbox_from_before_messages_recorded_their_death_gains_it",
+        [("agentgraph/core/store.py", '    "messages": {"dead_at": "REAL"},  # when it died', "    # when it died")],
     ),
     Mutant(
         "serve-ignores-the-run-wall-clock",
@@ -2990,8 +3044,9 @@ MUTANTS += [
         [
             (
                 "agentgraph/runners/job.py",
-                "                remove_file(rec_path)\n            finally:",
-                "                remove_file(rec_path)\n            except BaseException:\n                raise\n            else:",
+                "                    remove_file(rec_path)\n                finally:",
+                "                    remove_file(rec_path)\n                except BaseException:\n                    raise\n"
+                "                else:",
             ),
         ],
     ),
@@ -3001,8 +3056,8 @@ MUTANTS += [
         [
             (
                 "agentgraph/runners/job.py",
-                "                remove_file(rec_path)\n            finally:",
-                "                rec_path.unlink(missing_ok=True)\n            finally:",
+                "                    remove_file(rec_path)\n                finally:",
+                "                    rec_path.unlink(missing_ok=True)\n                finally:",
             ),
         ],
     ),
@@ -3461,8 +3516,8 @@ MUTANTS += [
         [
             (
                 "agentgraph/runners/job.py",
-                '                if self.gpus and not charge(final=True):\n                    over["budget"] = True\n        used',
-                '                pass\n        if self.gpus and not charge(final=True):\n            over["budget"] = True\n        used',
+                '                    if self.gpus and not charge(final=True):\n                        over["budget"] = True\n        except',
+                "                    pass\n        except",
             )
         ],
     ),

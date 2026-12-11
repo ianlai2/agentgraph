@@ -90,11 +90,11 @@ def test_a_green_on_a_re_run_needs_its_attempt_and_flake_named():
     A failure claim needs neither: a re-run cannot make a red result look better."""
     fetch = recorded({**GREEN, "run_attempt": 2})
     assert "attempt 2" in " ".join(cc.check(cc.claims("CI run 1 on d52188d: green")[0], fetch))
-    fixed = lambda cid: None  # noqa: E731 - the Corrections log names C85's fix, an ancestor of the head
+    fixed = lambda cid, run_id: None  # noqa: E731 - the Corrections log names C85's fix, an ancestor of the head
     named = cc.claims("CI run 1 on d52188d: green on attempt 2, after the flake C85")[0]
     assert cc.check(named, fetch, fixed) == []
     assert cc.check(named, fetch)  # nothing to check the Corrections log with
-    assert cc.check(named, fetch, lambda cid: "not fixed")
+    assert cc.check(named, fetch, lambda cid, run_id: "not fixed")
     assert cc.check(cc.claims("CI run 1 on d52188d: green on attempt 1, after the flake C85")[0], fetch)
     assert cc.check(cc.claims("CI run 1 on d52188d: green on attempt 2")[0], fetch)  # no flake named
     assert cc.check(cc.claims("CI run 1 on d52188d: green")[0], recorded({**GREEN, "run_attempt": None}))
@@ -108,7 +108,7 @@ def test_each_claim_prints_the_attempt_of_its_run(monkeypatch, capsys):
     monkeypatch.setenv("GITHUB_TOKEN", "t")
     monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
     monkeypatch.setattr(cc, "api_fetch", lambda repo, token: recorded({**GREEN, "run_attempt": 2}))
-    monkeypatch.setattr(cc.check_report, "fixed_at", lambda head, repo=".": lambda cid: None)
+    monkeypatch.setattr(cc.check_report, "fixed_at", lambda head, repo=".": lambda cid, run_id: None)
     assert cc.main(["check_claims.py"]) == 0
     assert "CI run 1 on d52188d: attempt 2" in capsys.readouterr().err
 

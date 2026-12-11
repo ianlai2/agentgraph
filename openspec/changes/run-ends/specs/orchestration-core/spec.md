@@ -67,7 +67,7 @@ A runner MAY declare the artifacts (and JSON fields) it needs. The orchestrator 
 - **THEN** it is invoked once and the message is dead
 
 ### Requirement: Quiet runs are reported as stalled
-A running run with no pending or in-flight messages and no final answer SHALL end after the stall timeout: `dead_lettered` when a message of the run was dead-lettered, its result counting them and naming each node and the last error, and `stalled` otherwise. Both SHALL be on the orchestrator's one list of end statuses. A run waiting on a question to `human` SHALL NOT be marked stalled.
+A running run with no pending or in-flight messages and no final answer SHALL end after the stall timeout: `dead_lettered` when a message of the run was dead-lettered, its result counting them and naming each node and the last error, the latest in time to be dead-lettered, and `stalled` otherwise. Both SHALL be on the orchestrator's one list of end statuses. A run waiting on a question to `human` SHALL NOT be marked stalled.
 
 #### Scenario: Run stalls after dead-lettering
 - **GIVEN** the only pending message of a run, to `impl`, is dead-lettered with the error "worktree could not be created"

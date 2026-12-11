@@ -429,37 +429,51 @@ class JobRunner:
         def collect(where: Path) -> None:  # 3.5: the metrics the job wrote where it ran, read before the copy goes
             got["metrics"] = read_metrics(Path(where, self.metrics_file), where)
 
+        def spent() -> BudgetExceeded:
+            return BudgetExceeded(f"job killed at {charged[0]:.3f} GPU-hours: the run's GPU-hours budget is used up")
+
         try:
-            if self.sandbox is not None:
-                # 3.5: the identity is read for this run, and none is reported when the backend does not cover
-                # the workdir. No orphan record: the backend owns its process (a gap, notes).
-                ident = self.sandbox.identity()
-                isolation = ident.key() if self.sandbox.covers(Path(ctx.workdir)) else None
-                res = self.sandbox.run(
-                    self.command, Path(ctx.workdir), timeout=self.timeout, cap=self.cap, cancelled=stop, collect=collect
-                )
-            else:
-                res = self.backend.run(
-                    self.command,
-                    cwd=ctx.workdir,
-                    env=ctx.env if ctx.env is not None else child_env(),
-                    timeout=self.timeout,
-                    cancelled=stop,
-                    cap=self.cap,
-                    on_start=record,
-                )
-        finally:
             try:
-                remove_file(rec_path)
+                if self.sandbox is not None:
+                    # 3.5: the identity is read for this run, and none is reported when the backend does not cover
+                    # the workdir. No orphan record: the backend owns its process (a gap, notes).
+                    ident = self.sandbox.identity()
+                    isolation = ident.key() if self.sandbox.covers(Path(ctx.workdir)) else None
+                    res = self.sandbox.run(
+                        self.command,
+                        Path(ctx.workdir),
+                        timeout=self.timeout,
+                        cap=self.cap,
+                        cancelled=stop,
+                        collect=collect,
+                    )
+                else:
+                    res = self.backend.run(
+                        self.command,
+                        cwd=ctx.workdir,
+                        env=ctx.env if ctx.env is not None else child_env(),
+                        timeout=self.timeout,
+                        cancelled=stop,
+                        cap=self.cap,
+                        on_start=record,
+                    )
             finally:
-                # codex round 7, row 7: the last charge can spend the budget; round 8, row 7: it is made however
-                # the backend ends, an exception included; round 9, row 6: and whether or not the record is deleted
-                if self.gpus and not charge(final=True):
-                    over["budget"] = True
+                try:
+                    remove_file(rec_path)
+                finally:
+                    # codex round 7, row 7: the last charge can spend the budget; round 8, row 7: it is made
+                    # however the backend ends, an exception included; round 9, row 6: and whether or not the
+                    # record is deleted
+                    if self.gpus and not charge(final=True):
+                        over["budget"] = True
+        except Exception as exc:
+            if over["budget"]:  # codex round 10, row 3: no other error hides a spent budget, never retried
+                raise spent() from exc
+            raise
         used = charged[0] if self.gpus else 0.0
         meta = {"vendor": self.vendor, "model": None, "gpu_hours": round(used, 6), "job_isolation": isolation}
         if over["budget"]:
-            raise BudgetExceeded(f"job killed at {used:.3f} GPU-hours: the run's GPU-hours budget is used up")
+            raise spent()
         if res.cancelled:
             raise RunnerError("job stopped: run cancelled or lease lost")
         if res.timed_out:
