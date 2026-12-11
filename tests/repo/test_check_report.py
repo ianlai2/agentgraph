@@ -1,7 +1,10 @@
 """C46: a report may say "Ready to merge: yes" only beside a green full CI run of the PR's head."""
 
 import importlib.util
+import subprocess
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 _spec = importlib.util.spec_from_file_location("check_report", ROOT / "scripts" / "check_report.py")
@@ -10,46 +13,54 @@ check_report = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(check_report)
 
 HEAD = "a" * 40
+CI = ".github/workflows/ci.yml"
+NEED = check_report.required_jobs((ROOT / CI).read_text(encoding="utf-8"))  # the jobs ci.yml has now
 JOBS = [
-    {"name": n, "conclusion": "success", "steps": [{"name": st, "conclusion": "success"} for st in check_report.CHECK_STEPS[n]]}
-    for n in check_report.FULL_JOBS
+    {"name": n, "conclusion": "success", "steps": [{"name": st, "conclusion": "success"} for st in steps]}
+    for n, steps in NEED.items()
 ]
+
+
+def problems(*args, **kwargs):
+    """check_report.problems, given the job list of the working tree's ci.yml unless a test gives another."""
+    kwargs.setdefault("need", NEED if len(args) > 1 else None)
+    return check_report.problems(*args, **kwargs)
 
 
 def test_ready_without_a_full_run_is_refused():
     # the original mistake: heads verified only by the fast Linux jobs, reported as ready
-    assert check_report.problems("**Ready to merge: yes**, CI green on Linux.")
-    assert check_report.problems("Ready to merge: no, because Windows hasn't run.") == []
+    assert problems("**Ready to merge: yes**, CI green on Linux.")
+    assert problems("Ready to merge: no, because Windows hasn't run.") == []
 
 
 def test_ready_needs_the_heads_run_green_on_every_full_job():
     body = "Full CI: run 123, all five jobs green.\n\nReady to merge: yes."
-    assert check_report.problems(body) == []  # offline: the line is there
+    assert problems(body) == []  # offline: the line is there
     run = {"head_sha": HEAD, "conclusion": "success", "path": ".github/workflows/ci.yml", "run_attempt": 1}
-    assert check_report.problems(body, run, JOBS, HEAD) == []
-    assert check_report.problems(body, {**run, "head_sha": "b" * 40}, JOBS, HEAD)  # an older head
-    assert check_report.problems(body, {**run, "conclusion": "failure"}, JOBS, HEAD)
+    assert problems(body, run, JOBS, HEAD) == []
+    assert problems(body, {**run, "head_sha": "b" * 40}, JOBS, HEAD)  # an older head
+    assert problems(body, {**run, "conclusion": "failure"}, JOBS, HEAD)
     no_windows = [j for j in JOBS if j["name"] != "graph (windows-latest)"]
-    assert "windows" in " ".join(check_report.problems(body, run, no_windows, HEAD))  # a draft's fast run
+    assert "windows" in " ".join(problems(body, run, no_windows, HEAD))  # a draft's fast run
 
 
 def test_only_the_verdict_line_counts():
     # C49: the report explaining this rule quoted the phrase and was refused; a "no" verdict is what counts
     body = 'The `report` job fails a report that says "Ready to merge: yes" without a run.\n\n**Ready to merge: no**, because Windows has not run.'
-    assert check_report.problems(body) == []
+    assert problems(body) == []
     # the last verdict line wins, so an old "yes" left above a new "no" does not pass, nor the reverse
-    assert check_report.problems("Ready to merge: no\n\n**Ready to merge: yes**")
-    assert check_report.problems("Ready to merge: yes\n\nReady to merge: no") == []
+    assert problems("Ready to merge: no\n\n**Ready to merge: yes**")
+    assert problems("Ready to merge: yes\n\nReady to merge: no") == []
 
 
 def test_a_run_must_be_the_one_cited_and_checked_against_a_known_head():
     body = "Full CI: run 123, green.\n\nReady to merge: yes."
     run = {"head_sha": HEAD, "conclusion": "success", "path": ".github/workflows/ci.yml", "run_attempt": 1}
-    assert check_report.problems(body, run, JOBS, None)  # C49: no head to compare against is a refusal, not a pass
-    assert check_report.problems(body, {**run, "path": ".github/workflows/other.yml"}, JOBS, HEAD)
+    assert problems(body, run, JOBS, None)  # C49: no head to compare against is a refusal, not a pass
+    assert problems(body, {**run, "path": ".github/workflows/other.yml"}, JOBS, HEAD)
     two = "Full CI: run 123.\nFull CI: run 456.\n\nReady to merge: yes."
-    assert check_report.problems(two)  # which run is the evidence must not be ambiguous
-    assert check_report.problems("See full CI: run 123 later.\n\nReady to merge: yes.")  # mid-sentence is no citation
+    assert problems(two)  # which run is the evidence must not be ambiguous
+    assert problems("See full CI: run 123 later.\n\nReady to merge: yes.")  # mid-sentence is no citation
 
 
 def test_ci_refuses_a_ready_report_it_cannot_check(monkeypatch, capsys):
@@ -70,21 +81,24 @@ def test_a_green_that_needed_a_re_run_backs_ready_only_if_its_line_names_the_fla
     run = {"head_sha": HEAD, "conclusion": "success", "path": ".github/workflows/ci.yml", "run_attempt": 2}
     bare = "Full CI: run 123, all five jobs green.\n\nReady to merge: yes."
     named = "Full CI: run 123, attempt 2, green after the flake C85 was re-run.\n\nReady to merge: yes."
-    assert "attempt 2" in " ".join(check_report.problems(bare, run, JOBS, HEAD))
+    assert "attempt 2" in " ".join(problems(bare, run, JOBS, HEAD))
     fixed = lambda cid, run_id: None  # noqa: E731 - the Corrections log names C85's fix, an ancestor of the head
-    assert check_report.problems(named, run, JOBS, HEAD, fixed) == []
-    assert check_report.problems(named, run, JOBS, HEAD)  # nothing to check the Corrections log with
-    assert "not fixed" in " ".join(check_report.problems(named, run, JOBS, HEAD, lambda cid, run_id: "not fixed"))
-    assert check_report.problems(named, {**run, "run_attempt": 3}, JOBS, HEAD, fixed)  # names another attempt
-    assert check_report.problems(named.replace(" C85", ""), run, JOBS, HEAD, fixed)  # names no flake
-    assert check_report.problems(bare, {**run, "run_attempt": 1}, JOBS, HEAD) == []
+    assert problems(named, run, JOBS, HEAD, fixed) == []
+    assert problems(named, run, JOBS, HEAD)  # nothing to check the Corrections log with
+    assert "not fixed" in " ".join(problems(named, run, JOBS, HEAD, lambda cid, run_id: "not fixed"))
+    assert problems(named, {**run, "run_attempt": 3}, JOBS, HEAD, fixed)  # names another attempt
+    assert problems(named.replace(" C85", ""), run, JOBS, HEAD, fixed)  # names no flake
+    assert problems(bare, {**run, "run_attempt": 1}, JOBS, HEAD) == []
     unknown = {k: v for k, v in run.items() if k != "run_attempt"}
-    assert check_report.problems(bare, unknown, JOBS, HEAD)  # fails closed
+    assert problems(bare, unknown, JOBS, HEAD)  # fails closed
     for name, value in (("GITHUB_TOKEN", "t"), ("GITHUB_REPOSITORY", "o/r"), ("HEAD_SHA", HEAD), ("PR_BODY", named)):
         monkeypatch.setenv(name, value)
     monkeypatch.setattr(check_report, "_get", lambda url, token: {"jobs": JOBS} if url.endswith("per_page=100") else run)
     monkeypatch.setattr(check_report, "fixed_at", lambda head, repo=".": lambda cid, run_id: None)
+    seen = []
+    monkeypatch.setattr(check_report, "jobs_at", lambda sha, path: seen.append((sha, path)) or NEED)
     assert check_report.main(["check_report.py", "--online"]) == 0
+    assert seen == [(run["head_sha"], run["path"])]  # the job list is read at the run's own commit
     assert "full CI run 123: attempt 2" in capsys.readouterr().err
 
 
@@ -170,22 +184,8 @@ def test_a_flake_counts_only_if_its_row_names_the_red_run_and_test_and_its_fix_t
     assert "run 77" in fixed("C6", 77)
     run = {"id": 77, "head_sha": HEAD, "conclusion": "success", "path": ".github/workflows/ci.yml", "run_attempt": 2}
     line = "Full CI: run 77, green on attempt 2 (flake {}).\n\nReady to merge: yes."
-    assert check_report.problems(line.format("C1"), run, JOBS, HEAD, fixed) == []
-    assert check_report.problems(line.format("C1, C5"), run, JOBS, HEAD, fixed)  # every cited id must qualify
-
-
-def test_a_job_added_later_is_required_of_every_run_that_has_it():
-    """Speed item 3 added `graph (windows-latest, slow tests)`. A run from before it never had that job, so
-    it is not counted missing there; any run that lists it needs it green. That ci.yml keeps the job is the
-    CI-cost rule's check (`test_ci_cost.py`)."""
-    run = {"head_sha": HEAD, "conclusion": "success", "path": ".github/workflows/ci.yml", "run_attempt": 1}
-    body = "Full CI: run 123, green.\n\nReady to merge: yes."
-    slow = "graph (windows-latest, slow tests)"
-    before = [j for j in JOBS if j["name"] != slow]
-    assert check_report.problems(body, run, before, HEAD) == []
-    red = [{**j, "conclusion": "failure"} if j["name"] == slow else j for j in JOBS]
-    assert "slow tests" in " ".join(check_report.problems(body, run, red, HEAD))
-    assert check_report.problems(body, run, JOBS, HEAD) == []
+    assert problems(line.format("C1"), run, JOBS, HEAD, fixed) == []
+    assert problems(line.format("C1, C5"), run, JOBS, HEAD, fixed)  # every cited id must qualify
 
 
 def test_ci_checks_reports_online():
@@ -200,7 +200,7 @@ def test_a_job_that_ran_no_step_is_never_green():
     run = {"head_sha": HEAD, "conclusion": "success", "path": ".github/workflows/ci.yml", "run_attempt": 1}
     for steps in ([], None, [{"conclusion": "skipped"}]):
         jobs = [{**j, "steps": steps} if j["name"] == "graph (windows-latest)" else j for j in JOBS]
-        assert "windows" in " ".join(check_report.problems(body, run, jobs, HEAD)), steps
+        assert "windows" in " ".join(problems(body, run, jobs, HEAD)), steps
 
 
 def test_a_cancelled_or_timed_out_job_is_never_green():
@@ -209,8 +209,8 @@ def test_a_cancelled_or_timed_out_job_is_never_green():
     run = {"head_sha": HEAD, "conclusion": "success", "path": ".github/workflows/ci.yml", "run_attempt": 1}
     for bad in ("cancelled", "timed_out", "skipped", "neutral", None):
         jobs = [{**j, "conclusion": bad} if j["name"] == "graph (windows-latest)" else j for j in JOBS]
-        assert "windows" in " ".join(check_report.problems(body, run, jobs, HEAD)), bad
-    assert check_report.problems(body, {**run, "conclusion": "cancelled"}, JOBS, HEAD)
+        assert "windows" in " ".join(problems(body, run, jobs, HEAD)), bad
+    assert problems(body, {**run, "conclusion": "cancelled"}, JOBS, HEAD)
 
 
 def test_a_job_counts_as_run_only_if_its_checking_steps_ran():
@@ -218,10 +218,10 @@ def test_a_job_counts_as_run_only_if_its_checking_steps_ran():
     whose set-up steps ran and whose checks were skipped (a step-level condition) is "not run"."""
     body = "Full CI: run 123, green.\n\nReady to merge: yes."
     run = {"head_sha": HEAD, "conclusion": "success", "path": ".github/workflows/ci.yml", "run_attempt": 1}
-    assert check_report.problems(body, run, JOBS, HEAD) == []
-    assert all(check_report.CHECK_STEPS[n] for n in check_report.FULL_JOBS), "a job with no checking step"
-    for name in check_report.FULL_JOBS:
-        for step in check_report.CHECK_STEPS[name]:
+    assert problems(body, run, JOBS, HEAD) == []
+    assert all(NEED.values()), "a job with no checking step"
+    for name, need in NEED.items():
+        for step in need:
             for bad in ("skipped", "cancelled", None):
                 jobs = [
                     {**j, "steps": [{"name": "Set up job", "conclusion": "success"},
@@ -229,28 +229,127 @@ def test_a_job_counts_as_run_only_if_its_checking_steps_ran():
                     if j["name"] == name else j
                     for j in JOBS
                 ]  # fmt: skip
-                assert name in " ".join(check_report.problems(body, run, jobs, HEAD)), (name, step, bad)
+                assert name in " ".join(problems(body, run, jobs, HEAD)), (name, step, bad)
 
 
-def test_the_checking_steps_are_ci_ymls_named_run_steps():
-    """CHECK_STEPS is read off ci.yml: every named `run` step of each full job, and nothing else."""
+def _yaml_jobs(text: str) -> list[tuple[str, str, tuple[str, ...]]]:
+    """What GitHub lists for a workflow, from a YAML parser: each job (matrix jobs once per combination, by
+    their `name` with matrix values put in, else `id (values)`) and its named `run` steps."""
+    import itertools
+
     import yaml
 
-    ci = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
-    want: dict[str, tuple[str, ...]] = {}
-    for job_id, job in ci["jobs"].items():
+    out = []
+    for job_id, job in yaml.safe_load(text)["jobs"].items():
         named = tuple(st["name"] for st in job.get("steps") or [] if "run" in st and "name" in st)
-        oses = (job.get("strategy") or {}).get("matrix", {}).get("os")
-        shown = job.get("name", job_id)  # GitHub lists a job by its `name` when it has one
-        for name in [f"{shown} ({o})" for o in oses] if oses else [shown]:
-            if name in check_report.FULL_JOBS:
-                want[name] = named
-    assert set(want) == set(check_report.FULL_JOBS)
-    assert want == check_report.CHECK_STEPS
+        matrix = (job.get("strategy") or {}).get("matrix") or {}
+        for vals in itertools.product(*matrix.values()):
+            combo = dict(zip(matrix, vals, strict=True))
+            name = job.get("name")
+            for k, v in combo.items():
+                name = name and name.replace("${{ matrix." + k + " }}", v)
+            out.append((job_id, name or (f"{job_id} ({', '.join(combo.values())})" if combo else job_id), named))
+    return out
 
+
+def test_the_workflow_reader_reads_every_revision_of_ci_yml_as_a_yaml_parser_does():
+    """Codex round 11, row 1: the required jobs are read from ci.yml at the run's commit, by a reader of the
+    standard library (the report workflow has no YAML parser). It is proven exhaustively, not by example:
+    on every revision of ci.yml in the history it gives what a YAML parser gives, the jobs, their names and
+    their checking steps, before and after the slow shard was added."""
+    git = ["git", "-C", str(ROOT)]
+    shas = subprocess.run([*git, "log", "--full-history", "--format=%H", "--", CI], capture_output=True, text=True)
+    blobs = {subprocess.run([*git, "rev-parse", f"{c}:{CI}"], capture_output=True, text=True).stdout.strip() for c in shas.stdout.split()}
+    blobs.discard("")
+    assert len(blobs) >= 12, "the history is too shallow for this check to mean anything"
+    names, refused = [], []
+    for blob in sorted(blobs):
+        text = subprocess.run([*git, "cat-file", "blob", blob], capture_output=True, text=True, check=True).stdout
+        try:
+            got = check_report.workflow_jobs(text)
+        except check_report.WorkflowError:  # only a matrix computed at run time, which no reader can name
+            assert "fromJSON" in text, blob
+            refused.append(blob)
+            continue
+        assert got == _yaml_jobs(text), blob
+        names.append({n for _, n, _ in got})
+    assert len(names) >= 10 and len(refused) <= 4, (len(names), refused)
+    slow = "graph (windows-latest, slow tests)"
+    assert any(slow in n for n in names) and any(slow not in n for n in names)
+    assert check_report.workflow_jobs((ROOT / CI).read_text(encoding="utf-8")) == _yaml_jobs(
+        (ROOT / CI).read_text(encoding="utf-8")
+    )
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "jobs:\n  a: &x\n    runs-on: x\n",
+        "jobs:\n  a:\n    <<: *x\n",
+        "jobs:\n  a:\n    strategy:\n      matrix:\n        include:\n          - os: x\n",
+        "jobs:\n  a:\n    strategy:\n      matrix: ${{ fromJSON(x) }}\n",
+        "jobs:\n  a:\n    strategy:\n      matrix:\n        os: ${{ fromJSON(x) }}\n",
+        "jobs:\n  a:\n    name: { x: 1 }\n",
+        "jobs:\n  a:\n    name: b ${{ github.ref }}\n",
+        "jobs:\n  a:\n    name: b ${{ matrix.os }}\n",
+        "jobs:\n  a:\n    steps:\n    - name: x\n      run: y\n",
+        "jobs:\n  a:\n    steps:\n      - name: 'x' y\n        run: z\n",
+        "jobs:\n\ta:\n",
+        "jobs:\n  a: {}\n",
+        "jobs: {a: {}}\n",
+    ],
+)
+def test_the_workflow_reader_refuses_what_it_cannot_read_exactly(bad):
+    """A layout the reader does not know is refused, so no job is ever missed: an anchor, an alias, a merge
+    key, a matrix it cannot expand, a flow mapping, an expression it cannot put in, a step list it cannot
+    place, a tab, or a jobs block that is not in block form."""
+    if bad == "jobs: {a: {}}\n":  # no job at all is not a workflow anything can be required of
+        with pytest.raises(check_report.WorkflowError):
+            check_report.required_jobs(bad)
+        return
+    with pytest.raises(check_report.WorkflowError):
+        check_report.workflow_jobs(bad)
+
+
+def _commit(repo: Path, text: str) -> str:
+    (repo / ".github" / "workflows").mkdir(parents=True, exist_ok=True)
+    (repo / CI).write_text(text, encoding="utf-8")
+    for args in (["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "c"]):
+        subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
+    return subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+
+
+def test_the_required_jobs_are_ci_ymls_at_the_runs_commit(tmp_path):
+    """Codex round 11, row 1: the required set was a list kept in this script, with a job added later
+    excused from any run that did not list it, so a run without the slow shard backed "ready". The set is
+    now every job (but `changes`) of ci.yml as it was at the run's commit, read from git, never from the
+    working tree; a commit id that is not a full one, or a file git cannot give, fails closed."""
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    job = "  {0}:\n    runs-on: x\n    steps:\n      - name: {0} checks\n        run: true\n"
+    head = "jobs:\n  changes:\n    runs-on: x\n    steps:\n      - run: true\n" + job.format("a")
+    before = _commit(tmp_path, head)
+    after = _commit(tmp_path, head + job.format("slow"))
+    (tmp_path / CI).write_text(head, encoding="utf-8")  # the working tree has dropped it again
+    assert check_report.jobs_at(before, repo=str(tmp_path)) == {"a": ("a checks",)}
+    assert check_report.jobs_at(after, repo=str(tmp_path)) == {"a": ("a checks",), "slow": ("slow checks",)}
+    unchecked = "jobs:\n  changes:\n    steps:\n      - run: x\n  a:\n    steps:\n      - uses: x\n" + job.format("b")
+    with pytest.raises(check_report.WorkflowError, match="no named run step"):  # nothing shows it checked
+        check_report.required_jobs(unchecked)
+    for bad in (after[:12], after.upper(), "f" * 40, None):
+        with pytest.raises(check_report.WorkflowError):
+            check_report.jobs_at(bad, repo=str(tmp_path))
+    with pytest.raises(check_report.WorkflowError):
+        check_report.jobs_at(after, path=".github/workflows/other.yml", repo=str(tmp_path))
+    body = "Full CI: run 123, green.\n\nReady to merge: yes."
+    run = {"head_sha": HEAD, "conclusion": "success", "path": CI, "run_attempt": 1}
+    a = [{"name": "a", "conclusion": "success", "steps": [{"name": "a checks", "conclusion": "success"}]}]
+    need = check_report.jobs_at(after, repo=str(tmp_path))
+    assert "slow" in " ".join(problems(body, run, a, HEAD, need=need))  # the shard left out
+    assert problems(body, run, a, HEAD, need=check_report.jobs_at(before, repo=str(tmp_path))) == []
+    assert "could not be read" in " ".join(problems(body, run, a, HEAD, need=None))
 
 def test_a_report_with_no_verdict_line_is_refused():
     """Review row E: a body with no "Ready to merge:" line at all passed, so a report could drop its verdict."""
-    assert check_report.problems("Full CI: run 123, all green.")
-    assert check_report.problems("") and check_report.problems("ready to merge soon")
-    assert check_report.problems("Ready to merge: no, Windows has not run.") == []
+    assert problems("Full CI: run 123, all green.")
+    assert problems("") and problems("ready to merge soon")
+    assert problems("Ready to merge: no, Windows has not run.") == []

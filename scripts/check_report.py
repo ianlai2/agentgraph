@@ -1,10 +1,10 @@
 """A PR report may say "Ready to merge: yes" only beside a green CI run of the PR's head, every job in it (C46).
 
-Every PR push runs all five jobs, the Windows leg among them (the user's order B); a run missing any of
+Every PR push runs every job, the Windows leg among them (the user's order B); a run missing any of
 them (cancelled, skipped after a docs-only push, or from before the change) does not count. The report
 names the run on a line `Full CI: run <id> ...`. In CI (the `report` job) this script reads the PR body
 from the event, then asks the GitHub API for that run and its jobs: it must be for the PR's head commit,
-have concluded `success`, and have every job in FULL_JOBS green. A report that says "ready" without such
+have concluded `success`, and have every job of ci.yml at that commit green (but `changes`). A report that says "ready" without such
 a run fails the check. Without a token (locally) it checks only that the line is there. Only the PR body
 is checked: a "ready" in a comment is not.
 
@@ -15,12 +15,13 @@ is checked: a "ready" in a comment is not.
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import re
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 import urllib.request
 from pathlib import Path
 
@@ -39,43 +40,146 @@ NAMED_FILE = re.compile(r"`([\w./-]+\.\w+)(?:::[^`]*)?`")  # a file a row names 
 # Why a Corrections id does not name a fixed flake (codex round 9, row 9); None when it does
 Fixed = Callable[[str, object], "str | None"]  # (Corrections id, run id) -> why it backs no re-run
 WORKFLOW = ".github/workflows/ci.yml"
-FULL_JOBS = frozenset(
-    {
-        "graph (ubuntu-latest)",
-        "graph (windows-latest)",
-        "graph (windows-latest, slow tests)",
-        "vendored",
-        "docker",
-        "openspec",
-    }
-)
-# The steps of each job that check something: ci.yml's named `run` steps (tests/repo/test_check_report.py reads
-# them off ci.yml). A job counts as run only when every one of them ran and succeeded (checklist item 31): a job
-# whose set-up ran and whose checks were skipped by a step-level condition is "not run".
-# A job added after the first runs is required of every run that lists it; a run from before it never had it
-# (speed item 3). That ci.yml keeps it is the CI-cost rule's check (tests/repo/test_ci_cost.py).
-ADDED_LATER = frozenset({"graph (windows-latest, slow tests)"})
+# Every job of ci.yml at the run's commit is required, read from the file at that commit (codex round 11,
+# row 1), but `changes`, which only decides whether code changed. A required job counts as run only when
+# every one of its checking steps, its named `run` steps, ran and succeeded (checklist item 31): a job whose
+# set-up ran and whose checks were skipped by a step-level condition is "not run". A required job with no
+# named run step is refused: nothing would show it checked anything.
+NOT_REQUIRED = frozenset({"changes"})
+COMMIT = re.compile(r"[0-9a-f]{40}")
+Need = Mapping[str, "tuple[str, ...]"]  # required job name -> its checking steps
 
 
-def required(jobs: list[dict] | None) -> frozenset[str]:
-    """The jobs a run must have green: every full job, less one added later that this run does not list."""
-    listed = {j.get("name") for j in jobs or []}
-    return FULL_JOBS - (ADDED_LATER - listed)
+class WorkflowError(ValueError):
+    """A workflow this reader cannot read exactly; whoever asked for its jobs refuses (fails closed)."""
 
 
-_GRAPH = ("install", "checks (ruff, format, pyright, import-linter, pytest, mutants)")
-CHECK_STEPS = {
-    "graph (ubuntu-latest)": _GRAPH,
-    "graph (windows-latest)": _GRAPH,
-    "graph (windows-latest, slow tests)": ("install", "checks (slow tests)"),
-    "vendored": ("copy graph/ alone", "checks in the copy"),
-    "docker": ("build and smoke-test the image",),
-    "openspec": ("validate changes and specs", "repo-level tests (AGENTS.md, features/, skills)"),
-}
+_KEY = re.compile(r"(-\s+)?([A-Za-z_][\w-]*):(?:\s+(.*))?")
+_MATRIX_REF = re.compile(r"\$\{\{\s*matrix\.([\w-]+)\s*\}\}")
+
+
+def _value(raw: str | None, where: str) -> str:
+    """A plain or simply quoted scalar, its comment dropped; anything else this reader refuses."""
+    v = (raw or "").strip()
+    if v.startswith(("'", '"')):
+        end = v.find(v[0], 1)
+        rest = v[end + 1 :].strip() if end > 0 else "?"
+        if end < 0 or (rest and not rest.startswith("#")) or "\\" in v[:end] or v[end + 1 : end + 2] == v[0]:
+            raise WorkflowError(f"{where}: a quoted value this reader does not read: {v!r}")
+        return v[1:end]
+    v = re.sub(r"\s#.*$", "", v).strip()
+    if v.startswith(("&", "*", "!", "{", "|", ">", "<<")):
+        raise WorkflowError(f"{where}: an anchor, alias, tag, mapping or block value: {v!r}")
+    return v
+
+
+def workflow_jobs(text: str) -> list[tuple[str, str, tuple[str, ...]]]:
+    """(job id, the name GitHub lists it by, its named `run` steps) for each job of a workflow, matrix jobs
+    once per combination. Reads the block layout GitHub workflows here use (two-space indents) and refuses
+    anything else, so a job can never go unseen; proven against a YAML parser over every revision of ci.yml
+    (tests/repo/test_check_report.py)."""
+    jobs: dict[str, dict] = {}
+    job: dict = {}
+    in_jobs, section, key8, step = False, "", "", None
+    for n, raw in enumerate(text.splitlines(), 1):
+        if not raw.strip() or raw.lstrip().startswith("#"):
+            continue
+        ind, body, where = len(raw) - len(raw.lstrip(" ")), raw.strip(), f"line {n}"
+        if "\t" in raw[: len(raw) - len(raw.lstrip())]:
+            raise WorkflowError(f"{where}: a tab in the indent")
+        if ind == 0:
+            in_jobs = body == "jobs:"
+            continue
+        if not in_jobs:
+            continue
+        m = _KEY.fullmatch(body)
+        if ind == 2:
+            if not m or m[1] or m[3]:
+                raise WorkflowError(f"{where}: not a job id: {body!r}")
+            job = jobs[m[2]] = {"name": None, "matrix": {}, "steps": []}
+            section = ""
+        elif ind == 4:
+            if not m or m[1]:
+                raise WorkflowError(f"{where}: not a job key: {body!r}")
+            section = m[2]
+            if section == "name":
+                job["name"] = _value(m[3], where)
+        elif section == "strategy" and ind == 6:
+            if not m or m[1] or (m[2] == "matrix") != (m[3] is None):
+                raise WorkflowError(f"{where}: a strategy this reader does not read: {body!r}")
+            key8 = "" if m[2] == "matrix" else "-"
+        elif section == "strategy" and key8 != "-" and ind == 8:
+            if not m or m[1] or m[2] in ("include", "exclude"):
+                raise WorkflowError(f"{where}: a matrix this reader does not read: {body!r}")
+            key8, vals = m[2], m[3]
+            if vals is not None:
+                lst = re.fullmatch(r"\[([^\[\]{}]*)\]", _value(vals, where))
+                if not lst:
+                    raise WorkflowError(f"{where}: a matrix value that is not a flat list: {vals!r}")
+                job["matrix"][key8] = [_value(v, where) for v in lst[1].split(",")]
+            else:
+                job["matrix"][key8] = []
+        elif section == "strategy" and key8 not in ("", "-") and ind == 10 and body.startswith("- "):
+            job["matrix"][key8].append(_value(body[2:], where))
+        elif section == "steps" and ind == 6:
+            if not body.startswith("- "):
+                raise WorkflowError(f"{where}: a step that is not a list item: {body!r}")
+            step = {}
+            job["steps"].append(step)
+            if m and m[1]:
+                step[m[2]] = m[3]
+            elif not m:
+                raise WorkflowError(f"{where}: a step this reader does not read: {body!r}")
+        elif section == "steps" and ind == 8 and step is not None:
+            if not m or m[1]:
+                raise WorkflowError(f"{where}: a step key this reader does not read: {body!r}")
+            step[m[2]] = m[3]
+        elif section == "steps" and ind < 8:
+            raise WorkflowError(f"{where}: an indent this reader does not read: {body!r}")
+    out = []
+    for job_id, j in jobs.items():
+        named = tuple(_value(s["name"], job_id) for s in j["steps"] if "name" in s and "run" in s)
+        combos = [dict(zip(j["matrix"], vals, strict=True)) for vals in itertools.product(*j["matrix"].values())]
+        for combo in combos:
+            shown = j["name"] or job_id
+            if combo and j["name"] is None:
+                shown = f"{job_id} ({', '.join(combo.values())})"
+            elif combo and not _MATRIX_REF.search(shown):
+                raise WorkflowError(f"job {job_id!r}: a matrix job whose name names no matrix value")
+            elif not combo and _MATRIX_REF.search(shown):
+                raise WorkflowError(f"job {job_id!r}: a name that names a matrix it does not have")
+            shown = _MATRIX_REF.sub(lambda r, c=combo: c[r[1]], shown)
+            if "${{" in shown:
+                raise WorkflowError(f"job {job_id!r}: a name with an expression this reader does not read")
+            out.append((job_id, shown, named))
+    return out
+
+
+def required_jobs(text: str) -> dict[str, tuple[str, ...]]:
+    """The jobs a green run of this workflow must have run, each with its checking steps."""
+    need = {name: steps for job_id, name, steps in workflow_jobs(text) if job_id not in NOT_REQUIRED}
+    if not need or not all(need.values()):
+        raise WorkflowError(f"a required job with no named run step: {sorted(n for n, s in need.items() if not s)}")
+    return need
+
+
+def jobs_at(sha: object, path: object = WORKFLOW, repo: str = ".") -> dict[str, tuple[str, ...]]:
+    """The required jobs of the workflow file as it was at commit `sha`, never as the working tree has it."""
+    if not isinstance(sha, str) or not COMMIT.fullmatch(sha) or path != WORKFLOW:
+        raise WorkflowError(f"no workflow to read at {str(sha)[:40]!r}, {path!r}")
+    res = subprocess.run(["git", "-C", repo, "show", f"{sha}:{path}"], capture_output=True, text=True)
+    if res.returncode != 0:
+        raise WorkflowError(f"cannot read {path} at {sha[:12]}")
+    return required_jobs(res.stdout)
 
 
 def problems(
-    body: str, run: dict | None = None, jobs: list[dict] | None = None, head: str | None = None, fixed: Fixed | None = None
+    body: str,
+    run: dict | None = None,
+    jobs: list[dict] | None = None,
+    head: str | None = None,
+    fixed: Fixed | None = None,
+    need: Need | None = None,
 ) -> list[str]:
     """Why `body` may not say it is ready to merge; empty if it may, or if its verdict is no."""
     if not VERDICT.search(body):
@@ -100,9 +204,11 @@ def problems(
         out.append(f"full CI run {rid} concluded {run.get('conclusion')!r}, not 'success'")
     # C59 and item 31: a job counts only if it ran at this head: concluded success, and every checking step
     # ran and succeeded. A job skipped on an event (such as an edit of the PR text) has no steps.
-    need = required(jobs)
-    green = {name for j in jobs or [] if (name := j.get("name")) in need and ran(j)}
-    if missing := sorted(need - green):
+    if need is None:
+        out.append(f"no job list for full CI run {rid}: ci.yml at its commit could not be read")
+        need = {}
+    green = {name for j in jobs or [] if (name := j.get("name")) in need and ran(j, need[name])}
+    if missing := sorted(set(need) - green):
         out.append(f"full CI run {rid} has no green {', '.join(missing)}")
     line = next(m[0] for m in RUN_LINE.finditer(body) if m[1] == rid)
     if why := rerun_problem(run, line, f"full CI run {rid}", fixed):
@@ -190,10 +296,9 @@ def fixed_at(head: str, repo: str = ".") -> Fixed:
     return lambda cid, run_id: flake_fix(cid, run_id, notes, is_ancestor, changed)
 
 
-def ran(job: dict) -> bool:
+def ran(job: dict, need: tuple[str, ...]) -> bool:
     """Whether a job of the run concluded success with every one of its checking steps run and succeeded."""
     steps = {st.get("name"): st.get("conclusion") for st in job.get("steps") or [] if isinstance(st, dict)}
-    need = CHECK_STEPS.get(str(job.get("name")), ())
     return job.get("conclusion") == "success" and bool(need) and all(steps.get(n) == "success" for n in need)
 
 
@@ -226,7 +331,12 @@ def main(argv: list[str]) -> int:
         api = f"https://api.github.com/repos/{repo}/actions/runs/{cited_runs(body)[0]}"
         run = _get(api, token)
         print(f"report: full CI run {cited_runs(body)[0]}: attempt {attempt(run) or 'unknown'}", file=sys.stderr)
-        found = problems(body, run, _get(api + "/jobs?per_page=100", token)["jobs"], head, fixed_at(str(head)))
+        try:
+            need = jobs_at(run.get("head_sha"), run.get("path"))
+        except WorkflowError as e:
+            print(f"report: {e}", file=sys.stderr)
+            need = None
+        found = problems(body, run, _get(api + "/jobs?per_page=100", token)["jobs"], head, fixed_at(str(head)), need)
     for p in found:
         print(f"report: {p}", file=sys.stderr)
     print("report: ok" if not found else "report: not ready", file=sys.stderr)

@@ -168,6 +168,53 @@ def range_problems(wf: dict) -> list[str]:
     return out
 
 
+# Codex round 11, row 5: the Windows split is proven by what each job runs, not by the text of its settings.
+# Every job that runs check.sh lists, through check.sh's own pytest line, the test ids its shard runs on each
+# system it runs on; on each system their union must be the whole suite. GRAPH_SHARD is a plain shard or one
+# expression read by this table (no expression is evaluated): any other form is refused.
+SHARD_FORMS = {"${{ matrix.os == 'windows-latest' && 'fast' || 'all' }}": {"windows-latest": "fast", "ubuntu-latest": "all"}}
+
+
+@functools.cache
+def listed(shard: str) -> frozenset[str]:
+    """The test ids check.sh runs with this GRAPH_SHARD."""
+    env = {**os.environ, "GRAPH_LIST_TESTS": "1", "GRAPH_SHARD": shard}
+    res = subprocess.run([str(ROOT / "graph" / "scripts" / "check.sh")], env=env, capture_output=True, text=True)
+    assert res.returncode == 0, f"check.sh could not list shard {shard!r}"
+    return frozenset(line for line in res.stdout.splitlines() if line.startswith("tests/") and "::" in line)
+
+
+@functools.cache
+def whole_suite() -> frozenset[str]:
+    res = subprocess.run(["uv", "run", "-q", "pytest", "--collect-only", "-p", "no:cacheprovider"], cwd=ROOT / "graph", capture_output=True, text=True)
+    assert res.returncode == 0, "the suite could not be collected"
+    return frozenset(line for line in res.stdout.splitlines() if line.startswith("tests/") and "::" in line)
+
+
+def shard_problems(jobs: dict, listed: Callable[[str], frozenset[str]] = listed, whole: Callable[[], frozenset[str]] = whole_suite) -> list[str]:
+    out, per_os = [], {}
+    for job_id, job in jobs.items():
+        steps = [st for st in (job or {}).get("steps") or [] if "scripts/check.sh" in str(st.get("run", ""))]
+        if not steps:
+            continue
+        runs_on = str(job.get("runs-on", ""))
+        oses = ((job.get("strategy") or {}).get("matrix") or {}).get("os") or [] if "matrix.os" in runs_on else [runs_on]
+        for step in steps:
+            raw = str({**(job.get("env") or {}), **(step.get("env") or {})}.get("GRAPH_SHARD", "all"))
+            for system in oses:
+                shard = raw if raw in ("all", "fast", "slow") else SHARD_FORMS.get(raw, {}).get(system)
+                if shard is None:
+                    out.append(f"job {job_id}: a GRAPH_SHARD this check cannot read on {system}: {raw!r}")
+                    continue
+                per_os.setdefault(system, set()).update(listed(shard))
+    if "windows-latest" not in per_os:
+        out.append("no job runs the tests on Windows")
+    for system, ran in sorted(per_os.items()):
+        if missing := whole() - ran:
+            out.append(f"on {system} no job runs {len(missing)} tests, e.g. {sorted(missing)[:2]}")
+    return out
+
+
 def problems(both: dict) -> list[str]:
     wf, rep = both.get("ci") or {}, both.get("report") or {}
     out = []
@@ -201,14 +248,7 @@ def problems(both: dict) -> list[str]:
     matrix = ((jobs.get("graph") or {}).get("strategy") or {}).get("matrix") or {}
     if matrix.get("os") != ["ubuntu-latest", "windows-latest"]:
         out.append("the graph job must run on Linux and Windows on every event (a fixed matrix)")
-    # Speed item 3: the Windows graph job leaves out the slow test files only while graph-slow runs them, on
-    # Windows, from the same list (check.sh), so together the two run every test.
-    shard = str(((jobs.get("graph") or {}).get("env") or {}).get("GRAPH_SHARD", "all"))
-    slow = jobs.get("graph-slow") or {}
-    if "fast" in shard and (slow.get("runs-on") != "windows-latest" or (slow.get("env") or {}).get("GRAPH_SHARD") != "slow"):
-        out.append("the Windows graph job leaves out the slow tests, so graph-slow must run them on Windows")
-    if "'fast'" in shard and "windows-latest" not in shard.split("'fast'")[0]:
-        out.append("only the Windows graph job may leave out the slow tests")
+    out += shard_problems(jobs)
     for name in CODE_JOBS:
         cond = str((jobs.get(name) or {}).get("if", "")).strip()
         if cond != "needs.changes.outputs.code == 'true'":
@@ -317,6 +357,8 @@ MUTANTS: dict[str, Callable[[dict], None]] = {
     "report-job-gone": _set(["jobs", "report"], _DELETE, "report"),
     "no-timeout": _set(["jobs", "docker", "timeout-minutes"], _DELETE),
     "the-slow-tests-run-on-linux": _set(["jobs", "graph-slow", "runs-on"], "ubuntu-latest"),
+    "the-slow-tests-job-is-gone": _set(["jobs", "graph-slow"], _DELETE),
+    "the-windows-graph-job-runs-only-the-slow-tests": _set(["jobs", "graph", "env", "GRAPH_SHARD"], "slow"),
     "the-slow-tests-are-left-out-and-not-run": _set(["jobs", "graph-slow", "env", "GRAPH_SHARD"], "fast"),
     "linux-leaves-out-the-slow-tests": _set(
         ["jobs", "graph", "env", "GRAPH_SHARD"], "${{ matrix.os == 'ubuntu-latest' && 'fast' || 'all' }}"
@@ -355,3 +397,15 @@ def test_empty_or_unparseable_workflows_fail():
     assert problems({"ci": CI, "report": {}})
     with pytest.raises(yaml.YAMLError):
         yaml.safe_load("on: [unclosed")
+
+
+def test_the_windows_split_runs_every_test_on_each_system():
+    """Codex round 11, rows 1 and 5: the split was checked by the text of GRAPH_SHARD, which proves nothing
+    about what runs. Here check.sh itself lists what each job runs: on each system the union is the whole
+    suite (both shards non-empty), and the check fails when a shard leaves out a file (a stand-in listing)."""
+    jobs = CI["jobs"]
+    assert shard_problems(jobs) == []
+    assert listed("slow") and listed("fast") and not listed("slow") & listed("fast")
+    one = sorted(listed("slow"))[0]
+    short = lambda shard: listed(shard) - {one} if shard == "slow" else listed(shard)  # noqa: E731
+    assert "on windows-latest no job runs 1 tests" in " ".join(shard_problems(jobs, short))
