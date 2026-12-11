@@ -3366,6 +3366,32 @@ MUTANTS += [
             )
         ],
     ),
+    Mutant(  # G9, steering after codex round 16: a run on the real clock reached through a helper
+        "a-run-on-the-real-clock-through-a-helper-is-not-counted",
+        "tests/test_guardrails.py::test_the_real_clock_rule_fails_on_the_gate_reads_tests_as_they_were_at_7c3d147",
+        [("tests/test_guardrails.py", "(builds(f, c) or callee(f, c) in helpers)]", "builds(f, c)]")],
+    ),
+    Mutant(
+        "limits-with-no-clock-are-not-counted",
+        "tests/test_guardrails.py::test_tests_reach_a_run_on_the_real_clock_only_within_their_budget",
+        [("tests/test_guardrails.py", '            return "clock" not in named', "            return False")],
+    ),
+    Mutant(
+        "an-orchestrator-given-no-limits-is-not-counted",
+        "tests/test_guardrails.py::test_the_real_clock_rule_fails_on_the_gate_reads_tests_as_they_were_at_7c3d147",
+        [
+            (
+                "tests/test_guardrails.py",
+                'return is_orc and len(call.args) < 3 and "limits" not in named',
+                "return False",
+            )
+        ],
+    ),
+    Mutant(
+        "a-helper-that-passes-limits-on-is-not-a-builder",
+        "tests/test_guardrails.py::test_the_real_clock_rule_fails_on_the_gate_reads_tests_as_they_were_at_7c3d147",
+        [("tests/test_guardrails.py", "passers.add((f, d.name))", "pass")],
+    ),
 ]
 
 
