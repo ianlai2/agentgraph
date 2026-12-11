@@ -14,3 +14,25 @@
 - Choice logged: the count is over the run's life, so a revived run that goes quiet again still names the messages dead before its revival.
 - Six tests that expected `stalled` for a dead-lettered run now expect `dead_lettered`; three were renamed so their names say so, and their mutants follow them. Six new mutants, all killed; five re-anchored on the new code.
 - Correction R1 [copied-list] (C66's class, found while widening a test): the test that every end status is published and styled read a hand-written copy of four statuses, so the console never styled `ungated` or `accepted`, nor would it have styled the two new ones. The test now reads the orchestrator's list itself, the console styles all of them, and two mutants (a new end unstyled; `ungated` and `accepted` unstyled) are killed.
+
+## 2026-12-11 — Claude Code: task 3.1, a measured proposal to shorten CI (no change made)
+
+Measured from the job logs and step times of run 48673164922 (runner-hardening at 1372ed4) and run 48564339059 (mailbox-invariants at a73fa35). Nothing below has been built; each item says what it would save and what it would cost. None of them drops a check.
+
+**Where the time goes**
+- Windows `graph` job at a73fa35: 1124 s, of which 942 s was the mutant step, which ran all 179 mutants on Windows. pytest took 151 s.
+- Windows `graph` job at 1372ed4: 418 s. The Windows leg now proves only its own 25 mutants (46.5 s of runs). pytest takes 355 s for 591 tests. The 15 slowest tests take 196 s:
+  - ten `test_codex_probe.py` tests take 123.8 s, each starting a fake codex and its stand-in server;
+  - `TestMailboxInvariants`, the mailbox state machine, takes 42.4 s on Windows and 9.0 s on Linux;
+  - `test_verify_graph.py::test_the_mailbox_is_removed_unless_kept` takes 14.1 s.
+- Linux `graph` job: 517 s. pytest takes 155 s, and the 377 mutants take 354 s of wall time for 889.8 s of runs, 4 at a time.
+- `vendored` job: 583 s. It is the same pytest, plus all 377 mutants again in the copy: 955.0 s of runs.
+- The seven `mbx-*` mutants, all killed by the mailbox state machine, make up 287 s of the 15 slowest mutant runs in each Linux job. The largest is `mbx-dead-letter-one-attempt-early` at 129.7 s, and it is each job's long pole.
+
+**Proposals, cheapest first**
+1. *Schedule the longest mutants first* (`prove_tests.py`, which today runs them in list order). It would order by the times the job summary already records, and fall back to list order when there are none. Wall time is bounded by the larger of the total runs divided by 4 (about 222 s) and the long pole (130 s). Estimate: about 130 s saved in each of the Linux `graph` and `vendored` jobs. No check changes.
+2. *Cache the Hypothesis example database for the mailbox machine* (`actions/cache`, keyed on `test_mailbox_invariants.py` and the machine's code). A mutant run would replay the stored failing example instead of searching for it. The machine still runs and still kills every `mbx-*` mutant. Only the search is skipped, and a cold cache searches as today. Estimate: most of the 287 s of `mbx-*` runs on a warm cache, about 70 s of wall time per Linux job and about 25 s of the 42 s machine run on Windows. Cost: `prove_tests.py`'s snapshot would need the database path passed in, and a stale entry only costs a search.
+3. *Split the Windows pytest across two parallel jobs*: `test_codex_probe.py` and the mailbox machine (about 166 s) in one, everything else in the other. The Windows critical path would go from about 418 s to about 260 s, for one more runner start (about 30 s) and a second required check name. I prefer this to `pytest-xdist`, which would add a dev dependency and is untested against the wait budget and the shared temporary folders.
+4. *Put the Windows limit back to twice the measured time.* That would be 15 min, against today's 25 min on this branch and 55 min on PR 2. The rule only needs at least twice; this only shortens a hung job.
+
+**Not proposed: a decision for the owner.** The `vendored` copy could reuse the Linux job's mutant result when `graph/`'s tree hash is identical. That saves about 390 s, but the copy would no longer prove its own mutants in its own layout, which is part of what "passes its own checks when copied out alone" means today.

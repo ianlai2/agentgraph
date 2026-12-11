@@ -12,4 +12,4 @@ Each: a test seen failing first, the smallest change that passes, and a named mu
 
 ## 3. CI time
 
-- [ ] 3.1 A measured proposal, no change: the Windows `graph` job and the mailbox machine copy, from a run's log.
+- [x] 3.1 A measured proposal, no change: the Windows `graph` job and the mailbox machine copy, from a run's log.
