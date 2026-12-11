@@ -1680,11 +1680,6 @@ MUTANTS += [
         ],
         platform="win32",
     ),
-    Mutant(  # item E, the lock age: a slow holder's lock broken by its age
-        "a-live-holders-lock-is-broken-by-age",
-        "tests/runners/test_worktree.py::test_a_lock_is_broken_only_when_its_holder_is_gone",
-        [("agentgraph/runners/worktree.py", "        return not pid_alive(int(text))", "        return age > stale")],
-    ),
     Mutant(  # the owner's decision of 2026-12-10: codex on Windows refused at every level until probed clean
         "codex-on-windows-runs-with-allow-unprobed",
         "tests/runners/test_permissions.py::test_codex_on_windows_is_refused_at_every_level_until_a_clean_probe",
@@ -3652,8 +3647,8 @@ MUTANTS += [
         [("scripts/codex_probe.py", 'if me.startswith("S-1-5-21-") and me.endswith("-500") else', "if True else")],
     ),
     Mutant(
-        "a-lock-release-refused-while-read-is-given-up",
-        "tests/runners/test_worktree.py::test_a_holder_releases_its_lock_while_another_reads_it",
+        "a-lock-release-refused-while-read-is-given-up",  # registry-os-lock: the lock is never deleted; a job record is
+        "tests/runners/test_job.py::test_a_finished_job_keeps_its_result_while_a_recovery_reads_its_record",
         [
             (
                 "agentgraph/runners/procs.py",
@@ -3767,17 +3762,6 @@ MUTANTS += [
                 ORC,
                 "return GATE_DOGFOOD if self.limits.dogfood else GATE_NOT_ISOLATED",
                 "return GATE_ISOLATED_PASS if self.limits.dogfood else GATE_NOT_ISOLATED",
-            )
-        ],
-    ),
-    Mutant(
-        "a-lock-still-being-deleted-is-an-error",
-        "tests/runners/test_worktree.py::test_a_lock_still_being_deleted_is_waited_for_not_an_error",
-        [
-            (
-                "agentgraph/runners/worktree.py",
-                "            if not DELETE_PENDING_REFUSES:\n                raise",
-                "            if True:\n                raise",
             )
         ],
     ),
@@ -4315,27 +4299,6 @@ MUTANTS += [
         "tests/core/test_run_ends.py::test_the_schema_offers_fail_and_the_prompt_offers_it_to_a_finisher_only",
         [("agentgraph/core/prompt.py", "leave `final` and `fail` empty", "leave `final` empty")],
     ),
-    Mutant(  # CI run 48812163995 on 7c3d147: a lock wait that runs out says on what
-        "a-lock-wait-that-runs-out-names-no-holder",
-        "tests/runners/test_worktree.py::test_a_lock_wait_that_runs_out_names_the_holder_whether_it_lives_and_the_locks_age",
-        [
-            (
-                WT,
-                "raise TimeoutError(_held_by(lock, time.monotonic() - start)) from None",
-                'raise TimeoutError(f"{lock} is held") from None',
-            )
-        ],
-    ),
-    Mutant(
-        "a-lock-wait-reads-every-holder-as-exited",
-        "tests/runners/test_worktree.py::test_a_lock_wait_that_runs_out_names_the_holder_whether_it_lives_and_the_locks_age",
-        [(WT, "'alive' if pid_alive(int(text)) else 'exited'", "'exited'")],
-    ),
-    Mutant(
-        "a-lock-still-being-deleted-is-not-said",
-        "tests/runners/test_worktree.py::test_a_lock_wait_that_runs_out_names_the_holder_whether_it_lives_and_the_locks_age",
-        [(WT, 'f"{lock} is still being deleted after waiting {waited:.1f} s"', 'f"{lock} is held"')],
-    ),
     Mutant(
         "a-lock-that-cannot-be-deleted-says-nothing",
         "tests/runners/test_worktree.py::test_a_lock_that_cannot_be_deleted_says_so",
@@ -4370,6 +4333,108 @@ MUTANTS += [
                 "agentgraph/core/prompt.py",
                 '        f"{text[:limit]}\\n[cut at',
                 '        text[:limit] or f"[cut at',
+            )
+        ],
+    ),
+    Mutant(  # G9, steering after codex round 16: a run on the real clock reached through a helper
+        "a-run-on-the-real-clock-through-a-helper-is-not-counted",
+        "tests/test_guardrails.py::test_the_real_clock_rule_fails_on_the_gate_reads_tests_as_they_were_at_7c3d147",
+        [("tests/test_guardrails.py", "(builds(f, c) or callee(f, c) in helpers)]", "builds(f, c)]")],
+    ),
+    Mutant(
+        "limits-with-no-clock-are-not-counted",
+        "tests/test_guardrails.py::test_tests_reach_a_run_on_the_real_clock_only_within_their_budget",
+        [("tests/test_guardrails.py", '            return "clock" not in named', "            return False")],
+    ),
+    Mutant(
+        "an-orchestrator-given-no-limits-is-not-counted",
+        "tests/test_guardrails.py::test_the_real_clock_rule_fails_on_the_gate_reads_tests_as_they_were_at_7c3d147",
+        [
+            (
+                "tests/test_guardrails.py",
+                'return is_orc and len(call.args) < 3 and "limits" not in named',
+                "return False",
+            )
+        ],
+    ),
+    Mutant(
+        "a-helper-that-passes-limits-on-is-not-a-builder",
+        "tests/test_guardrails.py::test_the_real_clock_rule_fails_on_the_gate_reads_tests_as_they_were_at_7c3d147",
+        [("tests/test_guardrails.py", "passers.add((f, d.name))", "pass")],
+    ),
+    Mutant(  # registry-os-lock (steering after codex round 16): a per-process lock lets a thread in beside another
+        "holders-in-one-process-share-the-lock",
+        "tests/runners/test_worktree.py::test_two_holders_in_one_process_exclude_each_other",
+        [(WT, "fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)", "fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)")],
+        platform="posix",
+    ),
+    Mutant(
+        "the-lock-is-never-taken",
+        "tests/runners/test_worktree.py::test_two_holders_in_one_process_exclude_each_other",
+        [(WT, "while not _try_lock(fd):", "while False:")],
+    ),
+    Mutant(
+        "a-child-keeps-the-lock-its-holder-took",
+        "tests/runners/test_worktree.py::test_a_child_started_while_the_lock_is_held_does_not_keep_it",
+        [
+            (
+                WT,
+                "    fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)\n",
+                "    fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)\n    os.set_inheritable(fd, True)\n",
+            )
+        ],
+        platform="posix",
+    ),
+    Mutant(
+        "a-lock-is-a-file-that-must-not-exist",
+        "tests/runners/test_worktree.py::test_a_killed_holder_frees_the_lock_with_no_stale_lock_broken",
+        [(WT, "os.O_RDWR | os.O_CREAT, 0o600)", "os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)")],
+    ),
+    Mutant(
+        "the-lock-file-is-deleted-on-release",
+        "tests/runners/test_worktree.py::test_the_lock_file_is_never_deleted",
+        [(WT, "    finally:\n        os.close(fd)\n", "    finally:\n        os.close(fd)\n        lock.unlink()\n")],
+    ),
+    Mutant(
+        "a-stale-lock-is-removed-and-taken",
+        "tests/runners/test_worktree.py::test_two_waiters_at_one_stale_lock_never_both_take_it",
+        [
+            (
+                WT,
+                "        while not _try_lock(fd):\n",
+                "        while not _try_lock(fd):\n            if (t := lock.read_text().strip()).isdigit() and not pid_alive(int(t)):\n                lock.unlink()\n                os.close(fd)\n                fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)\n                continue\n",
+            )
+        ],
+    ),
+    Mutant(
+        "the-lock-wait-runs-on-the-real-clock",
+        "tests/runners/test_worktree.py::test_a_lock_wait_that_runs_out_names_the_holder_whether_it_lives_and_the_locks_age",
+        [(WT, "        start = clock()\n", "        start = time.monotonic()\n")],
+    ),
+    Mutant(
+        "the-pid-sits-under-the-locked-byte",
+        "tests/runners/test_worktree.py::test_a_lock_wait_that_runs_out_names_the_holder_whether_it_lives_and_the_locks_age",
+        [(WT, "_LOCK_AT = 1 << 20", "_LOCK_AT = 0")],
+        platform="win32",
+    ),
+    Mutant(
+        "a-lock-wait-that-runs-out-names-no-holder",
+        "tests/runners/test_worktree.py::test_a_lock_wait_that_runs_out_names_the_holder_whether_it_lives_and_the_locks_age",
+        [(WT, "raise TimeoutError(_held_by(lock, waited))", 'raise TimeoutError(f"{lock} is held")')],
+    ),
+    Mutant(
+        "a-lock-wait-reads-every-holder-as-exited",
+        "tests/runners/test_worktree.py::test_a_lock_wait_that_runs_out_names_the_holder_whether_it_lives_and_the_locks_age",
+        [(WT, "'alive' if pid_alive(int(text)) else 'exited'", "'exited'")],
+    ),
+    Mutant(
+        "an-old-holder-is-not-refused",
+        "tests/runners/test_worktree.py::test_an_old_style_lock_with_a_live_holder_is_refused_by_name",
+        [
+            (
+                WT,
+                "    if text.isdigit() and pid_alive(int(text)):\n        raise RuntimeError(",
+                "    if False:\n        raise RuntimeError(",
             )
         ],
     ),
