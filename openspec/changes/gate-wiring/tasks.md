@@ -2,8 +2,8 @@ Nothing here starts before the proposal is reviewed by steering and approved by 
 
 ## 1. The probe in the package
 
-- [ ] 1.1 Move `gate_probe.probe` and its canary cases to `agentgraph/runners/kernel_probe.py` (stdlib only). `graph/scripts/gate_probe.py` imports it and keeps its CLI. The script's tests and mutants are re-pointed at the package and still kill.
-- [ ] 1.2 `VerifierHandoff._gate`: a `fail` probe stops the test command and reads "inconclusive (gate not isolated: kernel probe reached …)", with a `gate_probe_failed` event. An inconclusive, raising or unknown probe runs the command and never passes.
+- [x] 1.1 Move `gate_probe.probe` and its canary cases to `agentgraph/runners/kernel_probe.py` (stdlib only). `graph/scripts/gate_probe.py` imports it and keeps its CLI. The script's tests and mutants are re-pointed at the package and still kill.
+- [x] 1.2 `VerifierHandoff._gate`: a `fail` probe stops the test command and reads "inconclusive (gate not isolated: kernel probe reached …)", with a `gate_probe_failed` event. An inconclusive, raising or unknown probe runs the command and never passes.
 - [ ] 1.3 Measure one whole probe on the hosted runner (seconds per gate). Record it in notes before 3.3.
 
 ## 2. The choice

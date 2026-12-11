@@ -40,6 +40,8 @@ EXPECTED: dict[str, set[str]] = {
     "tests/runners/test_gate_probe.py::test_the_probe_reads_a_sandboxed_gates_control_log_before_the_copy_is_removed": {
         "win32"
     },
+    "tests/runners/test_gate_probe.py::test_the_script_runs_the_packages_probe": {"win32"},
+    "tests/runners/test_gate_probe.py::test_the_gate_runs_the_whole_probe_in_a_child_of_the_trusted_package": {"win32"},
     # junctions: Windows only
     "tests/runners/test_worktree.py::test_the_walk_never_enters_a_junction": {"linux", "darwin"},
     # process start times: Linux and Windows only; pidfds: Linux only

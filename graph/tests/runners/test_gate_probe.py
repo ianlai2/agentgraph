@@ -17,12 +17,9 @@ from pathlib import Path
 
 import pytest
 
+from agentgraph.runners import kernel_probe as gp  # gate wiring 1.1: the probe is the package's
+
 GRAPH = Path(__file__).resolve().parents[2]
-_spec = importlib.util.spec_from_file_location("gate_probe_under_test", GRAPH / "scripts" / "gate_probe.py")
-assert _spec and _spec.loader
-gp = importlib.util.module_from_spec(_spec)
-sys.modules[_spec.name] = gp  # its dataclasses look the module up there
-_spec.loader.exec_module(gp)
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the gate probe is for the Linux backend")
 
@@ -145,3 +142,58 @@ def test_the_probe_reads_a_sandboxed_gates_control_log_before_the_copy_is_remove
 
     verdict = gp.probe(lambda plan: gp.sandbox_gate(plan, factory), tmp_path)
     assert verdict.result == "fail" and verdict.why == [], verdict.why
+
+
+def test_the_script_runs_the_packages_probe():
+    """Gate wiring 1.1: `scripts/gate_probe.py` keeps its CLI and imports the probe, so the evidence its CI
+    job records is the code the gate runs."""
+    spec = importlib.util.spec_from_file_location("gate_probe_script", GRAPH / "scripts" / "gate_probe.py")
+    assert spec and spec.loader
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+    assert (script.probe, script.Verdict, script.main) == (gp.probe, gp.Verdict, gp.main)
+
+
+def test_the_gate_runs_the_whole_probe_in_a_child_of_the_trusted_package(tmp_path, monkeypatch):
+    """Gate wiring 1.1, D2 and D2a: `run(sandbox, root)` runs the whole probe in a child process started
+    from the orchestrator's own package (`python -I -m agentgraph.runners.kernel_probe`), never from a
+    checkout, so the variables the probe sets never reach the orchestrator's other calls. On today's host
+    gate it reaches every canary. The child names the identity it probed: one that is not the gate's, or
+    output that is not a verdict, is inconclusive, never clean."""
+    from agentgraph.runners.sandbox import HostSandbox
+
+    root = tmp_path / "root"
+    root.mkdir()
+    before = dict(os.environ)
+
+    def here(*a, **kw):  # the child has its own copy of the module: only a probe in this process gets here
+        raise AssertionError("the probe set its variables in the orchestrator's process")
+
+    monkeypatch.setattr(gp, "_environment", here)
+    verdict = gp.run(HostSandbox(), root)
+    assert os.environ == before
+    assert (verdict.result, verdict.reached) == ("fail", EVERY_HOLE), verdict.why
+
+    calls = []
+
+    def spawn(answer):
+        def go(argv, **kw):
+            calls.append((argv, kw.get("cwd")))
+            return subprocess.CompletedProcess(argv, 1, answer[0], answer[1])
+
+        return go
+
+    key = HostSandbox().identity().key()
+    clean = json.dumps({"result": "clean", "reached": [], "why": [], "kernel": "k"})
+    for answer, result in (
+        ((clean, json.dumps({"identity": key})), "clean"),
+        ((clean, json.dumps({"identity": "another"})), "inconclusive"),
+        (("not json", json.dumps({"identity": key})), "inconclusive"),
+        ((clean, "no identity"), "inconclusive"),
+    ):
+        (tmp_path / "r").mkdir()
+        got = gp.run(HostSandbox(), tmp_path / "r", spawn=spawn(answer))
+        assert got.result == result, (answer, got)
+        (tmp_path / "r").rmdir()
+    argv, cwd = calls[0]
+    assert argv[:4] == [sys.executable, "-I", "-m", "agentgraph.runners.kernel_probe"] and cwd == str(tmp_path / "r")

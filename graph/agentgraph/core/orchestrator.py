@@ -111,13 +111,23 @@ def gate_isolated(key: object, kernel: object, probe: object) -> bool:
 GATE_ISOLATED_PASS = "pass (isolated)"
 GATE_NOT_ISOLATED = "inconclusive (gate not isolated)"
 GATE_DOGFOOD = "inconclusive (gate not isolated), accepted for dogfood"
+# Gate wiring D2: the kernel probe reached a canary, so the test command never ran in the leaking sandbox; the
+# human gate decides, as for any gate not isolated, and dogfood never accepts it (nothing was tested)
+GATE_PROBE_FAILED = "inconclusive (gate not isolated: kernel probe reached a canary, test command not run)"
 # Gate isolation 3.5: a job node runs agent-written code as a gate does. Its run record names the identity
 # its backend reported only when that identity is a recorded entry; any other job, a failed or local one
 # included, is "job not isolated". A record only: it changes neither what a job needs (--allow-full) nor
 # how a run ends.
 JOB_NOT_ISOLATED = "job not isolated"
 DOGFOOD_END = f"[{GATE_DOGFOOD}]"
-PASSABLE = ("pass", GATE_ISOLATED_PASS, GATE_NOT_ISOLATED, GATE_DOGFOOD, *NO_GATE_RAN)  # gates a final may follow
+PASSABLE = (
+    "pass",
+    GATE_ISOLATED_PASS,
+    GATE_NOT_ISOLATED,
+    GATE_DOGFOOD,
+    GATE_PROBE_FAILED,
+    *NO_GATE_RAN,
+)  # gates a final may follow
 
 
 def check_graph(nodes: list[Node], limits: Limits) -> None:
@@ -537,6 +547,8 @@ class Orchestrator:
             detail=err,
             same_vendor_override=self.limits.allow_same_vendor,
         )
+        if meta.get("gate_kernel_probe") == "fail":  # gate wiring D2: the sandbox leaks on this kernel
+            self.store.log(run_id, node.name, "gate_probe_failed", str(meta.get("gate_probe_reached") or ""))
         if stopping and outcome != "ok":  # the messages keep their lease and are retried after a restart
             raise asyncio.CancelledError
         try:
@@ -756,6 +768,15 @@ class Orchestrator:
             ident if isinstance(ident, str) and gate_isolated(ident, meta.get("job_kernel"), None) else JOB_NOT_ISOLATED
         )
 
+    def _latest_gate(self, run_id: str, verifiers: list[Node]) -> str | None:
+        names = [v.name for v in verifiers]
+        row = self.records.db.execute(
+            f"SELECT gate_result FROM run_records WHERE run_id=? AND verdict IS NOT NULL AND outcome='ok' "
+            f"AND agent IN ({','.join('?' * len(names))}) ORDER BY rowid DESC LIMIT 1",  # as the final gate reads it
+            (run_id, *names),
+        ).fetchone()
+        return row[0] if row else None
+
     def _await_acceptance(self, run_id: str, final: str) -> None:
         """Stop the run and ask the human whether to accept it: nothing is claimed while it waits, and only
         `Control.accept` or `reject` (the operator, never an action) ends it. The question records what was
@@ -763,10 +784,15 @@ class Orchestrator:
         verifiers = [n for n in self.nodes.values() if _role(n) == "verifier"]
         board = self._artifacts(run_id)
         asked = {"final": final, "artifacts": {k: board.get(k) for v in verifiers for k in sorted(_requires(v))}}
+        why = (
+            "the kernel probe on its test gate's sandbox reached a canary (see the gate_probe_failed event), so the "
+            "test command did not run and nothing in this commit was tested"
+            if self._latest_gate(run_id, verifiers) == GATE_PROBE_FAILED
+            else f"its test gate is not isolated, so the pass counts only as {GATE_NOT_ISOLATED!r}"
+        )
         question = (
-            f"The verifier passed this run, but its test gate is not isolated, so the pass counts only as "
-            f"{GATE_NOT_ISOLATED!r}. Accept the run (`graph accept {run_id}`) or reject it "
-            f"(`graph reject {run_id}`). Its final: {final}"
+            f"The verifier's verdict on this run is pass, but {why}. Accept the run (`graph accept {run_id}`) or "
+            f"reject it (`graph reject {run_id}`). Its final: {final}"
         )
         with self.store.tx() as db:
             if db.execute("SELECT status FROM runs WHERE id=?", (run_id,)).fetchone()["status"] not in LIVE:

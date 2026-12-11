@@ -24,8 +24,9 @@ from agentgraph.core import (
     check_graph,
 )
 from agentgraph.core.prompt import render_prompt
-from agentgraph.runners.handoff import HANDOFF, VERDICT, ImplementerHandoff, VerifierHandoff
+from agentgraph.runners.handoff import GATE, HANDOFF, VERDICT, ImplementerHandoff, VerifierHandoff
 from agentgraph.runners.headless import HeadlessRunner
+from agentgraph.runners.kernel_probe import Verdict
 from agentgraph.runners.sandbox import gate_env
 from agentgraph.runners.worktree import Worktrees
 
@@ -703,17 +704,22 @@ def test_on_a_kernel_no_clean_probe_covered_the_probe_runs_first_in_the_same_job
         return orchestrator.gate_isolated(m["gate_isolation"], m["gate_kernel"], m["gate_kernel_probe"]), m
 
     def probe(verdict):
-        def run(box):
+        def run(box, root):
             box.calls.append("probe")
             if verdict is None:
                 raise RuntimeError("the probe broke")
-            return verdict
+            return verdict if isinstance(verdict, str) else Verdict(verdict[0], [], [])
 
         return run
 
     box = _KernelBox("unseen")
-    assert gate(box, probe("clean")) == (True, ANY) and box.calls == ["probe", "gate"]
-    for verdict, reported in (("fail", "fail"), ("inconclusive", "inconclusive"), ("odd", "inconclusive")):
+    assert gate(box, probe(("clean",))) == (True, ANY) and box.calls == ["probe", "gate"]
+    # Only a Verdict counts: a bare word, even "clean", is not one (gate wiring 1.2)
+    for verdict, reported in (
+        (("inconclusive",), "inconclusive"),
+        (("odd",), "inconclusive"),
+        ("clean", "inconclusive"),
+    ):
         box = _KernelBox("unseen")
         ok, meta = gate(box, probe(verdict))
         assert (ok, meta["gate_kernel_probe"], box.calls) == (False, reported, ["probe", "gate"]), verdict
@@ -724,11 +730,55 @@ def test_on_a_kernel_no_clean_probe_covered_the_probe_runs_first_in_the_same_job
     ok, meta = gate(box, None)
     assert (ok, meta["gate_kernel_probe"], box.calls) == (False, "not run (no probe)", ["gate"])
     box = _KernelBox("seen")
-    ok, meta = gate(box, probe("fail"))
+    ok, meta = gate(box, probe(("fail",)))
     assert (ok, meta["gate_kernel_probe"], box.calls) == (True, None, ["gate"]), "a seen release is probed"
     box = _KernelBox("seen", version="2")
-    ok, meta = gate(box, probe("clean"))
+    ok, meta = gate(box, probe(("clean",)))
     assert (ok, meta["gate_kernel_probe"], box.calls) == (False, None, ["gate"]), "another identity passed"
+
+
+def test_a_kernel_probe_that_reached_a_canary_stops_the_test_command(repo, monkeypatch):
+    """Gate wiring 1.2, D2: on an uncovered release, a probe that reached a canary means the sandbox leaks
+    on this kernel, so the test command never runs there. The gate reads not isolated, naming the canaries,
+    and the verifier reports them for the `gate_probe_failed` event; its note to the agent says only what
+    happened. The probe runs in a fresh, empty root under the state dir, removed afterwards."""
+    from agentgraph.core import orchestrator
+    from agentgraph.core.orchestrator import GATE_PROBE_FAILED, GateEntry
+
+    entry = GateEntry("box", "1", "test", "image", "flags", "p", "1", "0" * 40, kernels=("seen",))
+    monkeypatch.setattr(orchestrator, "ISOLATED_GATES", frozenset({entry}))
+    sha = git(repo, "rev-parse", "HEAD")
+    state = repo.parent / "state"
+    roots = []
+
+    def probe(box, root):
+        box.calls.append("probe")
+        roots.append((root, root.is_dir() and not any(root.iterdir())))
+        (root / "planted").write_text("x")
+        return Verdict("fail", ["read:mailbox", "signal:host"], [])
+
+    shown = {}
+    inner = Inner(action={"artifacts": [{"key": VERDICT, "content": "pass: fine"}]})
+    inner_run = inner.run
+
+    def seen(inp, ctx):
+        shown.update(inp.artifacts, note=inp.inbox[0]["content"])
+        return inner_run(inp, ctx)
+
+    inner.run = seen
+    box = _KernelBox("unseen")
+    res = VerifierHandoff(inner, ["true"], change_id="main", sandbox=box, kernel_probe=probe).run(
+        inp({HANDOFF: json.dumps({"branch": "main", "sha": sha})}),
+        RunContext("r1", "ver", 1, str(repo), state_dir=str(state)),
+    )
+    m = res.meta
+    assert box.calls == ["probe"], "the test command ran on a sandbox the probe showed leaking"
+    assert (m["gate_result"], m["gate_kernel_probe"]) == (GATE_PROBE_FAILED, "fail"), m
+    assert m["gate_probe_reached"] == "read:mailbox, signal:host"
+    assert shown[GATE] == "inconclusive (gate not isolated: kernel probe reached read:mailbox, signal:host)"
+    assert "did not run" in shown["note"] and "exited" not in shown["note"], shown["note"]
+    ((root, fresh),) = roots
+    assert fresh and state.resolve() in root.resolve().parents and not root.exists()
 
 
 def test_the_verifier_reports_its_gates_identity_for_this_run_and_nothing_else_can(repo):

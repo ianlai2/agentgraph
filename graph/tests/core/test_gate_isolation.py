@@ -11,7 +11,7 @@ import json
 
 import pytest
 
-from agentgraph.core import Control, Limits, Node
+from agentgraph.core import Control, Limits, Node, RunResult
 from agentgraph.core.orchestrator import (
     GATE_DOGFOOD,
     GATE_ISOLATED_PASS,
@@ -241,3 +241,36 @@ def test_the_human_gates_end_and_its_event_are_one_commit(make_orc, monkeypatch,
     assert orc.store.db.execute("SELECT status FROM runs WHERE id=?", (row["id"],)).fetchone()[0] == (
         "awaiting_acceptance"
     )
+
+
+def test_a_gate_whose_kernel_probe_reached_a_canary_waits_for_the_human_saying_nothing_was_tested(make_orc):
+    """Gate wiring 1.2, D2: a kernel probe that reached a canary stops the test command. The verifier records
+    `GATE_PROBE_FAILED`, an event names the canaries, and the human gate decides, dogfood included (a run
+    whose tests never ran is never accepted for it); the question says the test command did not run."""
+    from agentgraph.core.orchestrator import GATE_PROBE_FAILED
+
+    from .test_final_gate import Verifier
+
+    def run(inp, ctx):
+        sha = json.loads(inp.artifacts["handoff"])["sha"]
+        meta = {"verdict": "pass", "gate_result": GATE_PROBE_FAILED, "sha": sha, "gate_isolation": "k"}
+        meta |= {"gate_kernel": "new", "gate_kernel_probe": "fail", "gate_probe_reached": "read:mailbox, signal:host"}
+        return RunResult(act(send=[("c", "pass")]), meta)
+
+    impl = FnRunner(lambda inp, ctx: act(send=[("v", "verify")], artifacts={"handoff": handoff("a" * 40)}))
+    for dogfood in (False, True):
+        nodes = [
+            Node("c", FnRunner(finish_when_told), "", ["i"], can_finish=True),
+            Node("i", impl, "", ["v"]),
+            Node("v", Verifier(run), "", ["c"]),
+        ]
+        orc = make_orc(nodes, dogfood=dogfood, allow_full=dogfood)
+        row = drive(orc, "g", "c")
+        assert row["status"] == "awaiting_acceptance", (dogfood, dict(row))
+        assert [r["gate_result"] for r in records(orc, row["id"]) if r["agent"] == "v"] == [GATE_PROBE_FAILED]
+        events = orc.store.db.execute(
+            "SELECT agent, detail FROM events WHERE run_id=? AND kind='gate_probe_failed'", (row["id"],)
+        ).fetchall()
+        assert [tuple(e) for e in events] == [("v", "read:mailbox, signal:host")]
+        (ask,) = asks(orc, row["id"])
+        assert "test command did not run" in ask and "passed" not in ask, ask

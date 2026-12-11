@@ -70,6 +70,16 @@ jobs:
           echo "- podman gate identity: $(grep -o '"identity": "[^"]*"' podman.err | head -1)" | tee -a "$GITHUB_STEP_SUMMARY"
           python3 -c "import json; d=json.load(open('podman.json')); print('podman gate:', d['result'], '; kernel:', d.get('kernel'), '; reached:', ', '.join(d['reached']) or 'none', '; inconclusive because:', '; '.join(d['why']) or 'n/a')" | tee -a "$GITHUB_STEP_SUMMARY" || tail -20 podman.err
           test "$rc" -eq 0 && test "$(python3 -c "import json; print(json.load(open('podman.json'))['result'])")" = clean
+      - name: the probe as the gate runs it, timed (expected clean)
+        working-directory: graph
+        run: |
+          # Gate wiring 1.3: kernel_probe.run, the call the verifier's gate makes on an uncovered kernel release
+          # (a child of the package, identity checked), timed for one gate.
+          root=$(mktemp -d)
+          start=$(date +%s)
+          uv run -q python -c "import sys; from pathlib import Path; from agentgraph.runners.kernel_probe import run; from agentgraph.runners.sandbox import PodmanSandbox; v = run(PodmanSandbox(), Path(sys.argv[1])); print('the gate s probe:', v.result, '; reached:', ', '.join(v.reached) or 'none', '; inconclusive because:', '; '.join(v.why) or 'n/a')" "$root" | tee probe-run.txt | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "- seconds for one whole probe as the gate runs it: $(( $(date +%s) - start ))" | tee -a "$GITHUB_STEP_SUMMARY"
+          grep -q "probe: clean ;" probe-run.txt
       - name: the podman gate with the dependency cache (expected clean, pytest found in the gate)
         working-directory: graph
         run: |

@@ -51,7 +51,7 @@ NOTIFY = "agentgraph/notify.py"
 CONTROL = "agentgraph/core/control.py"
 DOCKERFILE = "deploy/Dockerfile"
 CODEX_PROBE = "scripts/codex_probe.py"
-GATE_PROBE = "scripts/gate_probe.py"
+GATE_PROBE = "agentgraph/runners/kernel_probe.py"
 CPROBE = "scripts/containment_probe.py"
 
 
@@ -1846,14 +1846,15 @@ MUTANTS += [
         [
             (
                 HANDOFF_,
-                "        probe = self._probe_kernel() if isolation",
-                "        probe = None\n        later = self._probe_kernel if isolation",
+                "        probe, reached = (None, None)\n",
+                "        probe, reached, later = (None, None, False)\n",
             ),
+            (HANDOFF_, "            probe, reached = self._probe_kernel(ctx)\n", "            later = True\n"),
             (
                 HANDOFF_,
                 "cancelled=ctx.cancelled)\n        code = ",
                 "cancelled=ctx.cancelled)\n"
-                '        facts["gate_kernel_probe"] = later() if later is not None else None\n'
+                '        facts["gate_kernel_probe"] = self._probe_kernel(ctx)[0] if later else None\n'
                 "        code = ",
             ),
         ],
@@ -1875,8 +1876,132 @@ MUTANTS += [
         [
             (
                 HANDOFF_,
-                'return verdict if verdict in ("clean", "fail", "inconclusive") else "inconclusive"',
-                "return verdict",
+                '        if not isinstance(verdict, Verdict) or verdict.result not in ("clean", "fail", "inconclusive"):',
+                "        if not isinstance(verdict, Verdict):",
+            )
+        ],
+    ),
+    Mutant(  # gate wiring 1.2: a bare word from the probe is taken as its verdict
+        "a-bare-word-counts-as-a-kernel-probe-verdict",
+        "tests/runners/test_handoff.py::test_on_a_kernel_no_clean_probe_covered_the_probe_runs_first_in_the_same_job",
+        [
+            (
+                HANDOFF_,
+                "        if not isinstance(verdict, Verdict) or verdict.result",
+                "        if isinstance(verdict, str):\n            return verdict, None\n"
+                "        if not isinstance(verdict, Verdict) or verdict.result",
+            )
+        ],
+    ),
+    Mutant(  # gate wiring 1.2, D2: the test command runs on a sandbox the probe showed leaking
+        "a-failed-kernel-probe-still-runs-the-test-command",
+        "tests/runners/test_handoff.py::test_a_kernel_probe_that_reached_a_canary_stops_the_test_command",
+        [(HANDOFF_, '        if probe == "fail":  # the sandbox leaks', "        if False:  # the sandbox leaks")],
+    ),
+    Mutant(  # gate wiring 1.2: the probe's root is left behind
+        "the-kernel-probes-root-is-left-behind",
+        "tests/runners/test_handoff.py::test_a_kernel_probe_that_reached_a_canary_stops_the_test_command",
+        [(HANDOFF_, "                shutil.rmtree(root, ignore_errors=True)\n", "")],
+    ),
+    Mutant(  # gate wiring 1.2: the probe's root is the checkout's parent, not the state dir's temp area
+        "the-kernel-probe-runs-outside-the-state-dir",
+        "tests/runners/test_handoff.py::test_a_kernel_probe_that_reached_a_canary_stops_the_test_command",
+        [
+            (
+                HANDOFF_,
+                'base = Path(ctx.state_dir) / "tmp" if ctx.state_dir',
+                "base = Path(ctx.workdir) if ctx.state_dir",
+            )
+        ],
+    ),
+    Mutant(  # gate wiring 1.2: the agent is told the gate ran
+        "the-agent-is-told-a-stopped-gate-ran",
+        "tests/runners/test_handoff.py::test_a_kernel_probe_that_reached_a_canary_stops_the_test_command",
+        [(HANDOFF_, "                if gate == GATE_PROBE_FAILED\n", "                if False\n")],
+    ),
+    Mutant(  # gate wiring D2: a stopped gate cannot back a final, so the human never decides
+        "a-stopped-gate-is-not-passable",
+        "tests/core/test_gate_isolation.py::test_a_gate_whose_kernel_probe_reached_a_canary_waits_for_the_human_saying_nothing_was_tested",
+        [
+            (
+                ORC,
+                "    GATE_DOGFOOD,\n    GATE_PROBE_FAILED,\n    *NO_GATE_RAN,\n",
+                "    GATE_DOGFOOD,\n    *NO_GATE_RAN,\n",
+            )
+        ],
+    ),
+    Mutant(  # gate wiring D2: dogfood accepts a run whose tests never ran
+        "dogfood-accepts-a-stopped-gate",
+        "tests/core/test_gate_isolation.py::test_a_gate_whose_kernel_probe_reached_a_canary_waits_for_the_human_saying_nothing_was_tested",
+        [
+            (
+                ORC,
+                '            if meta.get("gate_result") == "pass":',
+                '            if meta.get("gate_result") in ("pass", GATE_PROBE_FAILED):',
+            )
+        ],
+    ),
+    Mutant(  # gate wiring D2: no event names the canaries
+        "no-gate-probe-failed-event",
+        "tests/core/test_gate_isolation.py::test_a_gate_whose_kernel_probe_reached_a_canary_waits_for_the_human_saying_nothing_was_tested",
+        [
+            (
+                ORC,
+                '        if meta.get("gate_kernel_probe") == "fail":  # gate wiring D2',
+                "        if False:  # gate wiring D2",
+            )
+        ],
+    ),
+    Mutant(  # gate wiring D2: the human is asked as if the tests had run
+        "the-human-is-not-told-the-tests-never-ran",
+        "tests/core/test_gate_isolation.py::test_a_gate_whose_kernel_probe_reached_a_canary_waits_for_the_human_saying_nothing_was_tested",
+        [(ORC, "            if self._latest_gate(run_id, verifiers) == GATE_PROBE_FAILED\n", "            if False\n")],
+    ),
+    Mutant(  # gate wiring 1.1: the script keeps a probe of its own
+        "the-script-keeps-its-own-probe",
+        "tests/runners/test_gate_probe.py::test_the_script_runs_the_packages_probe",
+        [
+            (
+                "scripts/gate_probe.py",
+                "from agentgraph.runners.kernel_probe import Verdict, main, probe\n",
+                "from agentgraph.runners.kernel_probe import Verdict, main\n"
+                "from agentgraph.runners.kernel_probe import probe as _probe\n\n\n"
+                "def probe(gate, root):\n    return _probe(gate, root)\n",
+            )
+        ],
+    ),
+    Mutant(  # gate wiring 1.1, D2a: the child takes its path from its working directory and the environment
+        "the-probes-child-is-not-isolated",
+        "tests/runners/test_gate_probe.py::test_the_gate_runs_the_whole_probe_in_a_child_of_the_trusted_package",
+        [(GATE_PROBE, '    argv = [sys.executable, "-I", "-m", MODULE,', '    argv = [sys.executable, "-m", MODULE,')],
+    ),
+    Mutant(  # gate wiring 1.1: the probe runs in the orchestrator's own process, setting its variables
+        "the-probe-runs-in-the-orchestrators-process",
+        "tests/runners/test_gate_probe.py::test_the_gate_runs_the_whole_probe_in_a_child_of_the_trusted_package",
+        [
+            (
+                GATE_PROBE,
+                "    from agentgraph.runners.sandbox import HostSandbox, PodmanSandbox\n\n    if isinstance(sandbox, PodmanSandbox):",
+                "    from agentgraph.runners.sandbox import HostSandbox, PodmanSandbox\n\n"
+                "    if spawn is subprocess.run and isinstance(sandbox, HostSandbox):\n"
+                "        return probe(todays_gate, root)\n"
+                "    if isinstance(sandbox, PodmanSandbox):",
+            )
+        ],
+    ),
+    Mutant(  # gate wiring 1.1: the child's verdict is taken whatever identity it probed
+        "the-probes-identity-goes-unchecked",
+        "tests/runners/test_gate_probe.py::test_the_gate_runs_the_whole_probe_in_a_child_of_the_trusted_package",
+        [(GATE_PROBE, "    if named != [sandbox.identity().key()]:", "    if False:")],
+    ),
+    Mutant(  # gate wiring 1.1: an answer that is not a verdict is read as clean
+        "the-probes-answer-goes-unchecked",
+        "tests/runners/test_gate_probe.py::test_the_gate_runs_the_whole_probe_in_a_child_of_the_trusted_package",
+        [
+            (
+                GATE_PROBE,
+                '        return Verdict("inconclusive", [], ["the probe\'s child gave no verdict"])',
+                '        return Verdict("clean", [], [])',
             )
         ],
     ),
