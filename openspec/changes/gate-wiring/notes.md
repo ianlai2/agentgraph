@@ -194,3 +194,29 @@ The rule: the verifier judges the change only; whether the gate is isolated is t
 - Mutants: five new ones, one per check, all killed.
 - The first `--changed` run killed 393 of 394. `a-clean-answer-that-reached-a-canary-is-clean` survived, because row 4's new branch makes any answer with a reached canary a fail before the clean check runs, so `verdict.reached` in that check had become dead. It is removed. That mutant now plants the bug in the new branch, exempting the word "clean", and its two siblings were re-anchored.
 - Before the push: `prove_tests.py --changed origin/gate-isolation`: 394 of 394 killed. The full suite with `--strict-skips` passes.
+
+## Corrections
+
+| # | Date | Source | Class | What happened | Check added |
+|---|---|---|---|---|---|
+| C100 | 2026-12-11 | self, preparing the cached gate's entry at ae514ec: `openspec/changes/gate-wiring/design.md` D6 | [unbacked-claim]: a design or notes sentence that names a check no test carries | D6 said a dropped `,ro` on the cache mount was "caught by the argv test and by the probe's write canary on the cache". The probe had no canary on the cache: its write canaries were the plan root's files only. Only the argv test caught it, and only in the code, never on a real engine. Found before it became evidence for the cached entry. | The canary now exists (below). `tests/repo/test_design_claims.py` makes every line of D6 name the test that carries it and its mutant, and fails when one names neither, or one that does not exist, or a mutant aimed at another test. |
+
+## 2026-12-11 — cached gate prep (5.1 to 5.4), test-first
+
+- 5.1 The write canary on the cache. With a cache, the hostile command tries to change it where the gate mounts it (`/deps`): two of its files and a new one. The host-side judge compares the cache's whole tree (size, mode, modify and change times, links not followed) before and after, and reads any change as `write:cache`. The attempt is required in the control log only when the plan has a cache. `main --backend podman --cache DIR` now probes with that cache.
+  - Failing first: `TypeError: probe() got an unexpected keyword argument 'cache'`, and the child's cache `None` where the test expected the cache it was given.
+  - Proven on a stand-in whose mount is writable (fail, `write:cache`) and one whose writes land in a throwaway copy, as a read-only mount leaves the cache (clean, with the attempt made). A rewrite that puts the modify time back still changes the change time, which the command cannot set.
+  - Five mutants, all killed. `gate-probe-trusts-a-missing-attempt` was re-anchored to `plan.attempts()`.
+- 5.2 gate-probe's cached step builds the cache as a project does: `graph gate-cache build --base HEAD --requirements graph/gate-requirements.txt --lockfile graph/uv.lock`, from a local commit on top of the checkout holding graph's own `uv export` (nothing is pushed). It checks the cache covers the checkout, runs pytest in the gate, prints `gate-status` with the cache, then the probe with its stderr kept: the cached identity and the kernel release go to the summary. Before, the step called `build_cache` with no lockfile, so the record covered nothing since 2.7, and it sent the probe's stderr to `/dev/null`.
+  - `tests/repo/test_gate_probe_workflow.py` reads the step from the parsed workflow; failing first: 7 failed on the old step. Each rule has a mutant in the test.
+- 5.3 D6 corrected (C100), and each line now names its test and mutants.
+- 5.4 `gate-e2e`'s pin. With no entry, the CLI run's reason must be "none is recorded". Once any entry is recorded (the cached one, say), the uncached CLI gate's reason names the nearest entry's differing fields instead, and the old pin would have failed the entry PR's own run. `judge_podman_cli` now reads whether an entry is recorded. The two `ISOLATED_GATES == frozenset()` asserts in `tests/test_gate_e2e.py` became "the honest identity is not recorded" and "the patch is undone".
+  - Failing first: `gate-status's reason is 'no entry for this identity (the nearest entry differs in flags)', not 'no entry for this identity: none is recorded'`.
+  - Two mutants, both killed.
+- The sweep of D6 (every line against `prove_tests.py`), besides C100:
+  - Line 2 claimed a mutant "always passed, so a graph without it breaks"; the one built was the opposite (never passed). Added `the-gate-choice-is-passed-to-a-graph-that-takes-none`; killed.
+  - Line 4 named a mutant "the gate imports from the checkout"; the one built drops `-I` from the probe's child. The line now says so.
+  - Line 12 named "inconclusive treated as clean"; the ones built are "a probe that raises counts as clean" and "any probe answer counts". The line now says so.
+  - Every other line's test and mutant exist, each mutant aimed at a test that line names.
+  - The rule table already names a test for every row (`test_rules_table`). No notes sentence claimed the cache canary.
+

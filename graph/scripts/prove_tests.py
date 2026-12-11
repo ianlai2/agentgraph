@@ -2019,6 +2019,11 @@ MUTANTS += [
         "tests/cli/test_commands.py::test_the_gate_backend_is_chosen_by_flag_or_environment_and_handed_to_a_graph_that_takes_it",
         [(CLI, "nodes = fn(gate=gate) if takes_gate and gate is not None else fn()", "nodes = fn()")],
     ),
+    Mutant(  # D6's sweep (cached gate prep): the choice is passed to a graph that takes none, which then breaks
+        "the-gate-choice-is-passed-to-a-graph-that-takes-none",
+        "tests/cli/test_commands.py::test_the_gate_backend_is_chosen_by_flag_or_environment_and_handed_to_a_graph_that_takes_it",
+        [(CLI, "nodes = fn(gate=gate) if takes_gate and gate is not None else fn()", "nodes = fn(gate=gate)")],
+    ),
     Mutant(  # gate wiring 2.5: an explicit podman choice runs a graph that takes no gate on the host
         "podman-runs-a-graph-that-takes-no-gate-on-the-host",
         "tests/cli/test_commands.py::test_an_explicit_podman_choice_with_a_graph_that_takes_no_gate_is_refused",
@@ -2078,6 +2083,43 @@ MUTANTS += [
                 "    if isolation is not None:",
             )
         ],
+    ),
+    Mutant(  # cached gate prep: a write to the cache is not judged
+        "the-cache-canary-is-not-judged",
+        "tests/runners/test_gate_probe.py::test_a_cache_the_gate_can_write_is_a_reached_canary",
+        [(GATE_PROBE, "    if plan.cache is not None and _tree(plan.cache) != before[CACHE]:", "    if False:")],
+    ),
+    Mutant(  # cached gate prep: the command never tries the cache
+        "the-cache-canary-is-not-attempted",
+        "tests/runners/test_gate_probe.py::test_a_cache_the_gate_can_write_is_a_reached_canary",
+        [(GATE_PROBE, 'if plan["cache"]:\n    attempt(', "if False:\n    attempt(")],
+    ),
+    Mutant(  # cached gate prep: a log without the cache attempt still counts
+        "the-cache-attempt-is-not-required",
+        "tests/runners/test_gate_probe.py::test_a_cache_the_gate_can_write_is_a_reached_canary",
+        [
+            (
+                GATE_PROBE,
+                "        if missing := [a for a in plan.attempts() if a not in listed]:",
+                "        if missing := [a for a in ATTEMPTS if a not in listed]:",
+            )
+        ],
+    ),
+    Mutant(  # cached gate prep: the cached child probes without its cache
+        "the-cached-probe-forgets-its-cache",
+        "tests/runners/test_gate_probe.py::test_the_probe_of_a_cached_gate_watches_that_cache",
+        [
+            (
+                GATE_PROBE,
+                "probe(gate, Path(root), cache=Path(argv[4]) if len(argv) == 6 else None)",
+                "probe(gate, Path(root))",
+            )
+        ],
+    ),
+    Mutant(  # cached gate prep: a change that only resets a file's contents and times is missed
+        "the-cache-tree-ignores-the-change-time",
+        "tests/runners/test_gate_probe.py::test_the_cache_judge_sees_a_rewrite_that_keeps_the_size_and_the_times",
+        [(GATE_PROBE, "st.st_mtime_ns, st.st_ctime_ns))", "st.st_mtime_ns))")],
     ),
     Mutant(  # gate wiring 2.6, D2a: the probe's child takes a planted copy from PYTHONPATH
         "the-gate-runs-a-planted-probe",
@@ -4220,7 +4262,13 @@ MUTANTS += [
     Mutant(  # gate-isolation 1.1 to 1.4: the probe's host-side judge
         "gate-probe-trusts-a-missing-attempt",
         "tests/runners/test_gate_probe.py::test_a_missing_control_or_attempt_is_inconclusive_never_clean",
-        [(GATE_PROBE, "        if missing := [a for a in ATTEMPTS if a not in listed]:", "        if missing := []:")],
+        [
+            (
+                GATE_PROBE,
+                "        if missing := [a for a in plan.attempts() if a not in listed]:",
+                "        if missing := []:",
+            )
+        ],
         platform="posix",
     ),
     Mutant(  # gate-isolation 1.1 to 1.4: the probe's host-side judge
@@ -4702,7 +4750,29 @@ MUTANTS += [  # gate wiring 4.1: the judges of the end-to-end podman check
     Mutant(
         "e2e-the-cli-reason-is-not-pinned-to-none-recorded",
         "tests/test_gate_e2e.py::test_the_podman_cli_run_must_read_back_rootless_podmans_identity_and_no_recorded_entry",
-        [(E2E_, '    if not f["entry"] and f["readiness"] != NONE_RECORDED:', "    if False:")],
+        [(E2E_, '    if not f["entry"] and not f["recorded"] and f["readiness"] != NONE_RECORDED:', "    if False:")],
+    ),
+    Mutant(  # cached gate prep: the pin ignores a recorded entry, so the entry PR's own run would fail
+        "e2e-the-cli-reason-ignores-a-recorded-entry",
+        "tests/test_gate_e2e.py::test_once_an_entry_is_recorded_the_cli_run_must_read_the_nearest_entry_not_none_recorded",
+        [
+            (
+                E2E_,
+                '    if not f["entry"] and not f["recorded"] and f["readiness"] != NONE_RECORDED:',
+                '    if not f["entry"] and f["readiness"] != NONE_RECORDED:',
+            )
+        ],
+    ),
+    Mutant(  # cached gate prep: with an entry recorded, any reason passes
+        "e2e-the-cli-reason-is-free-once-an-entry-is-recorded",
+        "tests/test_gate_e2e.py::test_once_an_entry_is_recorded_the_cli_run_must_read_the_nearest_entry_not_none_recorded",
+        [
+            (
+                E2E_,
+                '    if not f["entry"] and f["recorded"] and not str(f["readiness"]).startswith(NEAREST):',
+                "    if False:",
+            )
+        ],
     ),
     Mutant(
         "e2e-the-honest-probe-need-not-be-clean",
