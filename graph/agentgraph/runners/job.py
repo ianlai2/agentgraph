@@ -506,5 +506,6 @@ class JobRunner:
             "send": [{"to": self.next_agent, "content": json.dumps(report)}],
             "artifacts": [],
             "final": "",
+            "fail": "",
         }
         return RunResult(action, meta)
