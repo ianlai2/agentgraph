@@ -323,7 +323,7 @@ def remove_file(path: Path, within: float = 10.0) -> None:
         try:
             path.unlink(missing_ok=True)
             return
-        except PermissionError:
+        except PermissionError as e:
             if time.monotonic() > until:
-                raise
+                raise PermissionError(e.errno, f"{path} could not be deleted within {within} s: {e.strerror}") from e
             time.sleep(0.01)

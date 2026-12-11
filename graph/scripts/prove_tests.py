@@ -3903,6 +3903,38 @@ MUTANTS += [
         "tests/core/test_run_ends.py::test_the_schema_offers_fail_and_the_prompt_offers_it_to_a_finisher_only",
         [("agentgraph/core/prompt.py", "leave `final` and `fail` empty", "leave `final` empty")],
     ),
+    Mutant(  # CI run 48812163995 on 7c3d147: a lock wait that runs out says on what
+        "a-lock-wait-that-runs-out-names-no-holder",
+        "tests/runners/test_worktree.py::test_a_lock_wait_that_runs_out_names_the_holder_whether_it_lives_and_the_locks_age",
+        [
+            (
+                WT,
+                "raise TimeoutError(_held_by(lock, time.monotonic() - start)) from None",
+                'raise TimeoutError(f"{lock} is held") from None',
+            )
+        ],
+    ),
+    Mutant(
+        "a-lock-wait-reads-every-holder-as-exited",
+        "tests/runners/test_worktree.py::test_a_lock_wait_that_runs_out_names_the_holder_whether_it_lives_and_the_locks_age",
+        [(WT, "'alive' if pid_alive(int(text)) else 'exited'", "'exited'")],
+    ),
+    Mutant(
+        "a-lock-still-being-deleted-is-not-said",
+        "tests/runners/test_worktree.py::test_a_lock_wait_that_runs_out_names_the_holder_whether_it_lives_and_the_locks_age",
+        [(WT, 'f"{lock} is still being deleted after waiting {waited:.1f} s"', 'f"{lock} is held"')],
+    ),
+    Mutant(
+        "a-lock-that-cannot-be-deleted-says-nothing",
+        "tests/runners/test_worktree.py::test_a_lock_that_cannot_be_deleted_says_so",
+        [
+            (
+                "agentgraph/runners/procs.py",
+                'raise PermissionError(e.errno, f"{path} could not be deleted within {within} s: {e.strerror}") from e',
+                "raise",
+            )
+        ],
+    ),
 ]
 
 
