@@ -10,7 +10,7 @@ from agentgraph.core import Node
 from agentgraph.core.store import SCHEMA_SQL
 from agentgraph.core.types import RunnerError
 
-from .conftest import FnRunner, StepClock, act, drive
+from .conftest import FnRunner, StepClock, act, drive, records
 from .test_leases import _until  # its one capped event wait; none of these tests times anything
 
 
@@ -192,3 +192,71 @@ def test_the_last_error_of_a_dead_lettered_run_is_the_latest_to_die(make_orc, la
     assert row["status"] == "dead_lettered", dict(row)
     last = row["result"].split("last error")[1]
     assert last.startswith(" (x): "), row["result"]
+
+
+# --- a finisher ends a run as failed (steering, after the template's fourth live attempt)
+
+
+def _failing(**fields):
+    return {**act(artifacts={"outcome": "FAIL: below threshold"}), **fields}
+
+
+def test_a_finisher_may_end_a_run_failed_with_its_reason(make_orc):
+    """The template's finisher wrote a FAIL outcome and the run stayed `running`: a finishing node could end a
+    run only as `done`. `fail` ends it `goal_failed` with the reason as its result, its artifacts applied, and
+    it is never `done`, `failed` (a budget), `stalled`, `dead_lettered` or `timed_out`."""
+    orc = make_orc([Node("a", FnRunner(lambda inp, ctx: _failing(fail="accuracy 0.41 < 0.9")), "", can_finish=True)])
+    row = drive(orc, "g", "a")
+    assert (row["status"], row["result"]) == ("goal_failed", "accuracy 0.41 < 0.9")
+    assert orc._artifacts(row["id"]) == {"outcome": "FAIL: below threshold"}
+    ends = orc.store.db.execute("SELECT kind, detail FROM events WHERE run_id=? AND agent='orchestrator'", (row["id"],))
+    assert [tuple(e) for e in ends] == [("goal_failed", "accuracy 0.41 < 0.9")]
+
+
+def test_a_failed_end_needs_no_verdict_and_never_reads_as_a_pass(make_orc):
+    """A run with a verifier ends `done` only on a passing verdict; ending it failed asks for none, as it
+    claims nothing passed."""
+    from .test_final_gate import graph, verifier
+
+    row = drive(graph(make_orc, verifier("pass"), lambda inp, ctx: _failing(fail="gave up")), "g", "c")
+    assert (row["status"], row["result"]) == ("goal_failed", "gave up")
+
+
+def test_only_a_node_that_may_finish_can_end_a_run_failed(make_orc):
+    def worker(inp, ctx):
+        return act(send=[("b", "done")]) if inp.retry_error else _failing(fail="not mine to say")
+
+    orc = make_orc(
+        [
+            Node("a", FnRunner(worker), "", ["b"]),
+            Node("b", FnRunner(lambda inp, ctx: act(final="shipped")), "", can_finish=True),
+        ]
+    )
+    row = drive(orc, "g", "a")
+    first = records(orc, row["id"])[0]
+    assert (first["outcome"], "a is not allowed to finish the run" in first["detail"]) == ("edge_violation", True)
+    assert row["status"] == "done"
+
+
+@pytest.mark.parametrize(
+    ("fields", "said"),
+    [({"final": "shipped", "fail": "and failed"}, "'final' or 'fail', not both"), ({"fail": 3}, "'fail' must be")],
+)
+def test_a_fail_is_validated_like_a_final(make_orc, fields, said):
+    def fn(inp, ctx):
+        return act(final="shipped") if inp.retry_error else _failing(**fields)
+
+    orc = make_orc([Node("a", FnRunner(fn), "", can_finish=True)])
+    row = drive(orc, "g", "a")
+    first = records(orc, row["id"])[0]
+    assert (first["outcome"], said in first["detail"]) == ("invalid_action", True), first["detail"]
+    assert row["status"] == "done"
+
+
+def test_the_schema_offers_fail_and_the_prompt_offers_it_to_a_finisher_only():
+    from agentgraph.core.prompt import render_prompt
+    from agentgraph.core.types import ACTION_SCHEMA, AgentInput
+
+    assert "fail" in ACTION_SCHEMA["properties"] and "fail" in ACTION_SCHEMA["required"]
+    told = {can: render_prompt(AgentInput("r", "g", "a", "", [], {}, [], can)) for can in (True, False)}
+    assert "`fail`" in told[True] and "leave `final` and `fail` empty" in told[False]

@@ -37,7 +37,19 @@ HOP_LIMIT = "hop_limit"  # the action would have passed max_hops, so none of it 
 PROMPT_ERROR_CHARS = 500
 LIVE = ("running", "paused")  # run states in which an in-flight action may still be applied
 # Every status a run can end with. notify and the console read this list, so a new one is never missed (C66).
-RUN_ENDS = ("done", "failed", "stalled", "inconclusive", "ungated", ACCEPTED, "timed_out", "dead_lettered")
+# A finisher's `fail`: the run is over and its goal was not met (steering, after the template's fourth live attempt)
+GOAL_FAILED = "goal_failed"
+RUN_ENDS = (
+    "done",
+    "failed",
+    "stalled",
+    "inconclusive",
+    "ungated",
+    ACCEPTED,
+    "timed_out",
+    "dead_lettered",
+    GOAL_FAILED,
+)
 
 
 class _LeaseLost(Exception):
@@ -518,6 +530,8 @@ class Orchestrator:
                 }
             ),
         )
+        if action.get("fail"):  # never a pass, so no gate or verdict is asked of it
+            return self._finish(run_id, "goal_failed", action["fail"])
         if action.get("final"):
             mark = action.get(NO_GATE)
             if mark == SAME_VENDOR_END:
@@ -740,9 +754,15 @@ class Orchestrator:
                 raise InvalidAction("each artifact needs string 'key' and 'content'")
         if not isinstance(action.get("final", ""), str):
             raise InvalidAction("'final' must be a string")
+        if not isinstance(action.get("fail", ""), str):
+            raise InvalidAction("'fail' must be a string")
+        if action.get("final") and action.get("fail"):
+            raise InvalidAction("an action may set 'final' or 'fail', not both")
         for s in action.get("send", []):
             if s["to"] not in node.can_message:
                 raise EdgeViolation(f"{node.name} may not message {s['to']!r}; allowed: {node.can_message}")
+        if action.get("fail") and not node.can_finish:  # ending a run failed is finishing it: no verdict needed
+            raise EdgeViolation(f"{node.name} is not allowed to finish the run")
         if action.get("final") and not node.can_finish:
             raise EdgeViolation(f"{node.name} is not allowed to finish the run")
         # What the board will hold once this action is applied: every check reads that, never the board

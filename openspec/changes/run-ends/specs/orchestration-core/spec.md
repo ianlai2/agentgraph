@@ -26,10 +26,23 @@ A commit id SHALL be a full 40-character lowercase hex string, read by one funct
 - **WHEN** the coordinator sends `final`
 - **THEN** the run ends, unless the `final` leaves the approval without its declared fields
 
+### Requirement: A finishing node may end a run as failed
+A node that may finish a run SHALL be able to end it as failed by setting the action's `fail` to the reason; the run SHALL end `goal_failed` with that reason as its result, the action's artifacts applied, distinct from `done`, `failed`, `stalled`, `dead_lettered` and `timed_out`. `fail` SHALL be validated like `final`: a string, refused from a node that may not finish, and refused beside a `final`. As it claims no pass, it SHALL need no verdict.
+
+#### Scenario: A finisher reports that the goal failed
+- **GIVEN** a finishing node whose action writes a FAIL outcome artifact and sets `fail`
+- **WHEN** the action is applied
+- **THEN** the run ends `goal_failed` with the reason as its result, the artifact stored and the end in the event log
+
+#### Scenario: A node that may not finish sets fail
+- **GIVEN** a node that may not finish the run
+- **WHEN** its action sets `fail`
+- **THEN** the action is refused and the run does not end
+
 ## MODIFIED Requirements
 
 ### Requirement: Failed work is retried with backoff and then dead-lettered
-When a runner fails, the messages SHALL be retried after a delay that doubles with each attempt, up to the lease length. After the maximum number of attempts, the messages SHALL be marked dead and kept with the last error. No message SHALL be claimed past the maximum: a lease that expires on the last attempt of a running run, because its worker stopped without reporting, SHALL be marked dead, not reclaimed. A retry SHALL be shown why the previous attempt at the same messages was rejected, cut to a bound so quoted agent output cannot grow every retry prompt; the run record SHALL keep the whole rejection, redacted.
+When a runner fails, the messages SHALL be retried after a delay that doubles with each attempt, up to the lease length. After the maximum number of attempts, the messages SHALL be marked dead and kept with the last error. No message SHALL be claimed past the maximum: a lease that expires on the last attempt of a running run, because its worker stopped without reporting, SHALL be marked dead, not reclaimed. A retry SHALL be shown why the previous attempt at the same messages was rejected.
 
 #### Scenario: Retry succeeds
 - **GIVEN** a runner that fails once and then succeeds, and a maximum of 3 attempts

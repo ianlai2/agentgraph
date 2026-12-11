@@ -22,4 +22,4 @@ Each: a test seen failing first, the smallest change that passes, and a named mu
 ## 4. After the template's fourth live attempt (steering)
 
 - [x] 4.1 The run record keeps a refusal whole, redacted; the retry prompt keeps its first 500 characters (`PROMPT_ERROR_CHARS`, why 500 beside it).
-- [ ] 4.2 A finishing node may end a run as failed: `fail` in the action, the status `goal_failed`, validated like `final`; listed in the migration note.
+- [x] 4.2 A finishing node may end a run as failed: `fail` in the action, the status `goal_failed`, validated like `final`; listed in the migration note.

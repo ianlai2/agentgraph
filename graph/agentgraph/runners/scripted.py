@@ -31,6 +31,6 @@ class ScriptedRunner:
         time.sleep(random.uniform(*self.latency))
         if ctx.attempt <= self.fail_first_attempts or random.random() < self.flaky:
             raise RunnerTimeout("simulated agent timeout")
-        out = {"notes": "", "send": [], "artifacts": [], "final": ""}
+        out = {"notes": "", "send": [], "artifacts": [], "final": "", "fail": ""}
         out.update(self.fn(inp))
         return RunResult(out, {"vendor": self.vendor, "model": "scripted"})
