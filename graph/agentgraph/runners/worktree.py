@@ -115,6 +115,18 @@ def _holder_gone(lock: Path, stale: float) -> bool:
     return age > stale
 
 
+def _held_by(lock: Path, waited: float) -> str:
+    """Why a lock wait ran out, for its error: the pid the lock names, whether it is alive, the lock's age
+    (CI run 48812163995: a wait past a test's cap that the log could not explain)."""
+    try:
+        text = lock.read_text().strip()
+        age = f"age {time.time() - lock.stat().st_mtime:.1f} s"
+    except OSError as e:
+        return f"{lock} could not be read ({e.strerror}) after waiting {waited:.1f} s"
+    holder = f"pid {text} ({'alive' if pid_alive(int(text)) else 'exited'})" if text.isdigit() else "names no holder"
+    return f"{lock} is held: {holder}, {age}, after waiting {waited:.1f} s"
+
+
 DELETE_PENDING_REFUSES = sys.platform == "win32"  # creating a file still being deleted fails with EACCES
 
 
@@ -123,7 +135,8 @@ def _locked(path: Path, wait: float = 30.0, stale: float = 30.0):
     """A lock file next to `path`, taken with O_EXCL, so threads and processes take turns. It holds the
     holder's pid, and is broken only when that process has exited."""
     lock = path.with_name(path.name + ".lock")
-    deadline = time.monotonic() + wait
+    start = time.monotonic()
+    deadline = start + wait
     while True:
         try:
             fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
@@ -133,7 +146,8 @@ def _locked(path: Path, wait: float = 30.0, stale: float = 30.0):
             # Windows: the holder deleted the lock while a waiter still had it open, so it is "delete
             # pending" and creating it is refused with EACCES: it is still taken (C75)
             if time.monotonic() > deadline:
-                raise TimeoutError(f"{lock} is held by another agentgraph process") from None
+                waited = time.monotonic() - start
+                raise TimeoutError(f"{lock} is still being deleted after waiting {waited:.1f} s") from None
             time.sleep(0.01)
             continue
         except FileExistsError:
@@ -142,7 +156,7 @@ def _locked(path: Path, wait: float = 30.0, stale: float = 30.0):
                     lock.unlink()
                 continue
             if time.monotonic() > deadline:
-                raise TimeoutError(f"{lock} is held by another agentgraph process") from None
+                raise TimeoutError(_held_by(lock, time.monotonic() - start)) from None
             time.sleep(0.01)
             continue
         with os.fdopen(fd, "w") as f:

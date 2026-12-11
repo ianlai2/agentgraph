@@ -684,7 +684,7 @@ MUTANTS += [
     Mutant(
         "role-prompt-dependencies-not-inlined",
         "tests/runners/test_toy_graph.py::test_every_role_sees_in_full_the_artifacts_its_decision_depends_on",
-        [("agentgraph/core/prompt.py", ' or f"`{k}`" in inp.system}', "}")],
+        [("agentgraph/core/prompt.py", ' or f"`{k}`" in inp.system or k in inp.required}', " or k in inp.required}")],
     ),
     Mutant(
         "serve-ignores-the-call-budget",
@@ -4373,6 +4373,64 @@ MUTANTS += [
         "the-prompt-does-not-tell-others-to-leave-fail-empty",
         "tests/core/test_run_ends.py::test_the_schema_offers_fail_and_the_prompt_offers_it_to_a_finisher_only",
         [("agentgraph/core/prompt.py", "leave `final` and `fail` empty", "leave `final` empty")],
+    ),
+    Mutant(  # CI run 48812163995 on 7c3d147: a lock wait that runs out says on what
+        "a-lock-wait-that-runs-out-names-no-holder",
+        "tests/runners/test_worktree.py::test_a_lock_wait_that_runs_out_names_the_holder_whether_it_lives_and_the_locks_age",
+        [
+            (
+                WT,
+                "raise TimeoutError(_held_by(lock, time.monotonic() - start)) from None",
+                'raise TimeoutError(f"{lock} is held") from None',
+            )
+        ],
+    ),
+    Mutant(
+        "a-lock-wait-reads-every-holder-as-exited",
+        "tests/runners/test_worktree.py::test_a_lock_wait_that_runs_out_names_the_holder_whether_it_lives_and_the_locks_age",
+        [(WT, "'alive' if pid_alive(int(text)) else 'exited'", "'exited'")],
+    ),
+    Mutant(
+        "a-lock-still-being-deleted-is-not-said",
+        "tests/runners/test_worktree.py::test_a_lock_wait_that_runs_out_names_the_holder_whether_it_lives_and_the_locks_age",
+        [(WT, 'f"{lock} is still being deleted after waiting {waited:.1f} s"', 'f"{lock} is held"')],
+    ),
+    Mutant(
+        "a-lock-that-cannot-be-deleted-says-nothing",
+        "tests/runners/test_worktree.py::test_a_lock_that_cannot_be_deleted_says_so",
+        [
+            (
+                "agentgraph/runners/procs.py",
+                'raise PermissionError(e.errno, f"{path} could not be deleted within {within} s: {e.strerror}") from e',
+                "raise",
+            )
+        ],
+    ),
+    Mutant(  # steering, after the template's live runs: a required artifact reaches its node whole
+        "a-required-artifact-is-not-inlined",
+        "tests/core/test_preconditions.py::test_a_required_artifact_reaches_its_node_whole_however_large_and_unreferenced",
+        [("agentgraph/core/prompt.py", 'f"`{k}`" in inp.system or k in inp.required}', 'f"`{k}`" in inp.system}')],
+    ),
+    Mutant(
+        "a-required-artifact-is-cut-at-the-limit",
+        "tests/core/test_preconditions.py::test_a_required_artifact_reaches_its_node_whole_however_large_and_unreferenced",
+        [("agentgraph/core/prompt.py", "whole=k in inp.required)", "whole=False)")],
+    ),
+    Mutant(
+        "a-nodes-requires-do-not-reach-its-input",
+        "tests/core/test_preconditions.py::test_a_required_artifact_reaches_its_node_whole_however_large_and_unreferenced",
+        [(ORC, "            tuple(sorted(_requires(node))),\n", "")],
+    ),
+    Mutant(
+        "a-cut-artifact-is-not-marked",
+        "tests/core/test_preconditions.py::test_an_artifact_cut_at_the_inline_limit_says_so_with_its_size_and_hash",
+        [
+            (
+                "agentgraph/core/prompt.py",
+                '        f"{text[:limit]}\\n[cut at',
+                '        text[:limit] or f"[cut at',
+            )
+        ],
     ),
 ]
 
