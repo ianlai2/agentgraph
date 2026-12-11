@@ -258,15 +258,24 @@ def test_orphan_is_killed_before_the_retry_starts(tmp_path):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups; see the Windows test below")
-def test_orphan_with_another_start_time_is_not_killed(tmp_path):
-    """The pid is alive and runs the recorded argv, but it started at another time: a reused pid."""
+@needs_start_time
+def test_orphan_with_another_start_time_is_not_killed(tmp_path, caplog):
+    """The pid is alive and runs the recorded argv, but it started at another time: a reused pid.
+
+    It is left alone for that reason only: no warning says it could not be held or checked, and the
+    same process under an accurate record is killed (a control: CI run 48863676521's vendored job saw
+    this test pass with the start-time check removed)."""
     orphan = _spawn_orphan()
     _write_record(tmp_path, orphan.pid, start_time=-1)  # no real process starts at -1
     try:
-        assert kill_orphan(rec(tmp_path)) is False
+        with caplog.at_level(logging.WARNING, logger=job_mod.log.name):
+            assert kill_orphan(rec(tmp_path)) is False
+        assert not caplog.records, [r.getMessage() for r in caplog.records]
         time.sleep(0.5)
         assert pid_alive(orphan.pid) and orphan.poll() is None
         assert not rec(tmp_path).exists()
+        _write_record(tmp_path, orphan.pid, start_time=job_mod._start_time(orphan.pid))
+        assert kill_orphan(rec(tmp_path)) is True  # the control: this process could be held and killed
     finally:
         _reap(orphan)
 
