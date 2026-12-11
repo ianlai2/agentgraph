@@ -73,12 +73,15 @@ def _value(raw: str | None, where: str) -> str:
 
 def _run_opens_block(value: str | None, where: str) -> bool:
     """Codex round 13, rows 2 and 3: a `run` value is read exactly or refused. `|` alone opens a block, read
-    whole; a plain command is one line; any other block style, a comment after `|`, or nothing, fails."""
+    whole; a plain command is one line; any other block style, a comment after `|`, or nothing, fails; and
+    (round 14, row 2) a quoted plain value or a backslash in one fails, since the checks read text."""
     v = (value or "").strip()
     if v == "|":
         return True
     if not v or v[0] in "|>":
         raise WorkflowError(f"{where}: a run header this reader does not read exactly: {v!r}")
+    if v[0] in "'\"" or "\\" in v:  # codex round 14, row 2: the checks read the text, never a decoded value
+        raise WorkflowError(f"{where}: a quoted run value or an escape in one, read as text, not decoded: {v!r}")
     return False
 
 
@@ -101,6 +104,8 @@ def parse_jobs(text: str) -> dict[str, dict]:
         if not in_jobs:
             continue
         if block is not None and ind > 8:  # a block `run`: its lines, read whole (the lint reads them)
+            if "\\" in body[:-1]:  # round 14, row 2: only a line's last character may be one (a continuation)
+                raise WorkflowError(f"{where}: an escape in a run block, read as text, not decoded: {body!r}")
             block["run"] += body + "\n"
             continue
         if one_line and ind > 8:

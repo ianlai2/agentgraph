@@ -34,6 +34,14 @@ MUTANTS = {
         "      - name: checks (slow tests)\n        run: graph/scripts/check.sh\n",
         "      - name: checks (slow tests)\n        run: GRAPH_SHARD=fast graph/scripts/check.sh\n",
     ),
+    "a run step names GRAPH_SHARD across a continued line": (
+        "      - name: checks (slow tests)\n        run: graph/scripts/check.sh\n",
+        "      - name: checks (slow tests)\n        run: |\n          GRAPH_\\\n          SHARD=fast graph/scripts/check.sh\n",
+    ),
+    "a quoted run value": (
+        "      - name: checks (slow tests)\n        run: graph/scripts/check.sh\n",
+        "      - name: checks (slow tests)\n        run: \"graph/scripts/check.sh\"\n",
+    ),
     "a run step names GRAPH_LIST_TESTS": (
         "      - name: checks (slow tests)\n        run: graph/scripts/check.sh\n",
         "      - name: checks (slow tests)\n        run: |\n          export GRAPH_LIST_TESTS=1\n          graph/scripts/check.sh\n",
