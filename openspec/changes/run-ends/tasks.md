@@ -18,3 +18,8 @@ Each: a test seen failing first, the smallest change that passes, and a named mu
 - [x] 3.4 The Windows leg's slowest test files (`graph/scripts/slow_tests.txt`) run in a job of their own, `graph (windows-latest, slow tests)`, and the Windows `graph` job runs every other test; one list serves both, and a CI rule with mutants keeps both on Windows.
 - [x] 3.5 Re-measure from that run and set each changed job's limit to about twice its measured time.
 
+
+## 4. After the template's fourth live attempt (steering)
+
+- [x] 4.1 The run record keeps a refusal whole, redacted; the retry prompt keeps its first 500 characters (`PROMPT_ERROR_CHARS`, why 500 beside it).
+- [x] 4.2 A finishing node may end a run as failed: `fail` in the action, the status `goal_failed`, validated like `final`; listed in the migration note.

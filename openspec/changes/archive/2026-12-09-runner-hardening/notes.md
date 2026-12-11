@@ -444,3 +444,45 @@ The isolation bar is a checklist candidate. (An earlier version of this entry qu
 - Row 2 (fixed, C99): a quoted or escaped `run` value is refused by the reader and the lint.
 - Spec gap, row 1 (high): `report.yml` runs the judging scripts from the PR's own tree, so a PR can change the check that judges it. It closes when the report workflow runs from the default branch, the judge read from the trusted base.
 - Spec gap, row 3: the base-tip check is made when the report is checked, not for the time of the cited run, so a base that moved between the run and the check is judged against its later tip. It closes when the report workflow runs from the default branch and records the cited run's merge commit then.
+
+## 2026-12-11 — migration note for the next re-vendor: `graph/` since 56005bb (Claude)
+
+What a caller of `graph/agentgraph` sees change between 56005bb89b036e97fb3b6d6a777ff5914ec7d0e4 (the last re-vendor candidate) and this branch's head, from `git diff 56005bb..HEAD -- graph/agentgraph`, with the line each caller must change. "Template" means agentic-starter's `experiment_graph/`, read on its `experiment-graph` branch at e61a27d (not changed from here). Gate isolation (PR 6) adds more on top and is not in this list.
+
+**Run end statuses** (`agentgraph.core.orchestrator.RUN_ENDS`):
+- New `timed_out`: the run passed `Limits.max_run_seconds`; its result names the limit. It is final.
+- New `dead_lettered`: the run went quiet with at least one message dead-lettered. Its result names each node and the latest error: `N message(s) dead-lettered, at <nodes>; last error (<node>): ...`. It is not final: like `stalled`, an instruction revives it, and it can be resumed or cancelled (`agentgraph.core.control.QUIET = ("stalled", "dead_lettered")`).
+- `stalled` now means quiet with nothing dead-lettered. Its result reads `... (0 dead-lettered)`. Before, a stalled run could hold dead-lettered messages, and the result said `(N dead-lettered)`.
+- Caller change: code that keeps its own list of live or revivable statuses replaces `"stalled"` with `*QUIET`. Code that sorts end statuses handles `timed_out` and `dead_lettered`. Template: `live_run.dead()` detects a dead run by `status == "stalled"` plus the `(N dead-lettered)` text. That never matches now. Change it to `snap.status in ("dead", "dead_lettered")`. Otherwise a dead-lettered run falls through `classify` to a later branch instead of `DEAD`. `ENDED` (every `RUN_ENDS` but `stalled`) then holds both new statuses without an edit. Keep `dead_lettered` out of `ENDED` if the case should wait for a revive instead.
+- The console styles both new statuses; nothing to change there.
+
+**`Limits.max_run_seconds`** (new, `float | None`, default `None`): a wall clock for the whole run, measured from its start (`runs.started`, a new column; a mailbox from before it gains the column, and its old runs have no limit). No call starts once it is spent, a call in flight is stopped, and the run ends `timed_out`. CLI: `graph serve --max-run-seconds S`. Caller change: none required. Template: `live_child` could pass `Limits(max_run_seconds=...)` and keep `LIMIT_SECONDS` in `live_run` only as the outer guard.
+
+**`Limits.sleep`** (new): how the heartbeat waits between lease renewals, `asyncio.sleep` by default. A test injects it beside `clock`. Caller change: none.
+
+**Commit ids: full 40-character lowercase hex only** (`agentgraph.core.types.parse_commit`):
+- `parse_commit(value)` returns the id or `None`. Every gate-path read goes through it: the verifier's checkout, its branch-head check, the handoff and the verdict match. A prefix, another case, padding or a non-string is no commit.
+- `agentgraph.runners.worktree.SHA` (which took 7 to 40 characters) is removed.
+- Caller change: `from agentgraph.runners.worktree import SHA, Worktrees` becomes `from agentgraph.runners.worktree import Worktrees` plus `from agentgraph.core.types import parse_commit`. Each `SHA.fullmatch(sha)` becomes `parse_commit(sha) is not None`. Template: `experiment_graph/gates.py` line 42 (import), 789 (`ImplementerGate`) and 928 (`ExperimentJob`). This is an `ImportError` at import time until changed.
+
+**Only the handoff carries the commit** (`agentgraph.core.types.HANDOFF = "handoff"`, moved from `runners.handoff`, which still re-exports it):
+- A run with a verifier ends only on a verdict whose recorded `sha` is the full id the `handoff` artifact names. The verifier must declare `handoff` in its `requires`; a verifier that does not backs no end ("declares no 'handoff', so its verdict is for no handoff"). Other required artifacts are checked for their declared fields, but no longer compared as commits.
+- Caller change: a custom verifier adds `"handoff": ["branch", "sha"]` to `requires` and records `meta["sha"]` as the handoff's full id.
+- Template, the one that breaks a run: `VerifierGate.needs` declares only `evidence`, and its verdict records `sha = evidence["evidence_sha"]`, the evidence commit on top of the code. On the new graph its runs can no longer end `done`: every finisher `final` is refused. The template must choose the fix. The conservative one: `VerifierGate` also needs `handoff: ["branch", "sha"]`, checks that `evidence["code_sha"]` is the handoff's `sha` (full ids, by `parse_commit`), and records that as the verdict's `sha`, keeping `evidence_sha` in its own gate record. Its constant `HANDOFF = "handoff"` can import agentgraph's instead.
+
+**The job runner's clock** (`agentgraph.runners.job.JobRunner(..., clock=time.monotonic)`, new keyword): GPU-hours and the once-a-second charge are read from it. A test scripts it. Caller change: none.
+
+**Job runner charges and errors**: a job's last charge is made however its backend ends, even when its record cannot be deleted. Once that charge has spent the budget, the job raises `BudgetExceeded`, never retried, whatever error followed it. Caller change: code that catches the backend's own exception from a GPU job also expects `BudgetExceeded`.
+
+**`LocalBackend.runs_agent_code` is now `True`**: a local job runs a command in a directory an implementer may have written. `JobRunner` declares nothing, so a job node already counted as running agent code and needed `Limits.allow_full` (`--allow-full`). Only code that reads the backend's own flag sees a change. Caller change: none for a job node. Template: its `ExperimentJob` does not use `LocalBackend`, and `live_child` passes `allow_full=True`.
+
+**Containment** (`agentgraph.runners.cli_specs`): an interpreter rule that names no script or module (`python -u:*`) is refused at build time (`NOTHING_TO_RUN`). Caller change: a test command such as `python -m` alone names its module.
+
+**Read-only marking** (`agentgraph.runners.worktree`): marking a checkout read-only no longer follows a link or junction, and leaves a hard-linked file alone. Caller change: none, unless a caller relied on a linked file being made read-only.
+
+**Mailbox schema**: new columns `runs.started` and `messages.dead_at`, added in place to an older mailbox when it is opened. Caller change: none. Code that reads the tables with `SELECT *` sees two more columns.
+
+**Added after the note above (run-ends 4.1 and 4.2, steering after the template's fourth live attempt):**
+- New end status `goal_failed` (`agentgraph.core.orchestrator.GOAL_FAILED`, on `RUN_ENDS`): a finishing node set the action's new `fail` field to the reason; the run's result is that reason. It is final, like `done`, and never a pass (notify publishes it with a warning mark). Template: `ENDED` (every `RUN_ENDS` but `stalled`) holds it without an edit; its finisher sets `fail` instead of leaving the run to stall after writing a FAIL outcome.
+- `ACTION_SCHEMA` gains a required string `fail` (empty when unused). Caller change: an action an agent returns through a CLI's schema now carries `fail`; an action built in code may leave it out (read as empty). Code that checks actions against `ACTION_SCHEMA` itself needs `"fail": ""` in each. A non-empty `fail` from a node that may not finish, or beside a `final`, is refused like a bad `final`.
+- The run record's `detail` now keeps a refusal whole (redacted), no longer cut to 500 characters; the retry prompt and `messages.error` keep the first 500 (`PROMPT_ERROR_CHARS`). `redact(..., limit=None)` cuts nothing, and `agentgraph.core.redaction.cut` is new. Caller change: none; a reader of `run_records.detail` may see longer text.

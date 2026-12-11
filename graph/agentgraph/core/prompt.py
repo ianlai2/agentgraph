@@ -38,9 +38,10 @@ def render_prompt(inp: AgentInput, inline_limit: int = 12000) -> str:
             else ""
         )
         + (
-            "You may end the run by setting `final` to the complete answer.\n"
+            "You may end the run by setting `final` to the complete answer, or, if its goal has failed, "
+            "`fail` to why (never both).\n"
             if inp.can_finish
-            else "You cannot end the run; leave `final` empty.\n"
+            else "You cannot end the run; leave `final` and `fail` empty.\n"
         )
         + "Put large content in `artifacts` and refer to it as `key` (in backticks) in messages; "
         "the recipient sees full content only for keys you reference. "

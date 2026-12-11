@@ -288,8 +288,8 @@ MUTANTS = [
         [
             (
                 ORC,
-                'RUN_ENDS = ("done", "failed", "stalled", "inconclusive", "ungated", ACCEPTED, "timed_out", "dead_lettered")',
-                'RUN_ENDS = ("done", "failed", "inconclusive", "ungated", ACCEPTED, "timed_out", "dead_lettered")',
+                '    "failed",\n    "stalled",\n    "inconclusive",\n',
+                '    "failed",\n    "inconclusive",\n',
             )
         ],
     ),
@@ -2710,7 +2710,7 @@ MUTANTS += [
     Mutant(
         "the-console-does-not-style-a-new-end",
         "tests/test_notify.py::test_every_way_a_run_ends_is_published",
-        [(CONSOLE, ".cancelled,.timed_out,.dead_lettered{", ".cancelled{")],
+        [(CONSOLE, ".cancelled,.timed_out,.dead_lettered,.goal_failed{", ".cancelled{")],
     ),
     Mutant(
         "the-console-does-not-style-an-ungated-or-accepted-end",
@@ -3073,8 +3073,8 @@ MUTANTS += [
         "runner-exception-stored-unredacted",
         "tests/core/test_run_records.py::test_a_runners_exception_text_is_redacted_before_it_is_stored",
         [
-            (ORC, 'f"{type(e).__name__}: {redact(str(e))}"', 'f"{type(e).__name__}: {e}"'),
-            (ORC, "redact(repr(e))", "repr(e)"),
+            (ORC, 'f"{type(e).__name__}: {redact(str(e), limit=None)}"', 'f"{type(e).__name__}: {e}"'),
+            (ORC, "redact(repr(e), limit=None)", "repr(e)"),
         ],
     ),
     Mutant(
@@ -4305,6 +4305,74 @@ MUTANTS += [
             )
         ],
         platform="posix",
+    ),
+    Mutant(  # steering, after the template's fourth live attempt: the record keeps a refusal whole
+        "the-record-cuts-the-refusal",
+        "tests/core/test_retry.py::test_the_record_keeps_a_refusal_whole_and_the_retry_prompt_its_first_500_characters",
+        [
+            (
+                "agentgraph/core/records.py",
+                "                detail,  # whole:",
+                "                detail[:500],  # whole:",
+            )
+        ],
+    ),
+    Mutant(
+        "the-refusal-is-cut-before-the-record",
+        "tests/core/test_retry.py::test_the_record_keeps_a_refusal_whole_and_the_retry_prompt_its_first_500_characters",
+        [(ORC, 'f"{type(e).__name__}: {redact(str(e), limit=None)}"', 'f"{type(e).__name__}: {redact(str(e))}"')],
+    ),
+    Mutant(
+        "the-retry-prompt-repeats-the-whole-refusal",
+        "tests/core/test_retry.py::test_the_record_keeps_a_refusal_whole_and_the_retry_prompt_its_first_500_characters",
+        [(ORC, "        err = cut(err, PROMPT_ERROR_CHARS)  # what", "        err = err  # what")],
+    ),
+    Mutant(  # steering, after the template's fourth live attempt: a finisher ends a run failed
+        "the-fail-end-is-not-applied",
+        "tests/core/test_run_ends.py::test_a_finisher_may_end_a_run_failed_with_its_reason",
+        [(ORC, '        if action.get("fail"):  # never a pass', "        if False:  # never a pass")],
+    ),
+    Mutant(
+        "a-fail-end-asks-for-a-verdict",
+        "tests/core/test_run_ends.py::test_a_failed_end_needs_no_verdict_and_never_reads_as_a_pass",
+        [
+            (
+                ORC,
+                '        if action.get("final"):\n            why, mark',
+                '        if action.get("final") or action.get("fail"):\n            why, mark',
+            )
+        ],
+    ),
+    Mutant(
+        "a-node-that-may-not-finish-ends-a-run-failed",
+        "tests/core/test_run_ends.py::test_only_a_node_that_may_finish_can_end_a_run_failed",
+        [(ORC, 'if action.get("fail") and not node.can_finish:', "if False:")],
+    ),
+    Mutant(
+        "final-and-fail-together-are-taken",
+        "tests/core/test_run_ends.py::test_a_fail_is_validated_like_a_final",
+        [(ORC, 'if action.get("final") and action.get("fail"):', "if False:")],
+    ),
+    Mutant(
+        "a-fail-that-is-not-a-string-is-taken",
+        "tests/core/test_run_ends.py::test_a_fail_is_validated_like_a_final",
+        [(ORC, 'if not isinstance(action.get("fail", ""), str):', "if False:")],
+    ),
+    Mutant(
+        "the-schema-has-no-fail",
+        "tests/core/test_run_ends.py::test_the_schema_offers_fail_and_the_prompt_offers_it_to_a_finisher_only",
+        [
+            (
+                TYPES,
+                '"required": ["notes", "send", "artifacts", "final", "fail"],',
+                '"required": ["notes", "send", "artifacts", "final"],',
+            )
+        ],
+    ),
+    Mutant(
+        "the-prompt-does-not-tell-others-to-leave-fail-empty",
+        "tests/core/test_run_ends.py::test_the_schema_offers_fail_and_the_prompt_offers_it_to_a_finisher_only",
+        [("agentgraph/core/prompt.py", "leave `final` and `fail` empty", "leave `final` empty")],
     ),
 ]
 
