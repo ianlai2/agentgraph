@@ -12,7 +12,7 @@ _spec = importlib.util.spec_from_file_location("lint_workflows", ROOT / "scripts
 assert _spec and _spec.loader
 lint_workflows = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(lint_workflows)
-WORKFLOWS = sorted((ROOT / ".github" / "workflows").glob("*.yml"))
+WORKFLOWS = lint_workflows.workflow_files(ROOT / ".github" / "workflows")
 CI = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
 
 
@@ -51,3 +51,22 @@ def test_each_rule_of_the_lint_fails_on_its_mutant(rule):
 
 def test_a_workflow_the_reader_cannot_read_is_a_lint_failure():
     assert lint_workflows.lint("jobs:\n  a:\n\tname: x\n")
+
+
+def test_the_inventory_takes_yml_and_yaml(tmp_path):
+    """Codex round 13, row 4: GitHub runs workflows named `.yml` and `.yaml`; the lint's inventory takes both."""
+    for name in ("a.yml", "b.yaml", "c.txt", "d.YML"):
+        (tmp_path / name).write_text("jobs:\n")
+    assert [p.name for p in lint_workflows.workflow_files(tmp_path)] == ["a.yml", "b.yaml"]
+    assert WORKFLOWS == lint_workflows.workflow_files(ROOT / ".github" / "workflows")
+
+
+@pytest.mark.parametrize("text", ["", "name: x\non: push\n", "jobs:\n"])
+def test_a_workflow_with_no_jobs_fails_the_lint(text):
+    """Codex round 13, rows 2 and 3: fail closed. Input with no jobs is not a workflow the checks can read."""
+    assert any("no jobs" in p for p in lint_workflows.lint(text))
+
+
+def test_the_lint_fails_when_called_with_no_file(capsys):
+    assert lint_workflows.main(["lint_workflows.py"]) == 2
+    assert "no workflow file" in capsys.readouterr().err

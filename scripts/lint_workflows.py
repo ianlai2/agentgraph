@@ -4,11 +4,12 @@
   named. `check_report.py` and `check_claims.py` key jobs and steps by name and leave unnamed steps out.
 - No `run` step names a variable the shard audit sets or reads (`GRAPH_SHARD`, `GRAPH_LIST_TESTS`): the audit
   (tests/repo/test_ci_cost.py) reads the shard from the job's and step's `env`, never from a command line.
-- A workflow the checks' reader cannot read is a failure too.
+- A workflow the checks' reader cannot read, or one with no jobs, is a failure too, and so is a call that
+  names no file (codex round 13: fail closed). The inventory is every `.yml` and `.yaml` file.
 
 Enforced by tests/repo/test_workflow_lint.py over every file in .github/workflows.
 
-    python3 scripts/lint_workflows.py .github/workflows/*.yml
+    python3 scripts/lint_workflows.py .github/workflows/*.yml .github/workflows/*.yaml
 """
 
 from __future__ import annotations
@@ -25,6 +26,11 @@ _spec.loader.exec_module(check_report)
 SHARD_VARS = ("GRAPH_SHARD", "GRAPH_LIST_TESTS")
 
 
+def workflow_files(folder: Path) -> list[Path]:
+    """Every workflow GitHub runs from `folder`: `.yml` and `.yaml` (codex round 13, row 4)."""
+    return sorted(p for p in folder.iterdir() if p.is_file() and p.suffix in (".yml", ".yaml"))
+
+
 def lint(text: str) -> list[str]:
     """Every way this workflow breaks what the checks assume; empty when it keeps all of it."""
     try:
@@ -32,6 +38,8 @@ def lint(text: str) -> list[str]:
         out = check_report.name_problems(text)
     except check_report.WorkflowError as e:
         return [f"the checks' reader cannot read it: {e}"]
+    if not jobs:
+        return ["no jobs: the checks cannot read a workflow that has none"]
     for job_id, job in jobs.items():
         for step in job["steps"]:
             out += [
@@ -44,6 +52,9 @@ def lint(text: str) -> list[str]:
 
 
 def main(argv: list[str]) -> int:
+    if len(argv) < 2:
+        print("lint_workflows: no workflow file named", file=sys.stderr)
+        return 2
     found = [f"{path}: {p}" for path in argv[1:] for p in lint(Path(path).read_text(encoding="utf-8"))]
     for line in found:
         print(line, file=sys.stderr)

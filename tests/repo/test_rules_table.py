@@ -26,7 +26,7 @@ def table_rows(text: str) -> list[tuple[str, str]]:
 def ci_jobs() -> set[str]:
     """The jobs of every workflow (the report check has its own, C59)."""
     jobs: set[str] = set()
-    for wf in sorted((ROOT / ".github/workflows").glob("*.yml")):
+    for wf in sorted(p for p in (ROOT / ".github/workflows").iterdir() if p.suffix in (".yml", ".yaml")):
         inside = False
         for line in wf.read_text(encoding="utf-8").splitlines():
             if line.startswith("jobs:"):
