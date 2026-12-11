@@ -140,3 +140,38 @@ def test_the_mailbox_may_not_sit_inside_an_agents_working_directory(tmp_path):
     (tmp_path / "elsewhere").mkdir()
     orc = Orchestrator([node], str(tmp_path / "elsewhere" / "agentgraph.db"))  # outside: fine
     orc.close()
+
+
+@dataclass
+class NeedsGate(FnRunner):
+    requires: dict[str, list[str]] = field(default_factory=lambda: {"gate": ["result"]})
+
+
+def test_a_required_artifact_reaches_its_node_whole_however_large_and_unreferenced(make_orc):
+    """Steering, after the template's live runs: its finisher "saw only the start" of the gate artifact. The
+    prompt's index shows each artifact's size and its first 80 characters, a preview of the board; only an
+    artifact referenced as `key` was inlined, and that cut at 12000 characters without a mark. An artifact
+    the node requires is now inlined whole, referenced or not."""
+    gate = json.dumps({"result": "fail", "log": "line of output " * 2000 + "THE-END"})
+    seen = []
+    finisher = NeedsGate(lambda inp, ctx: seen.append(inp) or act(final="read it"))
+    src = FnRunner(lambda inp, ctx: act(send=[("fin", "done")], artifacts={"gate": gate}))
+    row = drive(make_orc([Node("src", src, "", ["fin"]), Node("fin", finisher, "", can_finish=True)]), "g", "src")
+    assert row["status"] == "done"
+    (inp,) = seen
+    assert inp.required == ("gate",)
+    assert gate in render_prompt(inp), "the required artifact reached its node cut"
+
+
+def test_an_artifact_cut_at_the_inline_limit_says_so_with_its_size_and_hash():
+    import hashlib
+
+    from agentgraph.core.types import AgentInput
+
+    notes = "a note " * 2000 + "TAIL"
+    prompt = render_prompt(
+        AgentInput("r", "g", "a", "", [{"from": "u", "content": "see `notes`"}], {"notes": notes}, [], False)
+    )
+    digest = hashlib.sha256(notes.encode()).hexdigest()
+    assert "TAIL" not in prompt
+    assert f"[cut at 12000 of {len(notes)} chars, sha256 {digest}; a node that requires it sees it whole]" in prompt

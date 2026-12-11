@@ -33,7 +33,7 @@ from agentgraph.runners import worktree as worktree_mod
 from agentgraph.runners.cli_specs import claude_settings
 from agentgraph.runners.handoff import VERDICT, ImplementerHandoff, VerifierHandoff
 from agentgraph.runners.job import JobRunner
-from tests.core.conftest import FnRunner, act, drive, fast_limits
+from tests.core.conftest import FnRunner, StepClock, act, drive, fast_limits
 
 _EVENTS = {"open", "sqlite3.connect", "os.listdir", "os.scandir", "subprocess.Popen"}
 _LOG: list[tuple[str, str, bool, str]] | None = None  # (event, path, in the handoff, where) while recording
@@ -135,6 +135,26 @@ def repo(tmp_path):
     return r
 
 
+def _drive(orc: Orchestrator, goal: str, entry: str, under: Path) -> dict:
+    """Drive a run on a scripted clock: a loaded runner cannot outlive a lease or end the run early, so the
+    cap only bounds a hang. A run that does not end says what it did: its events, its calls and any lock
+    left under `under` (CI run 48812163995 on 7c3d147: a run past this cap, on Windows, that no log
+    explained)."""
+    try:
+        return dict(drive(orc, goal, entry, timeout=30))
+    except TimeoutError:
+        db = orc.store.db
+        events = [tuple(e) for e in db.execute("SELECT agent, kind, substr(detail, 1, 300) FROM events")]
+        calls = [
+            tuple(r)
+            for r in orc.records.db.execute("SELECT agent, attempt, outcome, substr(detail, 1, 300) FROM run_records")
+        ]
+        locks = {str(p): p.read_text(errors="replace") for p in under.rglob("*.lock")}
+        raise AssertionError(
+            f"the run did not end within 30 s: events {events}; calls {calls}; locks {locks}"
+        ) from None
+
+
 def _record(fn):
     global _LOG
     _LOG = []
@@ -167,9 +187,11 @@ def _handoff_run(repo: Path, tmp_path: Path, sandbox=None):
     row = {}
 
     def go():  # built inside the recording, so its database connections are listed too
-        orc = Orchestrator(nodes, str(tmp_path / "db" / "m.db"), fast_limits(allow_full=True))
-        row.update(dict(drive(orc, "make W 2", "implementer", timeout=30)))
-        orc.close()
+        orc = Orchestrator(nodes, str(tmp_path / "db" / "m.db"), fast_limits(allow_full=True, clock=StepClock()))
+        try:
+            row.update(_drive(orc, "make W 2", "implementer", tmp_path))
+        finally:
+            orc.close()
 
     log = _record(go)
     # the gate is not isolated (F2), so the human decides: the run waits for them (item E)
@@ -191,9 +213,12 @@ def _job_run(tmp_path: Path, implementer_workdir: str):
     row = {}
 
     def go():
-        orc = Orchestrator(nodes, str(tmp_path / "jdb" / "m.db"), fast_limits(allow_full=True))  # a job runs code
-        row.update(dict(drive(orc, "train", "job", timeout=30)))
-        orc.close()
+        limits = fast_limits(allow_full=True, clock=StepClock())  # a job runs code
+        orc = Orchestrator(nodes, str(tmp_path / "jdb" / "m.db"), limits)
+        try:
+            row.update(_drive(orc, "train", "job", tmp_path))
+        finally:
+            orc.close()
 
     log = _record(go)
     assert row["status"] == "done" and "loss" in row["result"], row
