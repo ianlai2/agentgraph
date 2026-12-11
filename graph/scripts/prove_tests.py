@@ -1917,6 +1917,17 @@ MUTANTS += [
         "tests/runners/test_gate_probe.py::test_the_probe_records_the_kernel_release_it_ran_on",
         [(GATE_PROBE, '"kernel": platform.release()}', '"kernel": ""}')],
     ),
+    Mutant(  # G8: a test of a module skipped on Windows goes undeclared
+        "a-windows-skipped-module-test-goes-undeclared",
+        "tests/test_guardrails.py::test_every_test_of_a_module_skipped_on_windows_is_declared",
+        [
+            (
+                "tests/strict_skips.py",
+                '    "tests/runners/test_gate_probe.py::test_the_probe_records_the_kernel_release_it_ran_on": {"win32"},\n',
+                "",
+            )
+        ],
+    ),
     Mutant(  # the kernel rule: the backends still name the release inside the OS
         "the-podman-identity-pins-the-kernel-release",
         "tests/runners/test_sandbox.py::test_the_podman_identity_names_mode_version_os_and_image",

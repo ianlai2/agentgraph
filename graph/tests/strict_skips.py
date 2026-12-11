@@ -33,6 +33,7 @@ EXPECTED: dict[str, set[str]] = {
     # the gate probe: the acceptance test of a POSIX backend (gate-isolation)
     "tests/runners/test_gate_probe.py::test_todays_gate_is_not_isolated_and_names_each_canary_it_reached": {"win32"},
     "tests/runners/test_gate_probe.py::test_a_backend_that_blocks_every_attempt_is_clean": {"win32"},
+    "tests/runners/test_gate_probe.py::test_the_probe_records_the_kernel_release_it_ran_on": {"win32"},
     "tests/runners/test_gate_probe.py::test_each_hole_a_backend_leaves_open_fails_the_probe": {"win32"},
     "tests/runners/test_gate_probe.py::test_a_missing_control_or_attempt_is_inconclusive_never_clean": {"win32"},
     "tests/runners/test_gate_probe.py::test_the_probe_plants_and_attacks_only_under_its_own_empty_root": {"win32"},
