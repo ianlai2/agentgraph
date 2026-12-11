@@ -26,6 +26,7 @@ jobs:
         env:
           PR_BODY: ${{ github.event.pull_request.body }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 scripts/check_report.py --online
       - name: the PR body answers the checklist, with a retro and the per-phase metrics

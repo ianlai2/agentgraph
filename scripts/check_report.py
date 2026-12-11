@@ -8,10 +8,9 @@ have concluded `success`, and have every job of ci.yml at that commit green (but
 a run fails the check. Without a token (locally) it checks only that the line is there. Only the PR body
 is checked: a "ready" in a comment is not.
 
-Known gap (codex round 12, row 4): the jobs are read from ci.yml at the run's head commit, but a pull-request
-run runs the workflow of the merge ref, which also carries any change the base made to ci.yml since the
-branch point. A reader checks by hand that `git diff $(git merge-base BASE HEAD) BASE -- .github/workflows/ci.yml`
-is empty, or that the run's jobs list has every job ci.yml has at BASE.
+The jobs are read from ci.yml at the run's head commit, and the head must contain the tip of its base branch
+(BASE_REF, read at check time; codex round 13, row 1): then the merge ref a pull-request run ran is the head's
+tree, so that ci.yml is the workflow that ran.
 
     python scripts/check_report.py body.md            # offline: the line is there
     (CI) python scripts/check_report.py --online      # PR_BODY, HEAD_SHA, GITHUB_REPOSITORY and
@@ -27,6 +26,7 @@ import re
 import subprocess
 import sys
 from collections.abc import Mapping
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -71,7 +71,15 @@ def _value(raw: str | None, where: str) -> str:
     return v
 
 
-_BLOCK = ("|", "|-", "|+", ">", ">-", ">+")
+def _run_opens_block(value: str | None, where: str) -> bool:
+    """Codex round 13, rows 2 and 3: a `run` value is read exactly or refused. `|` alone opens a block, read
+    whole; a plain command is one line; any other block style, a comment after `|`, or nothing, fails."""
+    v = (value or "").strip()
+    if v == "|":
+        return True
+    if not v or v[0] in "|>":
+        raise WorkflowError(f"{where}: a run header this reader does not read exactly: {v!r}")
+    return False
 
 
 def parse_jobs(text: str) -> dict[str, dict]:
@@ -80,7 +88,7 @@ def parse_jobs(text: str) -> dict[str, dict]:
     anything else, so a job can never go unseen."""
     jobs: dict[str, dict] = {}
     job: dict = {}
-    in_jobs, section, key8, step, block = False, "", "", None, None
+    in_jobs, section, key8, step, block, one_line = False, "", "", None, None, False
     for n, raw in enumerate(text.splitlines(), 1):
         if not raw.strip() or raw.lstrip().startswith("#"):
             continue
@@ -95,7 +103,9 @@ def parse_jobs(text: str) -> dict[str, dict]:
         if block is not None and ind > 8:  # a block `run`: its lines, read whole (the lint reads them)
             block["run"] += body + "\n"
             continue
-        block = None
+        if one_line and ind > 8:
+            raise WorkflowError(f"{where}: a run command that goes on past its line: {body!r}")
+        block, one_line = None, False
         m = _KEY.fullmatch(body)
         if ind == 2:
             if not m or m[1] or m[3]:
@@ -132,19 +142,23 @@ def parse_jobs(text: str) -> dict[str, dict]:
             job["steps"].append(step)
             if m and m[1]:
                 step[m[2]] = m[3]
-                block = step if m[2] == "run" and (m[3] or "").strip() in _BLOCK else None
+                if m[2] == "run":
+                    block, one_line = (step, False) if _run_opens_block(m[3], where) else (None, True)
+                    step["run"] = "" if block is not None else m[3]
             elif not m:
                 raise WorkflowError(f"{where}: a step this reader does not read: {body!r}")
         elif section == "steps" and ind == 8 and step is not None:
             if not m or m[1]:
                 raise WorkflowError(f"{where}: a step key this reader does not read: {body!r}")
             step[m[2]] = m[3]
-            block = step if m[2] == "run" and (m[3] or "").strip() in _BLOCK else None
+            if m[2] == "run":
+                block, one_line = (step, False) if _run_opens_block(m[3], where) else (None, True)
+                step["run"] = "" if block is not None else m[3]
         elif section == "steps" and ind < 8:
             raise WorkflowError(f"{where}: an indent this reader does not read: {body!r}")
     for j in jobs.values():
         for st in j["steps"]:
-            if st.get("run", "").strip() in _BLOCK:
+            if (st.get("run") or "").strip() == "|":
                 st["run"] = ""
     return jobs
 
@@ -288,6 +302,26 @@ def cited_runs(body: str) -> list[str]:
     return sorted(set(RUN.findall(body)))
 
 
+def base_problem(repo: str, head: str, base: str | None, token: str) -> str | None:
+    """Codex round 13, row 1: a pull-request run runs the merge ref's workflow, which carries whatever the base
+    changed since the branch point. When the head contains the tip of its base branch, read now, the merge
+    ref's tree is the head's (the base only moves forward), so ci.yml read at the head is the workflow that
+    ran. Otherwise the check refuses; an unknown base or tip fails closed."""
+    if not base:
+        return "the PR's base branch is not known (BASE_REF not set), so the run's workflow cannot be shown to be the head's"
+    api = f"https://api.github.com/repos/{repo}"
+    tip = (_get(f"{api}/branches/{urllib.parse.quote(base, safe='')}", token).get("commit") or {}).get("sha")
+    if not isinstance(tip, str) or not COMMIT.fullmatch(tip):
+        return f"the tip of the base branch {base!r} could not be read: rebase or restack onto the base, then cite a new run"
+    status = _get(f"{api}/compare/{tip}...{head}", token).get("status")
+    if status in ("ahead", "identical"):
+        return None
+    return (
+        f"head {head[:12]} does not contain {tip[:12]}, the tip of its base {base!r} ({status}), so the run's"
+        " workflow may not be the head's: rebase or restack onto the base, then cite a new run"
+    )
+
+
 def _get(url: str, token: str) -> dict:
     req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"})
     with urllib.request.urlopen(req, timeout=30) as r:
@@ -313,6 +347,8 @@ def main(argv: list[str]) -> int:
             print(f"report: {e}", file=sys.stderr)
             need = None
         found = problems(body, run, _get(api + "/jobs?per_page=100", token)["jobs"], head, need)
+        if bad_base := base_problem(repo, head or "", os.environ.get("BASE_REF"), token):
+            found.append(bad_base)
     for p in found:
         print(f"report: {p}", file=sys.stderr)
     print("report: ok" if not found else "report: not ready", file=sys.stderr)

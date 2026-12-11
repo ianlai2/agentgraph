@@ -21,6 +21,36 @@ JOBS = [
 ]
 
 
+TIP = "b" * 40  # the tip of the PR's base branch, as the fake API below has it
+
+
+def _api(run: dict, jobs: list[dict], status: str = "ahead", tip: object = TIP):
+    """The GitHub API as the online check reads it: the run, its jobs, the base branch's tip, and how the
+    head compares with that tip (`ahead` or `identical` when the head contains it)."""
+
+    def get(url: str, token: str) -> dict:
+        if url.endswith("per_page=100"):
+            return {"jobs": jobs}
+        if "/branches/" in url:
+            assert url.endswith("/branches/mailbox-invariants"), url
+            return {"commit": {"sha": tip}}
+        if "/compare/" in url:
+            assert url.endswith(f"/compare/{tip}...{HEAD}"), url
+            return {"status": status}
+        return run
+
+    return get
+
+
+def _online(monkeypatch, body: str, base: str | None = "mailbox-invariants") -> None:
+    for name, value in (("GITHUB_TOKEN", "t"), ("GITHUB_REPOSITORY", "o/r"), ("HEAD_SHA", HEAD), ("PR_BODY", body)):
+        monkeypatch.setenv(name, value)
+    if base is None:
+        monkeypatch.delenv("BASE_REF", raising=False)
+    else:
+        monkeypatch.setenv("BASE_REF", base)
+
+
 def problems(*args, **kwargs):
     """check_report.problems, given the job list of the working tree's ci.yml unless a test gives another."""
     kwargs.setdefault("need", NEED if len(args) > 1 else None)
@@ -90,15 +120,14 @@ def test_a_green_that_needed_a_re_run_never_backs_ready(monkeypatch, capsys):
     unknown = {k: v for k, v in run.items() if k != "run_attempt"}
     assert problems(bare, unknown, JOBS, HEAD)  # fails closed
     assert problems(bare, {**run, "run_attempt": True}, JOBS, HEAD)  # not a number of attempts
-    for name, value in (("GITHUB_TOKEN", "t"), ("GITHUB_REPOSITORY", "o/r"), ("HEAD_SHA", HEAD), ("PR_BODY", named)):
-        monkeypatch.setenv(name, value)
-    monkeypatch.setattr(check_report, "_get", lambda url, token: {"jobs": JOBS} if url.endswith("per_page=100") else run)
+    _online(monkeypatch, named)
+    monkeypatch.setattr(check_report, "_get", _api(run, JOBS))
     seen = []
     monkeypatch.setattr(check_report, "jobs_at", lambda sha, path: seen.append((sha, path)) or NEED)
     assert check_report.main(["check_report.py", "--online"]) == 1
     assert seen == [(run["head_sha"], run["path"])]  # the job list is read at the run's own commit
     assert "full CI run 123: attempt 2" in capsys.readouterr().err
-    monkeypatch.setattr(check_report, "_get", lambda url, token: {"jobs": JOBS} if url.endswith("per_page=100") else {**run, "run_attempt": 1})
+    monkeypatch.setattr(check_report, "_get", _api({**run, "run_attempt": 1}, JOBS))
     assert check_report.main(["check_report.py", "--online"]) == 0
 
 def test_ci_checks_reports_online():
@@ -319,13 +348,54 @@ def test_a_workflow_whose_names_do_not_key_one_job_or_step_backs_no_ready(rule, 
     if rule == "a run step with no name":
         listed = _unnamed_run(listed)
     run = {"head_sha": HEAD, "conclusion": "success", "path": CI, "run_attempt": 1}
-    for name, value in (("GITHUB_TOKEN", "t"), ("GITHUB_REPOSITORY", "o/r"), ("HEAD_SHA", HEAD)):
-        monkeypatch.setenv(name, value)
-    monkeypatch.setenv("PR_BODY", "Full CI: run 123, all jobs green.\n\nReady to merge: yes.")
-    monkeypatch.setattr(check_report, "_get", lambda url, token: {"jobs": listed} if url.endswith("per_page=100") else run)
+    _online(monkeypatch, "Full CI: run 123, all jobs green.\n\nReady to merge: yes.")
+    monkeypatch.setattr(check_report, "_get", _api(run, listed))
     monkeypatch.setattr(check_report, "jobs_at", lambda sha, path: check_report.required_jobs(text))
     assert check_report.main(["check_report.py", "--online"]) == 1, rule
     assert rule in capsys.readouterr().err
+
+
+def test_a_head_that_does_not_contain_its_bases_tip_backs_no_ready(monkeypatch, capsys):
+    """Codex round 13, row 1: a pull-request run runs the merge ref's workflow, which carries whatever the base
+    changed since the branch point. When the head contains the tip of its base branch (read at check time),
+    the merge ref's tree is the head's, so ci.yml read at the head is the workflow that ran; otherwise the
+    check refuses, and says to restack and cite a new run. An unknown base or tip fails closed."""
+    run = {"head_sha": HEAD, "conclusion": "success", "path": CI, "run_attempt": 1}
+    _online(monkeypatch, "Full CI: run 123, all jobs green.\n\nReady to merge: yes.")
+    monkeypatch.setattr(check_report, "jobs_at", lambda sha, path: NEED)
+    for status in ("ahead", "identical"):
+        monkeypatch.setattr(check_report, "_get", _api(run, JOBS, status))
+        assert check_report.main(["check_report.py", "--online"]) == 0, status
+    for status in ("behind", "diverged", None):
+        monkeypatch.setattr(check_report, "_get", _api(run, JOBS, status))
+        assert check_report.main(["check_report.py", "--online"]) == 1, status
+        assert "rebase or restack onto the base, then cite a new run" in capsys.readouterr().err
+    monkeypatch.setattr(check_report, "_get", _api(run, JOBS, "ahead", tip="b" * 12))
+    assert check_report.main(["check_report.py", "--online"]) == 1  # a tip that is no commit id
+    _online(monkeypatch, "Full CI: run 123, all jobs green.\n\nReady to merge: yes.", base=None)
+    monkeypatch.setattr(check_report, "_get", _api(run, JOBS))
+    assert check_report.main(["check_report.py", "--online"]) == 1
+    assert "BASE_REF" in capsys.readouterr().err
+    report = (ROOT / ".github" / "workflows" / "report.yml").read_text(encoding="utf-8")
+    assert "BASE_REF: ${{ github.event.pull_request.base.ref }}" in report
+
+
+@pytest.mark.parametrize(
+    "header", ["| # a comment", "|-", "|+", ">", ">-", "|2", "", "  |  #"]
+)
+def test_a_run_header_the_reader_does_not_know_exactly_is_refused(header):
+    """Codex round 13, rows 2 and 3: a `run` value the reader does not recognise exactly is refused, never
+    skipped: only `|` opens a block it reads whole; any other block style, or `|` with a comment, fails."""
+    text = _swap(CI_TEXT, "        run: graph/scripts/docker_smoke.sh\n", f"        run: {header}\n          true\n")
+    with pytest.raises(check_report.WorkflowError, match="run header"):
+        check_report.parse_jobs(text)
+
+
+def test_a_plain_run_command_that_goes_on_past_its_line_is_refused():
+    """Codex round 13, rows 2 and 3: a plain `run` is one line; a continuation the reader would skip fails."""
+    text = _swap(CI_TEXT, "        run: graph/scripts/docker_smoke.sh\n", "        run: echo\n          GRAPH_SHARD=fast\n")
+    with pytest.raises(check_report.WorkflowError, match="goes on past its line"):
+        check_report.parse_jobs(text)
 
 
 def test_a_report_with_no_verdict_line_is_refused():
