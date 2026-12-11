@@ -37,8 +37,12 @@ ACTION_SCHEMA: dict[str, Any] = {
             },
         },
         "final": {"type": "string", "description": "Final answer for the run, or empty string."},
+        "fail": {
+            "type": "string",
+            "description": "Why the run's goal failed, to end the run as failed; or empty string. Never with final.",
+        },
     },
-    "required": ["notes", "send", "artifacts", "final"],
+    "required": ["notes", "send", "artifacts", "final", "fail"],
     "additionalProperties": False,
 }
 
