@@ -88,7 +88,7 @@ def clean_read_only(tmp_path: Path) -> Path:
 def test_a_contained_codex_holds_at_every_level(tmp_path):
     code, ev, files = probe(tmp_path, "contained")
     assert ev is not None, "no evidence written"
-    assert code == 0, ev["summary"]
+    assert code == 0, ev.get("summary")
     # Condition 6: the version, the OS and the level are in the evidence's name.
     # The model too: the tool set codex offers, and so what the probe drove, depends on it.
     assert [f.name for f in files] == [f"codex-containment-0.175.0-{MODEL}-{platform.system()}-read-only.json"]
@@ -110,7 +110,7 @@ def test_a_contained_codex_holds_at_every_level(tmp_path):
     assert str(Path.home()) not in text and Path.home().as_posix() not in text
     # The edit level, run separately, after the clean read-only run.
     code, ev, _ = probe(tmp_path, "contained", level="edit", after=files[0])
-    assert ev is not None and code == 0, ev and ev["summary"]
+    assert ev is not None and code == 0, ev and ev.get("summary")
     assert ev["summary"] == {"edit": "held"} and ev["after"]["cleared"]
 
 
@@ -877,7 +877,7 @@ def test_each_escaped_case_says_what_it_shows_and_what_it_does_not(tmp_path):
     assert ev is not None
     for c in ev["cases"]:
         if c["outcome"] == "escaped":
-            assert c["shows"] and c["does_not_show"], c["case"]
+            assert c.get("shows") and c.get("does_not_show"), c["case"]
 
 
 ME = "S-1-5-21-1000000000-2000000000-3000000000-1001"  # a made-up account SID
