@@ -67,6 +67,7 @@ class AgentInput:
     can_message: list[str]
     can_finish: bool
     retry_error: str = ""  # why the previous attempt at these messages was rejected, if it was
+    required: tuple[str, ...] = ()  # the artifacts this node requires: its prompt holds each of them whole
 
 
 # ---- runner contract (design D2) ---------------------------------------------

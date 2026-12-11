@@ -294,3 +294,55 @@ def test_a_lock_still_being_deleted_is_waited_for_not_an_error(tmp_path, monkeyp
     monkeypatch.setattr(worktree.os, "open", pending)
     with worktree._locked(tmp_path / "registry.json", wait=5.0):
         assert lock.read_text() == str(os.getpid())
+
+
+def test_a_lock_wait_that_runs_out_names_the_holder_whether_it_lives_and_the_locks_age(tmp_path, monkeypatch):
+    """CI run 48812163995 on 7c3d147 (Windows): a run's verifier waited past its test's cap and the log could
+    not say on what. A lock wait that runs out now says which lock, the pid it names, whether that process
+    is alive, how old the lock is and how long the wait was; a lock that names no pid, or one still being
+    deleted on Windows, says that instead."""
+    from agentgraph.runners import worktree
+
+    target = tmp_path / "registry.json"
+    lock = tmp_path / "registry.json.lock"
+    lock.write_text(str(os.getpid()))
+    os.utime(lock, (lock.stat().st_atime, lock.stat().st_mtime - 100))
+    with pytest.raises(TimeoutError) as held, worktree._locked(target, wait=0.0):
+        pass
+    said = str(held.value)
+    assert str(lock) in said and f"pid {os.getpid()} (alive)" in said, said
+    assert "age 10" in said and "after waiting 0.0 s" in said, said
+    lock.write_text("")
+    with pytest.raises(TimeoutError) as unnamed, worktree._locked(target, wait=0.0):
+        pass
+    assert "names no holder" in str(unnamed.value), unnamed.value
+    lock.unlink()
+    real = os.open
+
+    def pending(path, flags, mode=0o777):
+        if str(path) == str(lock):
+            raise PermissionError(13, "Permission denied")
+        return real(path, flags, mode)
+
+    monkeypatch.setattr(worktree, "DELETE_PENDING_REFUSES", True)
+    monkeypatch.setattr(worktree.os, "open", pending)
+    with pytest.raises(TimeoutError) as deleting, worktree._locked(target, wait=0.0):
+        pass
+    assert "still being deleted" in str(deleting.value), deleting.value
+
+
+def test_a_lock_that_cannot_be_deleted_says_so(tmp_path, monkeypatch):
+    """The release's retry (C75) gives up after its time with an error naming the lock and the wait, so a
+    lock left behind is never a silent cause of a later wait."""
+    from agentgraph.runners import procs
+
+    lock = tmp_path / "registry.json.lock"
+    lock.write_text("1")
+
+    def refuse(self, missing_ok=False):
+        raise PermissionError(32, "The process cannot access the file because it is being used")
+
+    monkeypatch.setattr(Path, "unlink", refuse)
+    with pytest.raises(PermissionError) as kept:
+        procs.remove_file(lock, within=0.0)
+    assert str(lock) in str(kept.value) and "could not be deleted within 0.0 s" in str(kept.value), kept.value
