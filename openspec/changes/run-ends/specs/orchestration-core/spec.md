@@ -26,6 +26,19 @@ A commit id SHALL be a full 40-character lowercase hex string, read by one funct
 - **WHEN** the coordinator sends `final`
 - **THEN** the run ends, unless the `final` leaves the approval without its declared fields
 
+### Requirement: A finishing node may end a run as failed
+A node that may finish a run SHALL be able to end it as failed by setting the action's `fail` to the reason; the run SHALL end `goal_failed` with that reason as its result, the action's artifacts applied, distinct from `done`, `failed`, `stalled`, `dead_lettered` and `timed_out`. `fail` SHALL be validated like `final`: a string, refused from a node that may not finish, and refused beside a `final`. As it claims no pass, it SHALL need no verdict.
+
+#### Scenario: A finisher reports that the goal failed
+- **GIVEN** a finishing node whose action writes a FAIL outcome artifact and sets `fail`
+- **WHEN** the action is applied
+- **THEN** the run ends `goal_failed` with the reason as its result, the artifact stored and the end in the event log
+
+#### Scenario: A node that may not finish sets fail
+- **GIVEN** a node that may not finish the run
+- **WHEN** its action sets `fail`
+- **THEN** the action is refused and the run does not end
+
 ## MODIFIED Requirements
 
 ### Requirement: Failed work is retried with backoff and then dead-lettered
@@ -45,6 +58,11 @@ When a runner fails, the messages SHALL be retried after a delay that doubles wi
 - **GIVEN** an agent whose action was rejected because a message it sent lacked a required artifact
 - **WHEN** the same messages are retried
 - **THEN** the agent's input and prompt carry the rejection, naming the missing artifact
+
+#### Scenario: The record keeps a long rejection whole
+- **GIVEN** an agent whose action was rejected with a reason longer than the prompt's bound
+- **WHEN** the call is recorded and the messages are retried
+- **THEN** the run record holds the whole reason, redacted, and the retry prompt its first 500 characters and how many more there were
 
 #### Scenario: A worker dies on the last attempt
 - **GIVEN** a message whose worker stopped without reporting, on each of its attempts

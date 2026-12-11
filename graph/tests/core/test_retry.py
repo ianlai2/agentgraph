@@ -130,3 +130,27 @@ def test_a_run_dead_lettered_on_the_claim_path_ends_dead_lettered(tmp_path):
         assert row["status"] == "dead_lettered" and "1 message(s) dead-lettered, at a;" in row["result"]
     finally:
         orc.close()
+
+
+def test_the_record_keeps_a_refusal_whole_and_the_retry_prompt_its_first_500_characters(make_orc):
+    """Steering, after the template's fourth live attempt: a refusal was cut to 500 characters for the retry
+    prompt and the run record alike, so whoever read the record afterwards lost its reason. The record keeps
+    the whole refusal, still redacted; the retry prompt keeps the cut (`PROMPT_ERROR_CHARS`)."""
+    secret = "ghp_" + "A" * 30
+    far = "why " * 225 + f"{secret} the-reason-at-the-end"  # spaced: a long word would read as base64
+
+    def fn(inp, ctx):
+        return act(final="ok") if inp.retry_error else act(send=[(far, "hi")])
+
+    runner = FnRunner(fn)
+    orc = make_orc(
+        [Node("a", runner, "", can_message=["b"], can_finish=True), Node("b", FnRunner(lambda i, c: act()), "")]
+    )
+    row = drive(orc, "g", "a")
+    assert row["status"] == "done"
+    refused = records(orc, row["id"])[0]["detail"]
+    assert "the-reason-at-the-end" in refused and "allowed: ['b']" in refused, refused[-200:]
+    assert secret not in refused and "[redacted]" in refused
+    told = runner.calls[1].retry_error
+    assert told.startswith(refused[:500]) and told.endswith(f"...[{len(refused) - 500} more chars]"), told[-80:]
+    assert secret not in told

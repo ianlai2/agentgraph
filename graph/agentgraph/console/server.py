@@ -189,7 +189,7 @@ h1{font-size:18px;margin:4px 0 12px} h2{font-size:15px;margin:18px 0 6px}
 .run{cursor:pointer}.run.sel{outline:2px solid var(--acc)}
 .st{font-weight:600;padding:1px 6px;border-radius:4px;font-size:12px}
 .running{background:#3b82f633}.paused{background:#ca8a0433}.done{background:#16a34a33}.inconclusive,.ungated,.accepted{background:#a3a3a333}
-.failed,.stalled,.cancelled,.timed_out,.dead_lettered{background:#dc262633}.ask{background:#f59e0b33;border-color:#f59e0b}
+.failed,.stalled,.cancelled,.timed_out,.dead_lettered,.goal_failed{background:#dc262633}.ask{background:#f59e0b33;border-color:#f59e0b}
 .mut{color:var(--mut);font-size:12px} table{border-collapse:collapse;width:100%;font-size:13px}
 td,th{border-bottom:1px solid var(--b);padding:4px 6px;text-align:left;vertical-align:top}
 pre{white-space:pre-wrap;word-break:break-word;margin:0;font-size:12px}
