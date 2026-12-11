@@ -2121,8 +2121,8 @@ MUTANTS += [
         "runner-exception-stored-unredacted",
         "tests/core/test_run_records.py::test_a_runners_exception_text_is_redacted_before_it_is_stored",
         [
-            (ORC, 'f"{type(e).__name__}: {redact(str(e))}"', 'f"{type(e).__name__}: {e}"'),
-            (ORC, "redact(repr(e))", "repr(e)"),
+            (ORC, 'f"{type(e).__name__}: {redact(str(e), limit=None)}"', 'f"{type(e).__name__}: {e}"'),
+            (ORC, "redact(repr(e), limit=None)", "repr(e)"),
         ],
     ),
     Mutant(
@@ -3271,6 +3271,27 @@ MUTANTS += [
         "codex-windows-runs-unsandboxed",
         "tests/runners/test_cli_specs.py::test_codex_on_windows_runs_in_the_elevated_sandbox",
         [(SPECS_, 'sandbox += ["-c", CODEX_WINDOWS_SANDBOX]', "sandbox += []")],
+    ),
+    Mutant(  # steering, after the template's fourth live attempt: the record keeps a refusal whole
+        "the-record-cuts-the-refusal",
+        "tests/core/test_retry.py::test_the_record_keeps_a_refusal_whole_and_the_retry_prompt_its_first_500_characters",
+        [
+            (
+                "agentgraph/core/records.py",
+                "                detail,  # whole:",
+                "                detail[:500],  # whole:",
+            )
+        ],
+    ),
+    Mutant(
+        "the-refusal-is-cut-before-the-record",
+        "tests/core/test_retry.py::test_the_record_keeps_a_refusal_whole_and_the_retry_prompt_its_first_500_characters",
+        [(ORC, 'f"{type(e).__name__}: {redact(str(e), limit=None)}"', 'f"{type(e).__name__}: {redact(str(e))}"')],
+    ),
+    Mutant(
+        "the-retry-prompt-repeats-the-whole-refusal",
+        "tests/core/test_retry.py::test_the_record_keeps_a_refusal_whole_and_the_retry_prompt_its_first_500_characters",
+        [(ORC, "        err = cut(err, PROMPT_ERROR_CHARS)  # what", "        err = err  # what")],
     ),
 ]
 

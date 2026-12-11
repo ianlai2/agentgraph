@@ -11,7 +11,7 @@ from pathlib import Path
 
 from .control import ACCEPTED, AWAITING, HUMAN, Control, _enqueue, missing_inputs
 from .records import RunRecords
-from .redaction import TOKEN_FILE, redact, register_secret_file
+from .redaction import TOKEN_FILE, cut, redact, register_secret_file
 from .store import Store
 from .types import (
     HANDOFF,
@@ -30,6 +30,11 @@ from .types import (
 )
 
 HOP_LIMIT = "hop_limit"  # the action would have passed max_hops, so none of it was applied
+# How much of a refusal the retry prompt repeats. Every refusal starts with its reason (the orchestrator's own
+# words, or the CLI's error); what may follow is quoted agent output, up to the runner's output cap, which
+# would grow every retry prompt by its size. 500 is runner hardening 4.1's bound, not a measured one. The run
+# record keeps the whole refusal, redacted (steering, after the template's fourth live attempt).
+PROMPT_ERROR_CHARS = 500
 LIVE = ("running", "paused")  # run states in which an in-flight action may still be applied
 # Every status a run can end with. notify and the console read this list, so a new one is never missed (C66).
 RUN_ENDS = ("done", "failed", "stalled", "inconclusive", "ungated", ACCEPTED, "timed_out", "dead_lettered")
@@ -446,9 +451,9 @@ class Orchestrator:
                 action = _cap_verdict_artifact(action)
             outcome = "ok"
         except RunnerFailure as e:  # redacted: a CLI may echo a token in its error (runner hardening 4.1)
-            outcome, err = e.outcome, f"{type(e).__name__}: {redact(str(e))}"
+            outcome, err = e.outcome, f"{type(e).__name__}: {redact(str(e), limit=None)}"
         except Exception as e:  # noqa: BLE001 - an unexpected runner crash is a retryable runner error
-            outcome, err = "runner_error", redact(repr(e))
+            outcome, err = "runner_error", redact(repr(e), limit=None)
         except asyncio.CancelledError:  # workers stopping: record the call, then let the task end
             outcome, err, stopping = "cancelled", "workers stopped while the runner was working", True
         finally:
@@ -763,6 +768,7 @@ class Orchestrator:
 
     def _fail_batch(self, node, run_id, fence, err, retry: bool = True):
         self.store.log(run_id, node.name, "error", err[:500])
+        err = cut(err, PROMPT_ERROR_CHARS)  # what the retry prompt repeats; the run record has it whole
         now = self.clock()
         with self.store.tx() as db:
             for mid, token in fence:  # fenced: only touch messages we still hold
@@ -770,13 +776,13 @@ class Orchestrator:
                     db.execute(
                         "UPDATE messages SET status='dead', error=?, dead_at=? WHERE id=? AND status='leased'"
                         " AND attempts=?",
-                        (err[:500], now, mid, token),
+                        (err, now, mid, token),
                     )
                 else:  # exponential backoff: hold the lease, the claim query retries it once it expires
                     delay = min(self.limits.lease_seconds, self.limits.retry_base * 2 ** (token - 1))
                     db.execute(
                         "UPDATE messages SET lease_until=?, error=? WHERE id=? AND status='leased' AND attempts=?",
-                        (now + delay, err[:500], mid, token),
+                        (now + delay, err, mid, token),
                     )
 
     def _finish(self, run_id, status, result):

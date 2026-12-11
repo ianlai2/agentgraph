@@ -29,7 +29,7 @@ A commit id SHALL be a full 40-character lowercase hex string, read by one funct
 ## MODIFIED Requirements
 
 ### Requirement: Failed work is retried with backoff and then dead-lettered
-When a runner fails, the messages SHALL be retried after a delay that doubles with each attempt, up to the lease length. After the maximum number of attempts, the messages SHALL be marked dead and kept with the last error. No message SHALL be claimed past the maximum: a lease that expires on the last attempt of a running run, because its worker stopped without reporting, SHALL be marked dead, not reclaimed. A retry SHALL be shown why the previous attempt at the same messages was rejected.
+When a runner fails, the messages SHALL be retried after a delay that doubles with each attempt, up to the lease length. After the maximum number of attempts, the messages SHALL be marked dead and kept with the last error. No message SHALL be claimed past the maximum: a lease that expires on the last attempt of a running run, because its worker stopped without reporting, SHALL be marked dead, not reclaimed. A retry SHALL be shown why the previous attempt at the same messages was rejected, cut to a bound so quoted agent output cannot grow every retry prompt; the run record SHALL keep the whole rejection, redacted.
 
 #### Scenario: Retry succeeds
 - **GIVEN** a runner that fails once and then succeeds, and a maximum of 3 attempts
@@ -45,6 +45,11 @@ When a runner fails, the messages SHALL be retried after a delay that doubles wi
 - **GIVEN** an agent whose action was rejected because a message it sent lacked a required artifact
 - **WHEN** the same messages are retried
 - **THEN** the agent's input and prompt carry the rejection, naming the missing artifact
+
+#### Scenario: The record keeps a long rejection whole
+- **GIVEN** an agent whose action was rejected with a reason longer than the prompt's bound
+- **WHEN** the call is recorded and the messages are retried
+- **THEN** the run record holds the whole reason, redacted, and the retry prompt its first 500 characters and how many more there were
 
 #### Scenario: A worker dies on the last attempt
 - **GIVEN** a message whose worker stopped without reporting, on each of its attempts

@@ -56,3 +56,9 @@ Measured from the job logs and step times of run 48673164922 (runner-hardening a
 - The slow-tests job's 5.8 min broke the rule (a limit at least twice the measured time): `MEASURED` took 5.8 first and `test_ci_cost` failed ("timeout 11 min is under 2x its measured 5.8 min"); its limit is now 12. Windows graph 4.4 stays under its 9; ubuntu and vendored stay well under 25.
 - Against the 13 min the Windows leg took before the split, the Windows jobs now take at most 4.4 and 5.8 min, in parallel.
 
+
+## 2026-12-11 — after the template's fourth live attempt: items 4.1 and 4.2 (Claude)
+
+- 4.1 red first: `test_the_record_keeps_a_refusal_whole_and_the_retry_prompt_its_first_500_characters` failed with `assert ('the-reason-at-the-end' in "EdgeViolation: a may not message 'why why ...why wh")`: the record held the same 500 characters as the prompt. Cause: `redact` cut every refusal to 500 before either saw it, and the record cut `detail` again. Fix: the refusal is redacted whole; `_fail_batch` cuts what the retry prompt repeats (`PROMPT_ERROR_CHARS`); the record keeps it whole. The `error` event keeps its 500-character cut (not asked; the record is the place to read the whole). Mutants: `the-record-cuts-the-refusal`, `the-refusal-is-cut-before-the-record`, `the-retry-prompt-repeats-the-whole-refusal`.
+- Why 500 in the prompt: every refusal starts with its reason; what may follow is quoted agent output up to the runner's output cap, which would grow every retry prompt by its size. 500 is runner hardening 4.1's bound, not measured.
+- Watch out: a run of 48 or more letters with no space reads as base64 to `redact`; the test's filler is spaced for that reason.
