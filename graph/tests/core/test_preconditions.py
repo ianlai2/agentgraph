@@ -173,5 +173,11 @@ def test_an_artifact_cut_at_the_inline_limit_says_so_with_its_size_and_hash():
         AgentInput("r", "g", "a", "", [{"from": "u", "content": "see `notes`"}], {"notes": notes}, [], False)
     )
     digest = hashlib.sha256(notes.encode()).hexdigest()
+    notice = f"[cut at 12000 of {len(notes)} chars, sha256 {digest}; a node that requires it sees it whole]"
     assert "TAIL" not in prompt
-    assert f"[cut at 12000 of {len(notes)} chars, sha256 {digest}; a node that requires it sees it whole]" in prompt
+    assert notice in prompt
+    # codex round 16: named by the role's system prompt, not required, it is cut the same way (the spec said whole)
+    by_role = render_prompt(
+        AgentInput("r", "g", "a", "read `notes`", [{"from": "u", "content": "go"}], {"notes": notes}, [], False)
+    )
+    assert "TAIL" not in by_role and notice in by_role
