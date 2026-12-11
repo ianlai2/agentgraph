@@ -88,9 +88,14 @@ A runner MAY declare the artifacts (and JSON fields) it needs. The orchestrator 
 - **THEN** the message is dead after one attempt with the reason, the run's call count stays 0, no run record is written, and the run ends `dead_lettered`, naming the verifier
 
 #### Scenario: A role sees in full the artifacts its prompt names
-- **GIVEN** an agent whose system prompt names artifacts as `handoff` and `verdict`, and a board with those and others
+- **GIVEN** an agent whose system prompt names artifacts as `handoff` and `verdict`, each shorter than the prompt's inline limit, and a board with those and others
 - **WHEN** its prompt is rendered for a message that names none of them
 - **THEN** `handoff` and `verdict` are inlined in full, and the other artifacts appear only in the index
+
+#### Scenario: A named artifact past the inline limit is cut with a notice
+- **GIVEN** an artifact longer than the prompt's inline limit, which a message or the agent's system prompt names and its node does not require
+- **WHEN** the prompt is rendered
+- **THEN** the artifact is inlined up to the limit, followed by a notice of its size and sha256 that says a node requiring it sees it whole
 
 #### Scenario: A required artifact reaches its node whole
 - **GIVEN** a node that requires an artifact longer than the prompt's inline limit, named in none of its messages

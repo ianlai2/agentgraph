@@ -240,6 +240,77 @@ def real_time_calls(tests: Path) -> dict[str, dict[str, int]]:
     return {k: dict(sorted(v.items())) for k, v in found.items()}
 
 
+LIMIT_BUILDERS = ("Limits", "fast_limits", "make_orc")  # the ways a test builds a run's limits
+
+
+def real_clock_runs(tests: Path) -> dict[str, int]:
+    """Per file under `tests`, the calls that reach a run on the real clock:
+    - a call that builds a run's limits (LIMIT_BUILDERS) naming no `clock`; one that passes `**` on is its
+      caller's, so it is counted where the call names no clock;
+    - an `Orchestrator(...)` given no limits;
+    - a call of a test helper that makes either, at any depth, defined in the file or imported by name from
+      another file under `tests`.
+    What no rule over tests can see: product code that reads the clock itself, whatever clock its run was
+    given (a lock's wait, a process poll), and a helper reached other than by its name (a fixture passed
+    around, `getattr`, a lambda)."""
+    import ast
+
+    trees = {f: ast.parse(f.read_text(encoding="utf-8")) for f in sorted(tests.rglob("*.py"))}
+    by_module = {".".join(f.relative_to(tests.parent).with_suffix("").parts): f for f in trees}
+    defs = {
+        f: {n.name for n in t.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))} for f, t in trees.items()
+    }
+    imported: dict[Path, dict[str, tuple[Path, str]]] = {f: {} for f in trees}
+    for f, t in trees.items():
+        for n in ast.walk(t):
+            if isinstance(n, ast.ImportFrom) and n.module in by_module:
+                imported[f].update({a.asname or a.name: (by_module[n.module], a.name) for a in n.names})
+
+    def callee(f: Path, call: ast.Call) -> tuple[Path, str] | None:
+        if not isinstance(call.func, ast.Name):
+            return None
+        return (f, call.func.id) if call.func.id in defs[f] else imported[f].get(call.func.id)
+
+    passers: set[tuple[Path, str]] = set()  # helpers that pass `**` on to a builder: builders themselves
+
+    def builder(f: Path, call: ast.Call) -> bool:
+        return isinstance(call.func, ast.Name) and call.func.id in LIMIT_BUILDERS or callee(f, call) in passers
+
+    def builds(f: Path, call: ast.Call) -> bool:
+        named = {k.arg for k in call.keywords}
+        if None in named:  # `**kw`: passed on, so the caller's call is the one counted
+            return False
+        if builder(f, call):
+            return "clock" not in named
+        is_orc = isinstance(call.func, ast.Name) and call.func.id == "Orchestrator"
+        return is_orc and len(call.args) < 3 and "limits" not in named
+
+    def passes_on(f: Path, call: ast.Call) -> bool:
+        return builder(f, call) and None in {k.arg for k in call.keywords}
+
+    helpers: set[tuple[Path, str]] = set()
+
+    def reaching(f: Path, node: ast.AST) -> list[ast.Call]:
+        return [c for c in ast.walk(node) if isinstance(c, ast.Call) and (builds(f, c) or callee(f, c) in helpers)]
+
+    grew = True
+    while grew:  # a helper that calls one, or passes `**` on to a builder, is one too, at any depth
+        grew = False
+        for f, t in trees.items():
+            for d in t.body:
+                if not isinstance(d, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    continue
+                calls = [c for c in ast.walk(d) if isinstance(c, ast.Call)]
+                if (f, d.name) not in passers and any(passes_on(f, c) for c in calls):
+                    passers.add((f, d.name))
+                    grew = True
+                if (f, d.name) not in helpers and reaching(f, d):
+                    helpers.add((f, d.name))
+                    grew = True
+    found = {f.relative_to(tests.parent).as_posix(): len(reaching(f, t)) for f, t in trees.items()}
+    return {k: v for k, v in found.items() if v}
+
+
 # C41's original steal, before its fix: wait a fixed 0.2 s and hope the worker holds the lease by then.
 C41_STEAL = """
 
@@ -287,6 +358,77 @@ def test_a_string_join_is_not_a_wait_but_a_thread_join_is(tmp_path):
     f.parent.mkdir()
     f.write_text('def f(t, lines):\n    "\\n".join(lines)\n    ", ".join(lines)\n    t.join(5)\n')
     assert real_time_calls(tmp_path / "tests")["tests/test_joins.py"] == {"timed-wait": 1}
+
+
+# Where a test reaches a run on the real clock, per file: the run's leases, polls, stall and retries then
+# follow a loaded runner's real time (G9: the gate-reads tests at 7c3d147). Each count is a reviewed budget
+# that only goes down, like REAL_TIME; `tests/repo/test_wait_budget.py` fails a PR that raises one.
+REAL_CLOCK_RUNS: dict[str, int] = {
+    "tests/cli/test_commands.py": 2,
+    "tests/core/test_budgets.py": 14,
+    "tests/core/test_control.py": 4,
+    "tests/core/test_edges.py": 5,
+    "tests/core/test_final_gate.py": 14,
+    "tests/core/test_gate_isolation.py": 3,
+    "tests/core/test_human_gate.py": 1,
+    "tests/core/test_idempotency.py": 2,
+    "tests/core/test_preconditions.py": 9,
+    "tests/core/test_reserved_artifacts.py": 2,
+    "tests/core/test_retry.py": 4,
+    "tests/core/test_run_ends.py": 7,
+    "tests/core/test_run_records.py": 7,
+    "tests/core/test_stall.py": 1,
+    "tests/core/test_vendor_gate.py": 7,
+    "tests/runners/test_contract.py": 1,
+    "tests/runners/test_env.py": 1,
+    "tests/runners/test_handoff.py": 6,
+    "tests/runners/test_job.py": 3,
+    "tests/runners/test_permissions.py": 16,
+    "tests/runners/test_vendor_from_model.py": 4,
+    "tests/test_console_api.py": 1,
+    "tests/test_demo_scripted.py": 2,
+}
+
+
+def test_tests_reach_a_run_on_the_real_clock_only_within_their_budget():
+    assert real_clock_runs(GRAPH / "tests") == REAL_CLOCK_RUNS, "a test drives a run on the real clock: pass a clock"
+
+
+GATE_READS_AT_7C3D147 = ", clock=StepClock()"  # what G9 added to each of the two runs in test_gate_reads.py
+
+HELPER_BYPASSES = {
+    # a helper imported from another test file, two calls deep
+    "from tests.helpers import go\n\n\ndef test_x():\n    go()\n": 1,
+    # a fixture-made run with no clock, and an orchestrator given no limits at all
+    "def test_x(make_orc):\n    make_orc([])\n": 1,
+    "from agentgraph.core import Orchestrator\n\n\ndef test_x():\n    Orchestrator([], 'm.db')\n": 1,
+    # limits passed on with `**` are the caller's: counted where the call names no clock
+    "from tests.core.conftest import fast_limits\n\n\ndef mk(**kw):\n    return fast_limits(**kw)\n\n\n"
+    "def test_x():\n    mk()\n    mk(clock=lambda: 0.0)\n": 1,
+}
+HELPERS = "from tests.core.conftest import fast_limits\n\n\ndef build():\n    return fast_limits()\n\n\ndef go():\n    build()\n"
+
+
+def test_the_real_clock_rule_fails_on_the_gate_reads_tests_as_they_were_at_7c3d147(tmp_path):
+    """G9, steering after codex round 16: the gate-reads tests waited on 30 s of real time and the rule
+    above let them. It counts the calls that read or wait on the clock where they are written: the tests
+    called `drive`, a helper in `tests/core/conftest.py` whose one timed wait is budgeted there, on limits
+    built with no clock, so the run's own waiting happened in product code and no line of the file waited.
+    Put back as it was at 7c3d147, the file reaches two runs on the real clock, over its budget of none;
+    so does each way of reaching one through a helper."""
+    reads = (GRAPH / "tests" / "test_gate_reads.py").read_text(encoding="utf-8")
+    assert reads.count(GATE_READS_AT_7C3D147) == 2
+    copy = tmp_path / "tests" / "test_gate_reads.py"
+    copy.parent.mkdir()
+    copy.write_text(reads.replace(GATE_READS_AT_7C3D147, ""), encoding="utf-8")
+    assert real_clock_runs(tmp_path / "tests")["tests/test_gate_reads.py"] > REAL_CLOCK_RUNS.get(
+        "tests/test_gate_reads.py", 0
+    )
+    (tmp_path / "tests" / "helpers.py").write_text(HELPERS, encoding="utf-8")
+    for i, (source, n) in enumerate(HELPER_BYPASSES.items()):
+        f = tmp_path / "tests" / f"test_bypass_{i}.py"
+        f.write_text(source, encoding="utf-8")
+        assert real_clock_runs(tmp_path / "tests").get(f"tests/test_bypass_{i}.py") == n, source
 
 
 def _type_checks(check_sh: str) -> set[str]:
