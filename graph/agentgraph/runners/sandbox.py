@@ -13,6 +13,7 @@ import platform
 import secrets
 import shutil
 import subprocess
+import sys
 import tempfile
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -337,6 +338,7 @@ def base_file(repo: Path, ref: str, path: str) -> bytes:
 
 
 GATE_BACKENDS = ("host", "podman")
+IMAGE_PYTHON = "python"  # the image's interpreter, by name: on its PATH, after the cache's venv
 
 
 @dataclass(frozen=True)
@@ -361,7 +363,13 @@ class GateChoice:
         """A sandbox of its own for each gate or job."""
         return PodmanSandbox(cache=self.cache) if self.backend == "podman" else HostSandbox()
 
-    def probe(self) -> Callable[[GateSandbox, Path], Any] | None:
+    def interpreter(self) -> str:
+        """The Python a gate command names (codex review of b19356b, row 2): the image's `python`, found on the
+        image's PATH (the cache's venv first), for podman; this interpreter's own path for the host. The host's
+        path does not exist in the image."""
+        return IMAGE_PYTHON if self.backend == "podman" else sys.executable
+
+    def probe(self) -> Callable[[GateSandbox, Path, Callable[[], bool]], Any] | None:
         """The kernel probe for this backend: the package's whole probe for podman (D2), none for the host."""
         if self.backend != "podman":
             return None

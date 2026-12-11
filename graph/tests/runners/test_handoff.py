@@ -37,6 +37,9 @@ def git(repo: Path, *args: str) -> str:
     return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=True).stdout.strip()
 
 
+GRAPH = Path(__file__).resolve().parents[2]  # this test's own tree: a snapshot's, under a mutant
+
+
 @pytest.fixture
 def repo(tmp_path):
     r = tmp_path / "repo"
@@ -706,7 +709,7 @@ def test_on_a_kernel_no_clean_probe_covered_the_probe_runs_first_in_the_same_job
         return orchestrator.gate_isolated(m["gate_isolation"], m["gate_kernel"], m["gate_kernel_probe"]), m
 
     def probe(verdict):
-        def run(box, root):
+        def run(box, root, cancelled):
             box.calls.append("probe")
             if verdict is None:
                 raise RuntimeError("the probe broke")
@@ -754,7 +757,7 @@ def test_a_kernel_probe_that_reached_a_canary_stops_the_test_command(repo, monke
     state = repo.parent / "state"
     roots = []
 
-    def probe(box, root):
+    def probe(box, root, cancelled):
         box.calls.append("probe")
         roots.append((root, root.is_dir() and not any(root.iterdir())))
         (root / "planted").write_text("x")
@@ -814,7 +817,7 @@ def test_gate_facts_is_the_one_writer_of_a_gates_isolation_facts(repo, monkeypat
     monkeypatch.setattr(orchestrator, "ISOLATED_GATES", frozenset({entry}))
 
     def probe(answer):
-        return lambda box, root: Verdict(*answer)
+        return lambda box, root, cancelled: Verdict(*answer)
 
     key = entry.key
     assert gate_facts(_KernelBox("seen"), repo, probe(("fail", ["read:token"], []))) == {
@@ -841,42 +844,42 @@ def test_gate_facts_is_the_one_writer_of_a_gates_isolation_facts(repo, monkeypat
     written = {"gate_isolation": "w", "gate_kernel": "k", "gate_kernel_probe": "clean", "gate_probe_reached": None}
     calls = []
 
-    def spy(sandbox, checkout, probe):
-        calls.append((sandbox, probe))
+    def spy(sandbox, checkout, probe, cancelled):
+        calls.append((sandbox, probe, cancelled))
         return dict(written)
 
     monkeypatch.setattr(handoff, "gate_facts", spy)
     box, wired = _KernelBox("unseen"), probe(("clean", [], []))
     sha = git(repo, "rev-parse", "HEAD")
     state = str(repo.parent / "state")
+    ctx = RunContext("r1", "ver", 1, str(repo), state_dir=state)
     res = VerifierHandoff(Inner(), ["true"], change_id="main", sandbox=box, kernel_probe=wired).run(
-        inp({HANDOFF: json.dumps({"branch": "main", "sha": sha})}),
-        RunContext("r1", "ver", 1, str(repo), state_dir=state),
+        inp({HANDOFF: json.dumps({"branch": "main", "sha": sha})}), ctx
     )
-    assert calls == [(box, wired)]
+    assert calls == [(box, wired, ctx.cancelled)]  # the probe stops with the run (codex review of b19356b, row 1)
     assert {k: res.meta[k] for k in written} == written
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the kernel probe is for POSIX backends")
-def test_the_kernel_probe_comes_from_the_trusted_package_never_a_planted_copy(repo, tmp_path, monkeypatch):
-    """Gate wiring 2.6, D2a: a checkout under test and an implementer's worktree that each carry an
-    `agentgraph` whose probe reports clean (and a `gate_facts` that writes isolation) change nothing. The
-    orchestrator, run from the worktree with it on PYTHONPATH, imports the probe from its own package, and
-    the probe's child, started with `-I` in a fresh root, does too: on today's host gate it reaches canaries,
-    so the test command never runs."""
+def test_the_kernel_probe_comes_from_the_trusted_package_never_a_planted_copy(repo, tmp_path):
+    """Gate wiring 2.6, D2a, and codex's review of b19356b, row 4: a checkout under test and an implementer's
+    worktree that each carry an `agentgraph` whose probe reports clean (and a `gate_facts` that writes
+    isolation) change nothing. A fresh orchestrator process, started as the `graph` entry point starts (a
+    script outside any checkout) with its working directory in the planted worktree and a PYTHONPATH naming
+    it in the environment its children inherit, imports the probe from its own package, and so does the
+    probe's child, started with `-I` in a fresh root: on today's host gate it reaches canaries, so the test
+    command never runs. (A planted package first on the operator's own import path replaces agentgraph in
+    any Python process; no code in the package can refuse that, and no agent can set it.)"""
     import platform
 
-    from agentgraph.core import orchestrator
-    from agentgraph.core.orchestrator import GATE_PROBE_FAILED, GateEntry
-    from agentgraph.runners import kernel_probe
-    from agentgraph.runners.sandbox import HostSandbox
+    from agentgraph.core.orchestrator import GATE_PROBE_FAILED
 
     key = " | ".join(("host", "", platform.system(), "", ""))
     fake = (
         "import json, sys\n"
         f"print(json.dumps({{'identity': {key!r}}}), file=sys.stderr)\n"
         "print(json.dumps({'result': 'clean', 'reached': [], 'why': [], 'kernel': ''}))\n"
-        "def run(sandbox, root):\n    raise SystemExit('the planted probe ran')\n"
+        "def run(*a, **kw):\n    raise SystemExit('the planted probe ran')\n"
     )
     facts = "def gate_facts(*a, **kw):\n    return {'gate_isolation': 'planted', 'gate_kernel_probe': 'clean'}\n"
 
@@ -893,10 +896,103 @@ def test_the_kernel_probe_comes_from_the_trusted_package_never_a_planted_copy(re
     git(repo, "commit", "-qm", "a planted probe")
     worktree = tmp_path / "impl"
     plant(worktree)
-    monkeypatch.chdir(worktree)
-    monkeypatch.setenv("PYTHONPATH", str(worktree))
+    sha = git(repo, "rev-parse", "HEAD")
+    start = tmp_path / "bin" / "start.py"  # as a console script: its own folder first on the path, not the cwd
+    start.parent.mkdir()
+    start.write_text(
+        "import json, os, platform, sys\n"
+        "sys.path.insert(0, sys.argv[5])  # the package as installed: this test's own tree\n"
+        "from agentgraph.core import AgentInput, RunContext, RunResult, orchestrator\n"
+        "from agentgraph.core.orchestrator import GateEntry\n"
+        "from agentgraph.runners import handoff, kernel_probe\n"
+        "from agentgraph.runners.sandbox import HostSandbox\n"
+        "repo, worktree, sha, state = sys.argv[1:5]\n"
+        "os.environ['PYTHONPATH'] = worktree  # what every child of this process inherits\n"
+        "orchestrator.ISOLATED_GATES = frozenset(\n"
+        "    {GateEntry('host', '', platform.system(), '', '', 'p', '1', '0' * 40, kernels=())})\n"
+        "class Host(HostSandbox):  # today's host gate, recording whether the test command ran\n"
+        "    calls = []\n"
+        "    def run(self, *a, **kw):\n"
+        "        self.calls.append('gate')\n"
+        "        return super().run(*a, **kw)\n"
+        "class Inner:\n"
+        "    name, vendor, permission = 'inner-cli', 'acme', 'read-only'\n"
+        "    unprobed = runs_agent_code = False\n"
+        "    def run(self, inp, ctx):\n"
+        "        return RunResult({'notes': 'ok'}, {})\n"
+        "box = Host()\n"
+        "v = handoff.VerifierHandoff(Inner(), ['true'], change_id='main', sandbox=box,\n"
+        "                            kernel_probe=kernel_probe.run)\n"
+        "inp = AgentInput('r1', 'goal', 'a', 'sys', [], {handoff.HANDOFF: json.dumps({'branch': 'main', 'sha': sha})},\n"
+        "                 [], False)\n"
+        "res = v.run(inp, RunContext('r1', 'ver', 1, repo, state_dir=state))\n"
+        "print(json.dumps({'modules': [kernel_probe.__file__, handoff.__file__], 'meta': res.meta,\n"
+        "                  'calls': box.calls}))\n"
+    )
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PYTHON")}
+    out = subprocess.run(
+        [sys.executable, str(start), str(repo), str(worktree), sha, str(tmp_path / "state"), str(GRAPH)],
+        cwd=worktree,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert out.returncode == 0, out.stderr[-2000:]
+    said = json.loads(out.stdout.splitlines()[-1])
+    for module in said["modules"]:
+        assert worktree.resolve() not in Path(module).resolve().parents, module
+        assert repo.resolve() not in Path(module).resolve().parents, module
+    meta = said["meta"]
+    assert (meta["gate_kernel_probe"], meta["gate_result"]) == ("fail", GATE_PROBE_FAILED), meta
+    assert said["calls"] == [], "the test command ran"
+
+
+def test_the_verifier_is_told_that_whether_the_gate_is_isolated_is_not_a_ground_to_fail(repo):
+    """The owner's rule, relayed by steering after codex's review of b19356b: the verifier agent judges the
+    change only; whether the gate is isolated is reported by the gate and is not a ground to fail the change.
+    The orchestrator's note to the verifier says so whatever its gate did."""
+    sha = git(repo, "rev-parse", "HEAD")
+    notes = []
+
+    class Spy(Inner):
+        def run(self, inp, ctx):
+            notes.append(inp.inbox[0]["content"])
+            return super().run(inp, ctx)
+
+    for command in (["true"], None):
+        VerifierHandoff(Spy(), test_command=command, change_id="main", sandbox=_Box(False)).run(
+            inp({HANDOFF: json.dumps({"branch": "main", "sha": sha})}),
+            RunContext("r1", "ver", 1, str(repo), state_dir=str(repo.parent / "state")),
+        )
+    rule = (
+        "Judge the change only: whether the gate is isolated is reported by the gate and is not a ground to fail"
+        " the change."
+    )
+    assert len(notes) == 2 and all(rule in note for note in notes), notes
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the kernel probe is for POSIX backends")
+def test_a_cancelled_run_or_a_lost_lease_stops_the_kernel_probe_and_leaves_no_descendant(repo, tmp_path, monkeypatch):
+    """Codex review of b19356b, row 1: the probe ran under a blocking `subprocess.run`, so a cancelled run or a
+    lost lease left it running, and its timeout killed only its child. The gate now hands the probe the run's
+    cancellation and the probe runs as a managed process tree: a cancel, or a heartbeat that loses the lease,
+    kills the probe and every descendant, and the test command never starts. The probe's child here is a fake
+    that starts a grandchild and never exits."""
+    import platform
+    import sqlite3
+
+    from agentgraph.core import Orchestrator, orchestrator
+    from agentgraph.core.orchestrator import GateEntry
+    from agentgraph.runners import kernel_probe, procs
+    from agentgraph.runners.sandbox import HostSandbox
+    from tests.core.conftest import Beats, StepClock, drive, fast_limits
+    from tests.runners.test_procs import FAKES, wait_gone
+
     entry = GateEntry("host", "", platform.system(), "", "", "p", "1", "0" * 40, kernels=())
-    monkeypatch.setattr(orchestrator, "ISOLATED_GATES", frozenset({entry}))
+    monkeypatch.setattr(orchestrator, "ISOLATED_GATES", frozenset({entry}))  # every release unseen: it probes
+    monkeypatch.setattr(kernel_probe, "TIMEOUT", 10.0)  # bounds a mutant that never sees the cancel
+    ended = []
 
     class Host(HostSandbox):  # today's host gate, recording whether the test command ran
         def __init__(self):
@@ -906,12 +1002,86 @@ def test_the_kernel_probe_comes_from_the_trusted_package_never_a_planted_copy(re
             self.calls.append("gate")
             return super().run(*a, **kw)
 
-    box = Host()
+    def probe_tree(pidfile: Path, on_start, after=lambda: None):
+        """The probe's tree, with the fake as its child; `on_start` runs once the grandchild exists."""
+
+        def tree(argv, **kw):
+            given = kw["cancelled"]
+
+            def cancelled() -> bool:
+                if pidfile.exists() and pidfile.read_text().strip():
+                    on_start()
+                return given()
+
+            res = procs.run_tree(
+                [sys.executable, str(FAKES / "spawner.py"), str(pidfile)], **{**kw, "cancelled": cancelled}
+            )
+            ended.append(res)
+            after()
+            return res
+
+        return tree
+
+    def grandchild(pidfile: Path) -> int:
+        return int(pidfile.read_text().split()[0])
+
+    # A cancelled run: the cancel is the run's own event, set once the probe's grandchild exists
     sha = git(repo, "rev-parse", "HEAD")
+    ctx = RunContext("r1", "ver", 1, str(repo), state_dir=str(tmp_path / "state"))
+    pids = tmp_path / "cancelled"
+    monkeypatch.setattr(kernel_probe, "run_tree", probe_tree(pids, ctx.cancel.set))
+    box = Host()
     res = VerifierHandoff(Inner(), ["true"], change_id="main", sandbox=box, kernel_probe=kernel_probe.run).run(
-        inp({HANDOFF: json.dumps({"branch": "main", "sha": sha})}),
-        RunContext("r1", "ver", 1, str(repo), state_dir=str(tmp_path / "state")),
+        inp({HANDOFF: json.dumps({"branch": "main", "sha": sha})}), ctx
     )
-    assert worktree.resolve() not in Path(kernel_probe.__file__).resolve().parents
-    assert (res.meta["gate_kernel_probe"], res.meta["gate_result"]) == ("fail", GATE_PROBE_FAILED), res.meta
-    assert box.calls == [], "the test command ran"
+    assert ended[-1].cancelled and not ended[-1].timed_out, ended
+    assert res.meta["gate_kernel_probe"] == "inconclusive" and res.meta["gate_result"] != "pass", res.meta
+    assert box.calls == [], "the test command ran in a cancelled run"
+    assert wait_gone(grandchild(pids)), "the probe's grandchild survived the cancel"
+
+    # A lost lease: every renewal fails once the probe's grandchild exists, so the heartbeat cancels the call
+    clock, lost, pids = StepClock(), threading.Event(), tmp_path / "lease"
+
+    def time_runs() -> None:  # decided: from here time runs, so the lost lease dead-letters and the run ends
+        clock.tick = 1000.0
+
+    monkeypatch.setattr(kernel_probe, "run_tree", probe_tree(pids, lost.set, time_runs))
+
+    class Checker(Inner):
+        vendor = "other"  # the vendor gate: a different vendor from the implementer
+
+    box = Host()
+    write = Inner(lambda wd: (wd / "model.py").write_text("W = 2\n"), {"send": [{"to": "verifier", "content": "x"}]})
+    implementer = ImplementerHandoff(write, "feat")
+    verifier = VerifierHandoff(
+        Checker(action={"artifacts": [{"key": VERDICT, "content": "pass: W is 2"}], "final": "verified"}),
+        test_command=["true"],
+        change_id="feat",
+        sandbox=box,
+        kernel_probe=kernel_probe.run,
+    )
+    nodes = [
+        Node("implementer", implementer, "", ["verifier"], workdir=str(repo), permission="edit"),
+        Node("verifier", verifier, "", can_finish=True, workdir=str(repo)),
+    ]
+    (tmp_path / "db").mkdir()
+    limits = fast_limits(allow_full=True, lease_seconds=120.0, max_attempts=1, clock=clock, sleep=Beats(clock))
+    orc = Orchestrator(nodes, str(tmp_path / "db" / "m.db"), limits)
+    real = orc._renew
+
+    def renew(run_id, fence):
+        if lost.is_set():
+            raise sqlite3.OperationalError("database is locked")
+        return real(run_id, fence)
+
+    orc._renew = renew
+    try:
+        row = drive(orc, "make W 2", "implementer", timeout=30)
+        outcome = orc.records.db.execute("SELECT outcome FROM run_records WHERE agent='verifier'").fetchone()
+        assert outcome is not None and outcome["outcome"] == "lease_lost", dict(row)
+        assert row["status"] not in ("done", "accepted", "awaiting_acceptance"), dict(row)
+    finally:
+        orc.close()
+    assert ended[-1].cancelled and not ended[-1].timed_out, ended
+    assert box.calls == [], "the test command ran after the lease was lost"
+    assert wait_gone(grandchild(pids)), "the probe's grandchild survived the lost lease"

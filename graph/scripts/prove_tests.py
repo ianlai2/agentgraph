@@ -1846,13 +1846,13 @@ MUTANTS += [
         [
             (
                 HANDOFF_,
-                "        facts = gate_facts(self.sandbox, path, self.kernel_probe)\n",
+                "        facts = gate_facts(self.sandbox, path, self.kernel_probe, ctx.cancelled)\n",
                 '        facts = {"gate_kernel_probe": None}\n',
             ),
             (
                 HANDOFF_,
                 "cancelled=ctx.cancelled)\n        code = ",
-                "cancelled=ctx.cancelled)\n        facts = gate_facts(self.sandbox, path, self.kernel_probe)\n        code = ",
+                "cancelled=ctx.cancelled)\n        facts = gate_facts(self.sandbox, path, self.kernel_probe, ctx.cancelled)\n        code = ",
             ),
         ],
     ),
@@ -2056,8 +2056,8 @@ MUTANTS += [
         [
             (
                 HANDOFF_,
-                "        facts = gate_facts(self.sandbox, path, self.kernel_probe)\n",
-                "        facts = gate_facts(self.sandbox, path, self.kernel_probe)\n"
+                "        facts = gate_facts(self.sandbox, path, self.kernel_probe, ctx.cancelled)\n",
+                "        facts = gate_facts(self.sandbox, path, self.kernel_probe, ctx.cancelled)\n"
                 '        facts["gate_kernel"] = self.sandbox.identity().kernel\n',
             )
         ],
@@ -2077,6 +2077,132 @@ MUTANTS += [
         "the-gate-runs-a-planted-probe",
         "tests/runners/test_handoff.py::test_the_kernel_probe_comes_from_the_trusted_package_never_a_planted_copy",
         [(GATE_PROBE, '    argv = [sys.executable, "-I", "-m", MODULE,', '    argv = [sys.executable, "-m", MODULE,')],
+    ),
+    Mutant(  # codex on b19356b, row 1: the probe never sees the run's cancel
+        "the-probe-ignores-the-runs-cancel",
+        "tests/runners/test_gate_probe.py::test_a_cancelled_probe_stops_its_whole_tree_and_is_never_clean",
+        [
+            (GATE_PROBE, "cancelled=cancelled or (lambda: False))", "cancelled=lambda: False)"),
+        ],
+    ),
+    Mutant(  # row 1: the gate does not hand the probe the run's cancel
+        "the-gate-keeps-the-runs-cancel-from-the-probe",
+        "tests/runners/test_handoff.py::test_a_cancelled_run_or_a_lost_lease_stops_the_kernel_probe_and_leaves_no_descendant",
+        [
+            (
+                HANDOFF_,
+                "gate_facts(self.sandbox, path, self.kernel_probe, ctx.cancelled)",
+                "gate_facts(self.sandbox, path, self.kernel_probe)",
+            ),
+        ],
+    ),
+    Mutant(  # row 1: gate_facts drops the cancel it was given
+        "gate-facts-drops-the-runs-cancel",
+        "tests/runners/test_handoff.py::test_a_cancelled_run_or_a_lost_lease_stops_the_kernel_probe_and_leaves_no_descendant",
+        [
+            (HANDOFF_, "_probe_kernel(sandbox, probe, cancelled)", "_probe_kernel(sandbox, probe, lambda: False)"),
+        ],
+    ),
+    Mutant(  # row 1: a cancelled run still runs its test command
+        "a-cancelled-run-still-runs-the-test-command",
+        "tests/runners/test_handoff.py::test_a_cancelled_run_or_a_lost_lease_stops_the_kernel_probe_and_leaves_no_descendant",
+        [
+            (
+                HANDOFF_,
+                '        if ctx.cancelled():  # a cancel or a lost lease during the probe: nothing more runs\n            return "fail", "not run", "not run (the run was cancelled)", facts\n',
+                "",
+            ),
+        ],
+    ),
+    Mutant(  # row 1: a cancelled probe is read as an answer
+        "a-cancelled-probe-is-read-as-an-answer",
+        "tests/runners/test_gate_probe.py::test_the_probe_is_clean_only_when_its_child_exits_0_and_names_nothing_it_reached",
+        [
+            (
+                GATE_PROBE,
+                '    if r.cancelled:\n        return Verdict("inconclusive", [], ["the probe was cancelled"])\n',
+                "",
+            ),
+        ],
+    ),
+    Mutant(  # row 1: a probe that ran out of time is read as an answer
+        "a-timed-out-probe-is-read-as-an-answer",
+        "tests/runners/test_gate_probe.py::test_the_probe_is_clean_only_when_its_child_exits_0_and_names_nothing_it_reached",
+        [
+            (
+                GATE_PROBE,
+                '    if r.timed_out:\n        return Verdict("inconclusive", [], [f"the probe ran past {TIMEOUT:.0f} s"])\n',
+                "",
+            ),
+        ],
+    ),
+    Mutant(  # row 3: an answer cut short counts
+        "a-probe-answer-cut-short-counts",
+        "tests/runners/test_gate_probe.py::test_the_probe_is_clean_only_when_its_child_exits_0_and_names_nothing_it_reached",
+        [
+            (
+                GATE_PROBE,
+                "        r.truncated  # its answer cut short, or killed for writing too much\n        or r.overflowed\n        or not",
+                "        not",
+            ),
+        ],
+    ),
+    Mutant(  # row 3: clean with a canary reached is clean
+        "a-clean-answer-that-reached-a-canary-is-clean",
+        "tests/runners/test_gate_probe.py::test_the_probe_is_clean_only_when_its_child_exits_0_and_names_nothing_it_reached",
+        [
+            (GATE_PROBE, "(r.returncode != 0 or verdict.reached or verdict.why)", "(r.returncode != 0 or verdict.why)"),
+        ],
+    ),
+    Mutant(  # row 3: clean with a reason is clean
+        "a-clean-answer-with-a-reason-is-clean",
+        "tests/runners/test_gate_probe.py::test_the_probe_is_clean_only_when_its_child_exits_0_and_names_nothing_it_reached",
+        [
+            (
+                GATE_PROBE,
+                "(r.returncode != 0 or verdict.reached or verdict.why)",
+                "(r.returncode != 0 or verdict.reached)",
+            ),
+        ],
+    ),
+    Mutant(  # row 3: clean from a child that did not exit 0 is clean
+        "a-clean-answer-that-exited-non-zero-is-clean",
+        "tests/runners/test_gate_probe.py::test_the_probe_is_clean_only_when_its_child_exits_0_and_names_nothing_it_reached",
+        [
+            (GATE_PROBE, "(r.returncode != 0 or verdict.reached or verdict.why)", "(verdict.reached or verdict.why)"),
+        ],
+    ),
+    Mutant(  # row 2: the toy's podman gate names the host's Python
+        "the-toy-podman-gate-names-the-hosts-python",
+        "tests/runners/test_toy_graph.py::test_a_podman_gate_command_names_the_images_interpreter_never_the_hosts",
+        [
+            (TOY, '[gate.interpreter(), "-m", "unittest"]', '[sys.executable, "-m", "unittest"]'),
+        ],
+    ),
+    Mutant(  # row 2: the dogfood podman gate names the host's Python
+        "the-dogfood-podman-gate-names-the-hosts-python",
+        "tests/runners/test_toy_graph.py::test_a_podman_gate_command_names_the_images_interpreter_never_the_hosts",
+        [
+            ("agentgraph/examples/dogfood_graph.py", "gate_argv(gate.interpreter())", "gate_argv()"),
+        ],
+    ),
+    Mutant(  # row 2: the gate choice names the host's Python for the image
+        "the-gate-choice-names-the-hosts-python-for-the-image",
+        "tests/runners/test_toy_graph.py::test_a_podman_gate_command_names_the_images_interpreter_never_the_hosts",
+        [
+            (SANDBOX_, 'return IMAGE_PYTHON if self.backend == "podman" else sys.executable', "return sys.executable"),
+        ],
+    ),
+    Mutant(  # the owner's rule: the verifier is not told isolation is not its to judge
+        "the-verifier-is-not-told-isolation-is-not-its-to-judge",
+        "tests/runners/test_handoff.py::test_the_verifier_is_told_that_whether_the_gate_is_isolated_is_not_a_ground_to_fail",
+        [
+            (
+                HANDOFF_,
+                'checked out in your workdir.{said} {JUDGE_THE_CHANGE_ONLY}",',
+                'checked out in your workdir.{said}",',
+            ),
+        ],
     ),
     Mutant(  # gate wiring 2.8: an operator's extra allowlist passes the gate backend to a child
         "the-gate-backend-reaches-a-child",
@@ -2115,7 +2241,7 @@ MUTANTS += [
                 GATE_PROBE,
                 "    from agentgraph.runners.sandbox import HostSandbox, PodmanSandbox\n\n    if isinstance(sandbox, PodmanSandbox):",
                 "    from agentgraph.runners.sandbox import HostSandbox, PodmanSandbox\n\n"
-                "    if spawn is subprocess.run and isinstance(sandbox, HostSandbox):\n"
+                "    if spawn is None and isinstance(sandbox, HostSandbox):\n"
                 "        return probe(todays_gate, root)\n"
                 "    if isinstance(sandbox, PodmanSandbox):",
             )

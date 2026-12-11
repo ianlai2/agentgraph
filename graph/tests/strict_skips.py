@@ -41,7 +41,14 @@ EXPECTED: dict[str, set[str]] = {
         "win32"
     },
     "tests/runners/test_gate_probe.py::test_the_script_runs_the_packages_probe": {"win32"},
+    "tests/runners/test_gate_probe.py::test_a_cancelled_probe_stops_its_whole_tree_and_is_never_clean": {"win32"},
+    "tests/runners/test_gate_probe.py::test_the_probe_is_clean_only_when_its_child_exits_0_and_names_nothing_it_reached": {
+        "win32"
+    },
     "tests/runners/test_handoff.py::test_the_kernel_probe_comes_from_the_trusted_package_never_a_planted_copy": {
+        "win32"
+    },
+    "tests/runners/test_handoff.py::test_a_cancelled_run_or_a_lost_lease_stops_the_kernel_probe_and_leaves_no_descendant": {
         "win32"
     },
     "tests/runners/test_gate_probe.py::test_the_gate_runs_the_whole_probe_in_a_child_of_the_trusted_package": {"win32"},

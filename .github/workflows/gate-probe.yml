@@ -80,6 +80,32 @@ jobs:
           uv run -q python -c "import sys; from pathlib import Path; from agentgraph.runners.kernel_probe import run; from agentgraph.runners.sandbox import PodmanSandbox; v = run(PodmanSandbox(), Path(sys.argv[1])); print('the gate s probe:', v.result, '; reached:', ', '.join(v.reached) or 'none', '; inconclusive because:', '; '.join(v.why) or 'n/a')" "$root" | tee probe-run.txt | tee -a "$GITHUB_STEP_SUMMARY"
           echo "- seconds for one whole probe as the gate runs it: $(( $(date +%s) - start ))" | tee -a "$GITHUB_STEP_SUMMARY"
           grep -q "probe: clean ;" probe-run.txt
+      - name: the toy graph's own gate command in the podman gate (expected to run)
+        working-directory: graph
+        run: |
+          # Codex review of b19356b, row 2: the command the bundled toy graph builds for a podman gate, run in the
+          # image. A passing and a failing test tell its interpreter ran (a missing one would exit 127).
+          uv run -q python - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import tempfile
+          from pathlib import Path
+          from agentgraph.examples import toy_ml_graph
+          from agentgraph.runners.handoff import VerifierHandoff
+          from agentgraph.runners.sandbox import GateChoice
+          from agentgraph.runners.scripted import ScriptedRunner
+          def make(agent, permission):
+              return ScriptedRunner(lambda i: {"final": "done"}, latency=(0, 0))
+          nodes = toy_ml_graph.build(make, gate=GateChoice("podman"))
+          (v,) = [n.runner for n in nodes if isinstance(n.runner, VerifierHandoff)]
+          nl, codes = chr(10), {}
+          for name, body in (("passing", "pass"), ("failing", "self.fail('planted')")):
+              work = Path(tempfile.mkdtemp())
+              lines = ["import unittest", "", "class T(unittest.TestCase):", "    def test_it(self):", "        " + body]
+              (work / "test_it.py").write_text(nl.join(lines) + nl)
+              r = v.sandbox.run(v.test_command, work, timeout=300, cap=64 * 1024, cancelled=lambda: False)
+              codes[name] = r.returncode
+          print("- the toy graph's podman gate command", v.test_command, "in the image: exit", codes["passing"], "on a passing test,", codes["failing"], "on a failing one")
+          assert codes == {"passing": 0, "failing": 1}, codes
+          PY
       - name: the podman gate with the dependency cache (expected clean, pytest found in the gate)
         working-directory: graph
         run: |

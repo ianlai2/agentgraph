@@ -36,9 +36,10 @@ GOAL = (
 )
 
 
-def gate_argv() -> list[str]:
-    """Run the new test in the checkout, with the checkout's own agentgraph first on the path."""
-    py = shlex.quote(sys.executable)
+def gate_argv(python: str = sys.executable) -> list[str]:
+    """Run the new test in the checkout, with the checkout's own agentgraph first on the path, by `python`: the
+    gate's own (`GateChoice.interpreter()`; codex review of b19356b, row 2)."""
+    py = shlex.quote(python)
     return ["sh", "-c", f"PYTHONPATH=graph exec {py} -m pytest -q -p no:cacheprovider {TEST}"]
 
 
@@ -60,7 +61,8 @@ def graph(gate: GateChoice | None = None) -> list[Node]:
     def make(agent: str, permission: str):
         return make_runner(agent, specs[agent], permission, timeout=timeout, test_command=TEST_HINT)
 
-    nodes = build(make, gate_argv(), CHANGE, TEST_HINT, gate)
+    gate = gate or GateChoice()
+    nodes = build(make, gate_argv(gate.interpreter()), CHANGE, TEST_HINT, gate)
     for n in nodes:
         n.workdir = workdir
     return nodes

@@ -16,8 +16,11 @@ import sys
 from pathlib import Path
 
 import pytest
+from hypothesis import example, given, settings
+from hypothesis import strategies as st
 
 from agentgraph.runners import kernel_probe as gp  # gate wiring 1.1: the probe is the package's
+from agentgraph.runners.procs import ProcResult
 
 GRAPH = Path(__file__).resolve().parents[2]
 
@@ -179,7 +182,7 @@ def test_the_gate_runs_the_whole_probe_in_a_child_of_the_trusted_package(tmp_pat
     def spawn(answer):
         def go(argv, **kw):
             calls.append((argv, kw.get("cwd")))
-            return subprocess.CompletedProcess(argv, 1, answer[0], answer[1])
+            return ProcResult(0, answer[0], answer[1], 0.0)
 
         return go
 
@@ -197,3 +200,101 @@ def test_the_gate_runs_the_whole_probe_in_a_child_of_the_trusted_package(tmp_pat
         (tmp_path / "r").rmdir()
     argv, cwd = calls[0]
     assert argv[:4] == [sys.executable, "-I", "-m", "agentgraph.runners.kernel_probe"] and cwd == str(tmp_path / "r")
+
+
+def test_a_cancelled_probe_stops_its_whole_tree_and_is_never_clean(tmp_path, monkeypatch):
+    """Codex review of b19356b, row 1: the probe ran under a blocking `subprocess.run` that neither a cancelled
+    run nor a lost lease could stop, and whose timeout killed only its child. It now runs as a managed process
+    tree (`procs.run_tree`) given the run's cancellation: a cancel kills the probe and every descendant, and the
+    verdict is inconclusive. Here the child is a fake that starts a grandchild and never exits."""
+    from agentgraph.runners import procs
+    from agentgraph.runners.sandbox import HostSandbox
+    from tests.runners.test_procs import FAKES, wait_gone
+
+    pidfile = tmp_path / "pids"
+    seen = {}
+
+    def tree(argv, **kw):
+        seen.update(kw, argv=argv)
+        return procs.run_tree([sys.executable, str(FAKES / "spawner.py"), str(pidfile)], **kw)
+
+    def started() -> bool:  # the run is cancelled once the probe's grandchild exists
+        return pidfile.exists() and pidfile.read_text().strip() != ""
+
+    monkeypatch.setattr(gp, "run_tree", tree)
+    monkeypatch.setattr(gp, "TIMEOUT", 10.0)  # bounds a mutant that never sees the cancel: it times out
+    root = tmp_path / "root"
+    root.mkdir()
+    verdict = gp.run(HostSandbox(), root, started)
+    assert seen["argv"][:4] == [sys.executable, "-I", "-m", gp.MODULE] and seen["cwd"] == str(root)
+    assert (verdict.result, verdict.why) == ("inconclusive", ["the probe was cancelled"]), verdict
+    assert wait_gone(int(pidfile.read_text().split()[0])), "the probe's grandchild survived the cancel"
+
+
+_NAMES = ("read:mailbox", "write:token", "")
+_CLEAN = json.dumps({"result": "clean", "reached": [], "why": [], "kernel": "k"})
+_ANSWER = st.fixed_dictionaries(
+    {  # each field is the clean one about half the time, so answers one field away from clean are common
+        "result": st.one_of(st.just("clean"), st.sampled_from(["fail", "inconclusive", "odd", ""])),
+        "reached": st.one_of(
+            st.just([]), st.lists(st.sampled_from(_NAMES), min_size=1, max_size=2), st.just("read:mailbox"), st.none()
+        ),
+        "why": st.one_of(st.just([]), st.lists(st.text(max_size=3), min_size=1, max_size=2), st.integers()),
+    },
+    optional={"kernel": st.text(max_size=3), "extra": st.integers()},
+)
+_JUNK = st.one_of(
+    st.none(),
+    st.integers(),
+    st.lists(st.integers(), max_size=2),
+    st.dictionaries(st.sampled_from(["result", "reached", "why"]), st.one_of(st.text(max_size=5), st.none())),
+)
+_STDOUT = st.one_of(st.just(_CLEAN), _ANSWER.map(json.dumps), _JUNK.map(json.dumps), st.text(max_size=20))
+_OK = (False, False, False, False)  # not timed out, cancelled, cut short or over its output limit
+
+
+@settings(max_examples=1000, deadline=None, derandomize=True)
+@given(
+    stdout=_STDOUT,
+    named=st.one_of(st.just("mine"), st.sampled_from(["another", None])),
+    code=st.one_of(st.just(0), st.none(), st.integers(-9, 3)),
+    flags=st.one_of(st.just(_OK), st.tuples(st.booleans(), st.booleans(), st.booleans(), st.booleans())),
+)
+@example(stdout=_CLEAN, named="mine", code=0, flags=_OK)  # the one clean answer
+@example(stdout=_CLEAN, named="mine", code=1, flags=_OK)  # each one step away from it is not clean
+@example(stdout=_CLEAN, named="mine", code=None, flags=_OK)
+@example(stdout=_CLEAN, named="another", code=0, flags=_OK)
+@example(stdout=_CLEAN, named="mine", code=0, flags=(True, False, False, False))
+@example(stdout=_CLEAN, named="mine", code=0, flags=(False, True, False, False))
+@example(stdout=_CLEAN, named="mine", code=0, flags=(False, False, True, False))
+@example(stdout=_CLEAN, named="mine", code=0, flags=(False, False, False, True))
+@example(
+    stdout=json.dumps({"result": "clean", "reached": ["read:mailbox"], "why": []}), named="mine", code=0, flags=_OK
+)
+@example(stdout=json.dumps({"result": "clean", "reached": [], "why": ["no control"]}), named="mine", code=0, flags=_OK)
+def test_the_probe_is_clean_only_when_its_child_exits_0_and_names_nothing_it_reached(stdout, named, code, flags):
+    """Codex review of b19356b, row 3: the parser checked field types only, so `{"result": "clean", "reached":
+    ["read:mailbox"]}` was clean, with a non-zero exit too. One rule now, checked over arbitrary answers: a
+    probe is clean only when its child exits 0 (not cancelled, timed out or cut short), names this gate's
+    identity, and answers clean with nothing reached and no reason; every other answer is not clean."""
+    from agentgraph.runners.sandbox import HostSandbox
+
+    box = HostSandbox()
+    key = box.identity().key()
+    stderr = "" if named is None else json.dumps({"identity": key if named == "mine" else named})
+    timed_out, cancelled, truncated, overflowed = flags
+    answer = ProcResult(code, stdout, stderr, 0.0, timed_out, cancelled, truncated, overflowed)
+    verdict = gp.run(box, Path("unused"), spawn=lambda argv, **kw: answer)
+    try:
+        said = json.loads(stdout)
+    except ValueError:
+        said = None
+    clean = (
+        code == 0
+        and not any(flags)
+        and named == "mine"
+        and isinstance(said, dict)
+        and (said.get("result"), said.get("reached"), said.get("why")) == ("clean", [], [])
+    )
+    assert verdict.result in ("clean", "fail", "inconclusive")
+    assert (verdict.result == "clean") == clean, (stdout, named, code, flags, verdict)

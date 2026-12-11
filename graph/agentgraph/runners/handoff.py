@@ -136,19 +136,33 @@ class ImplementerHandoff(_Wrapper):
 
 
 GateFacts = dict[str, str | None]
+# The owner's rule, in every note to a verifier (steering, after codex's review of b19356b): the agent judges
+# the change; the gate reports its own isolation, which never fails a change
+JUDGE_THE_CHANGE_ONLY = (
+    "Judge the change only: whether the gate is isolated is reported by the gate and is not a ground to fail the"
+    " change."
+)
+# The kernel probe: given the gate's sandbox, a fresh empty root and the run's cancellation, a Verdict
+Probe = Callable[[GateSandbox, Path, Callable[[], bool]], Any]
 
 
-def gate_facts(sandbox: GateSandbox, checkout: Path, probe: Callable[[GateSandbox, Path], Any] | None) -> GateFacts:
+def gate_facts(
+    sandbox: GateSandbox,
+    checkout: Path,
+    probe: Probe | None,
+    cancelled: Callable[[], bool] = lambda: False,
+) -> GateFacts:
     """The one writer of a gate's isolation facts (gate wiring 2.4, D4), read at gate time from the sandbox the
     command runs in: the identity if the sandbox covers this checkout (gate isolation 3.1 and 3.2), the kernel
     release, the kernel probe's result when the rule ran it, and on `fail` the canaries it reached (the
-    `gate_probe_failed` event's). `VerifierHandoff._gate` records exactly this; a vendoring project's own gate
-    calls it too, and does not run its test command when `gate_kernel_probe` is "fail"."""
+    `gate_probe_failed` event's). The probe stops with the run: `cancelled` is the run's (a cancel or a lost
+    lease). `VerifierHandoff._gate` records exactly this; a vendoring project's own gate calls it too, and
+    does not run its test command when `gate_kernel_probe` is "fail"."""
     ident = sandbox.identity()  # read at gate time: an entry must match what this run ran on (D4)
     isolation = ident.key() if sandbox.covers(checkout) else None
     result, reached = (None, None)
     if isolation is not None and kernel_unseen(isolation, ident.kernel):
-        result, reached = _probe_kernel(sandbox, probe)
+        result, reached = _probe_kernel(sandbox, probe, cancelled)
     return {
         "gate_isolation": isolation,
         "gate_kernel": ident.kernel,
@@ -157,7 +171,7 @@ def gate_facts(sandbox: GateSandbox, checkout: Path, probe: Callable[[GateSandbo
     }
 
 
-def _probe_kernel(sandbox: GateSandbox, probe: Callable[[GateSandbox, Path], Any] | None) -> tuple[str, str | None]:
+def _probe_kernel(sandbox: GateSandbox, probe: Probe | None, cancelled: Callable[[], bool]) -> tuple[str, str | None]:
     """The kernel probe, first, on this sandbox, in a fresh empty root under the system temp area (never a
     checkout; short, as the engine canary is a unix socket), removed afterwards. Returns its result and, on
     `fail`, the canaries it reached. Fails closed: no probe wired, one that raises or one whose answer is
@@ -169,7 +183,7 @@ def _probe_kernel(sandbox: GateSandbox, probe: Callable[[GateSandbox, Path], Any
     root = None
     try:
         root = Path(tempfile.mkdtemp(prefix="agentgraph-probe-"))
-        verdict = probe(sandbox, root)
+        verdict = probe(sandbox, root, cancelled)
     except Exception:  # noqa: BLE001 - any failure of the probe leaves the gate not isolated
         return "inconclusive", None
     finally:
@@ -198,13 +212,14 @@ class VerifierHandoff(_Wrapper):
         *,
         change_id: str,
         sandbox: GateSandbox | None = None,
-        kernel_probe: Callable[[GateSandbox, Path], Any] | None = None,
+        kernel_probe: Probe | None = None,
     ):
         super().__init__(inner)
         self.sandbox: GateSandbox = sandbox or HostSandbox()  # where the gate runs agent-written code (2.2)
         # The kernel rule: the whole probe (gate wiring D2), run on this sandbox before the test command when
         # the identity is an entry's but its kernel release is one no clean probe covered. Given the sandbox
-        # and a fresh empty root, it returns a `kernel_probe.Verdict` (`kernel_probe.run` in the package).
+        # and a fresh empty root and the run's cancellation, it returns a `kernel_probe.Verdict`
+        # (`kernel_probe.run` in the package).
         self.kernel_probe = kernel_probe
         if not CHANGE_ID.fullmatch(change_id or ""):
             raise ValueError(f"a verifier must name the change it verifies; {change_id!r} is not a change id")
@@ -220,7 +235,9 @@ class VerifierHandoff(_Wrapper):
         """Run the test command in the checkout. Returns (pass|fail, exit code, report shown to the agent, and
         what its isolation rests on, from `gate_facts`). A probe that reached a canary stops the command (gate
         wiring D2): the gate is `GATE_PROBE_FAILED`."""
-        facts = gate_facts(self.sandbox, path, self.kernel_probe)
+        facts = gate_facts(self.sandbox, path, self.kernel_probe, ctx.cancelled)
+        if ctx.cancelled():  # a cancel or a lost lease during the probe: nothing more runs
+            return "fail", "not run", "not run (the run was cancelled)", facts
         if facts["gate_kernel_probe"] == "fail":  # the sandbox leaks on this kernel: agent code never runs in it
             reached = facts["gate_probe_reached"]
             return (
@@ -297,7 +314,7 @@ class VerifierHandoff(_Wrapper):
         # The prompt inlines only artifacts the inbox names as `key` (C24: run 2's verifier saw one line of it).
         note = {
             "from": "orchestrator",
-            "content": f"Verify the commit in `{HANDOFF}`, checked out in your workdir.{said}",
+            "content": f"Verify the commit in `{HANDOFF}`, checked out in your workdir.{said} {JUDGE_THE_CHANGE_ONLY}",
         }
         inp = dataclasses.replace(inp, inbox=[note, *inp.inbox])
         res = self.inner.run(inp, dataclasses.replace(ctx, workdir=str(path)))

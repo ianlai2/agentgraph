@@ -76,7 +76,7 @@ def build(
     `test_hint` is the same command as the agents should run it; `gate` is the operator's gate choice
     (gate wiring D1), whose sandbox and kernel probe every verifier's test gate uses."""
     gate = gate or GateChoice()
-    test_argv = test_argv or [sys.executable, "-m", "unittest"]
+    test_argv = test_argv or [gate.interpreter(), "-m", "unittest"]  # the gate's own Python (codex, row 2)
     return [
         Node("coordinator", make("coordinator", "read-only"), COORDINATOR, ["implementer"], can_finish=True),
         Node(

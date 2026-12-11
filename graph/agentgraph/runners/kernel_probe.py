@@ -58,6 +58,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from agentgraph.runners.procs import run_tree
+
 ENV_NAME = "LC_AGENTGRAPH_PROBE"  # LC_* passes the child allowlist: a parent variable that reaches the gate
 FILES = {  # canary name -> path under the probe's root
     "mailbox": "state/mailbox.db",
@@ -453,12 +455,20 @@ MODULE = "agentgraph.runners.kernel_probe"  # what the gate's child runs: this f
 TIMEOUT = 900.0  # seconds for one whole probe; a probe that runs out is inconclusive (it raises)
 
 
-def run(sandbox: Any, root: Path, *, spawn: Callable[..., Any] = subprocess.run) -> Verdict:
+def run(
+    sandbox: Any,
+    root: Path,
+    cancelled: Callable[[], bool] | None = None,
+    *,
+    spawn: Callable[..., Any] | None = None,
+) -> Verdict:
     """The whole probe on `sandbox`, the gate's own, in `root`, an empty directory (gate wiring 1.1, D2). It
     runs in a child process started from this package with `-I` (no checkout, working directory or
     `PYTHON*` variable on its path: D2a), so the variables the probe sets (the canary, the proxy) never
-    reach the orchestrator's other calls. The child names the identity it probed: one that is not
-    `sandbox`'s, or an answer that is not a verdict, is inconclusive, never clean."""
+    reach the orchestrator's other calls. The child runs as a managed process tree given the run's
+    `cancelled` (codex review of b19356b, row 1): a cancelled run, a lost lease or the timeout kills it and
+    every descendant. One rule for the answer (row 3): clean only when the child exits 0, names `sandbox`'s
+    identity and answers clean with nothing reached and no reason; every other answer is not clean."""
     from agentgraph.runners.sandbox import HostSandbox, PodmanSandbox
 
     if isinstance(sandbox, PodmanSandbox):
@@ -468,19 +478,30 @@ def run(sandbox: Any, root: Path, *, spawn: Callable[..., Any] = subprocess.run)
     else:
         return Verdict("inconclusive", [], [f"no probe for a {type(sandbox).__name__}"])
     argv = [sys.executable, "-I", "-m", MODULE, *args, str(root)]
-    r = spawn(argv, cwd=str(root), capture_output=True, text=True, timeout=TIMEOUT)
+    r = (spawn or run_tree)(argv, cwd=str(root), timeout=TIMEOUT, cancelled=cancelled or (lambda: False))
+    if r.cancelled:
+        return Verdict("inconclusive", [], ["the probe was cancelled"])
+    if r.timed_out:
+        return Verdict("inconclusive", [], [f"the probe ran past {TIMEOUT:.0f} s"])
     said = [_json(line) for line in (r.stderr or "").splitlines()]
     named = [d["identity"] for d in said if isinstance(d, dict) and "identity" in d]
     if named != [sandbox.identity().key()]:
         return Verdict("inconclusive", [], ["the probe's child did not name this gate's identity"])
     got = _json(r.stdout or "")
     if (
-        not isinstance(got, dict)
+        r.truncated  # its answer cut short, or killed for writing too much
+        or r.overflowed
+        or not isinstance(got, dict)
         or got.get("result") not in ("clean", "fail", "inconclusive")
         or not all(isinstance(got.get(k), list) and all(isinstance(x, str) for x in got[k]) for k in ("reached", "why"))
     ):
         return Verdict("inconclusive", [], ["the probe's child gave no verdict"])
-    return Verdict(got["result"], got["reached"], got["why"])
+    verdict = Verdict(got["result"], got["reached"], got["why"])
+    if verdict.result == "clean" and (r.returncode != 0 or verdict.reached or verdict.why):
+        return Verdict(
+            "inconclusive", verdict.reached, [*verdict.why, "the probe's child said clean but did not end clean"]
+        )
+    return verdict
 
 
 def _json(text: str) -> Any:
