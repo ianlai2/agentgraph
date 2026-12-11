@@ -85,7 +85,25 @@ class GateEntry:
         return " | ".join((self.backend, self.version, self.os, self.image, self.flags))
 
 
-ISOLATED_GATES: frozenset[GateEntry] = frozenset()
+# Task 3.6, for the owner's review (steering does not approve it): the uncached rootless podman gate. Its
+# evidence is the `gate-probe` run named here, a run of the base's probe at the head of gate-isolation (D4
+# point 6): clean, nothing reached. It counts only on the kernel release that run covered, because no kernel
+# probe is wired into the CLI yet, and no CLI path builds a podman gate.
+ISOLATED_GATES: frozenset[GateEntry] = frozenset(
+    {
+        GateEntry(
+            backend="podman-rootless",
+            version="5.7.0",
+            os="Linux",
+            image="mirror.gcr.io/library/python@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016",
+            flags="933702db903c54f5",
+            probe="82e6793e3f760b5fb6ee81963a2a53634ff74aa8",  # gate_probe.py's blob id at `commit`
+            ci_run="48703327025",
+            commit="17f5a061b79c0e9f6408dd936ab367f990dda1e3",
+            kernels=("7.0.0-1018-aws",),
+        )
+    }
+)
 KERNEL_PROBE_CLEAN = "clean"
 
 
