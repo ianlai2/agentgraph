@@ -35,7 +35,7 @@ def event(label: str) -> None:
 AGENTS = ["a", "b"]
 STATUSES = {"queued", "leased", "done", "dead", "cancelled"}
 TERMINAL = {"done", "dead", "cancelled"}
-LIVE = {"running", "paused", "stalled"}
+LIVE = {"running", "paused", "stalled", "dead_lettered"}
 MAX_ATTEMPTS = 3
 LEASE = 10.0
 MAX_CALLS = 5  # small budgets, so the machine reaches every budget branch of `_handle` (review, item 3)
@@ -44,9 +44,9 @@ MAX_GPU = 1.0
 COSTS = {"free": {}, "tokens": {"tokens_in": 100, "tokens_out": 50}, "gpu": {"gpu_hours": 0.4}}  # per call
 # Run transitions, written by hand from the spec (orchestration-core, "Operators steer runs"), not copied from
 # `core/control.py` (verification of 153ff60, item 7): only a running run can be paused; resuming sets a paused
-# or stalled run running; any live run can be cancelled; steering an ended run is refused. Every other
+# or quiet (stalled or dead_lettered, run-ends 2.1) run running; any live run can be cancelled; steering an ended run is refused. Every other
 # transition must be refused (re-verification of 9c7b703, item 3).
-SPEC_ALLOWS = {"paused": {"running"}, "running": {"paused", "stalled"}, "cancelled": LIVE}
+SPEC_ALLOWS = {"paused": {"running"}, "running": {"paused", "stalled", "dead_lettered"}, "cancelled": LIVE}
 
 
 class Mailbox(RuleBasedStateMachine):

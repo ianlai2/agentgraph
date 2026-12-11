@@ -30,7 +30,7 @@ from .types import (
 HOP_LIMIT = "hop_limit"  # the action would have passed max_hops, so none of it was applied
 LIVE = ("running", "paused")  # run states in which an in-flight action may still be applied
 # Every status a run can end with. notify and the console read this list, so a new one is never missed (C66).
-RUN_ENDS = ("done", "failed", "stalled", "inconclusive", "ungated", ACCEPTED)
+RUN_ENDS = ("done", "failed", "stalled", "inconclusive", "ungated", ACCEPTED, "timed_out", "dead_lettered")
 
 
 class _LeaseLost(Exception):
@@ -405,6 +405,8 @@ class Orchestrator:
         if missing := _missing(node, arts):  # never invoke an agent without its input, nor spend a call on it
             err = f"{PreconditionMissing.__name__}: not invoked: {missing}"
             return self._fail_batch(node, run_id, fence, err, retry=False)
+        if over := self._over_wall(run):  # the whole run's wall clock, before the call as the budgets are
+            return self._finish(run_id, "timed_out", over)
         if run["calls"] >= self.limits.max_calls:
             return self._finish(run_id, "failed", f"call budget ({self.limits.max_calls}) exhausted")
         if over := self._over_budget(run_id):  # before the spend, so failing calls can't keep spending
@@ -615,6 +617,15 @@ class Orchestrator:
                 "UPDATE runs SET tokens=tokens+?, gpu_hours=gpu_hours+? WHERE id=?", (tokens, gpu, run_id)
             )
 
+    def _over_wall(self, run: sqlite3.Row) -> str | None:
+        """Why the run is past its wall clock, or None (steering: a per-call timeout never bounds a run).
+        A run from a mailbox made before runs had a start time has none to measure from."""
+        lim, started = self.limits.max_run_seconds, run["started"]
+        if lim is None or started is None:
+            return None
+        spent = self.clock() - started
+        return f"run wall clock ({lim:g} s) exhausted: {spent:.0f} s since it started" if spent >= lim else None
+
     def _over_budget(self, run_id: str) -> str | None:
         run = self.store.db.execute("SELECT tokens, gpu_hours FROM runs WHERE id=?", (run_id,)).fetchone()
         lim = self.limits
@@ -817,17 +828,36 @@ class Orchestrator:
             st = self._status(rid)
             if st and st not in LIVE:
                 ev.set()
+        for run in self.store.db.execute(
+            f"SELECT * FROM runs WHERE status IN ({','.join('?' * len(LIVE))})", LIVE
+        ).fetchall():
+            if over := self._over_wall(run):  # a call in flight is stopped now, not at its next renewal
+                self._finish(run["id"], "timed_out", over)
+                for ctx in list(self._inflight):
+                    if ctx.run_id == run["id"]:
+                        ctx.cancel.set()
         for run in self.store.db.execute("SELECT id, updated FROM runs WHERE status='running'").fetchall():
             live = self.store.db.execute(
                 "SELECT COUNT(*) c FROM messages WHERE run_id=? AND status IN ('queued','leased')", (run["id"],)
             ).fetchone()["c"]
             if not live and now - run["updated"] > self.limits.stall_seconds:
                 dead = self.store.db.execute(
-                    "SELECT COUNT(*) c FROM messages WHERE run_id=? AND status='dead'", (run["id"],)
-                ).fetchone()["c"]
+                    "SELECT recipient, error FROM messages WHERE run_id=? AND status='dead' ORDER BY id", (run["id"],)
+                ).fetchall()
+                if dead:  # run-ends 2.1: it went quiet because a node was dead-lettered; say which, and why
+                    nodes = ", ".join(dict.fromkeys(m["recipient"] for m in dead))
+                    last = dead[-1]
+                    self._finish(
+                        run["id"],
+                        "dead_lettered",
+                        f"{len(dead)} message(s) dead-lettered, at {nodes}; last error ({last['recipient']}): "
+                        f"{(last['error'] or '')[:300]}; no pending messages and no final answer;"
+                        " send an instruction from the console to revive it",
+                    )
+                    continue
                 self._finish(
                     run["id"],
                     "stalled",
-                    f"no pending messages and no final answer ({dead} dead-lettered);"
+                    "no pending messages and no final answer (0 dead-lettered);"
                     " send an instruction from the console to revive it",
                 )

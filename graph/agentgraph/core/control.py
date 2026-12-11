@@ -8,6 +8,9 @@ import uuid
 from .store import Store
 
 HUMAN = "human"  # special mailbox: agents may ask the operator; replies come from the console
+DEAD_LETTERED = "dead_lettered"  # went quiet because a message was dead-lettered (run-ends 2.1)
+# A run that went quiet, which an operator can revive, resume or cancel
+QUIET = ("stalled", DEAD_LETTERED)
 AWAITING = "awaiting_acceptance"  # a run whose gate was not isolated, stopped until the human decides
 ACCEPTED = "accepted"  # how such a run ends when the human accepts it: never `done`, never a pass
 ACCEPTED_END = "[accepted by the human gate (test gate inconclusive)]"
@@ -71,8 +74,8 @@ class Control:
         with self.store.tx() as db:
             self._check_agent(db, entry)
             db.execute(
-                "INSERT INTO runs(id,goal,status,updated) VALUES(?,?,?,?)",
-                (run_id, goal, "running", self.store.clock()),
+                "INSERT INTO runs(id,goal,status,updated,started) VALUES(?,?,?,?,?)",
+                (run_id, goal, "running", self.store.clock(), self.store.clock()),
             )
             _enqueue(db, run_id, "user", entry, goal, now=self.store.clock())
         self.store.log(run_id, "user", "start", f"-> {entry}: {goal}")
@@ -83,7 +86,7 @@ class Control:
         answers the open questions that agent asked the human."""
         with self.store.tx() as db:
             st = db.execute("SELECT status FROM runs WHERE id=?", (run_id,)).fetchone()
-            if not st or st["status"] not in ("running", "paused", "stalled"):
+            if not st or st["status"] not in ("running", "paused", *QUIET):
                 raise ValueError(f"run {run_id} has ended")
             self._check_agent(db, to)
             row = db.execute("SELECT requires FROM nodes WHERE name=?", (to,)).fetchone()
@@ -95,7 +98,7 @@ class Control:
                 }
                 if missing := missing_inputs(to, requires, board):
                     raise ValueError(f"message to {to!r} refused: {missing}")
-            if st["status"] == "stalled":  # a new instruction revives a stalled run
+            if st["status"] in QUIET:  # a new instruction revives a run that went quiet
                 db.execute("UPDATE runs SET status='running', updated=? WHERE id=?", (self.store.clock(), run_id))
             _enqueue(db, run_id, sender, to, content, now=self.store.clock())
             if sender == HUMAN:  # answers the questions the recipient asked you, and no one else's
@@ -158,8 +161,8 @@ class Control:
     def set_status(self, run_id: str, status: str):
         allowed = {
             "paused": ("running",),
-            "running": ("paused", "stalled"),
-            "cancelled": ("running", "paused", "stalled", AWAITING),
+            "running": ("paused", *QUIET),
+            "cancelled": ("running", "paused", *QUIET, AWAITING),
         }
         if status not in allowed:
             raise ValueError(f"bad status {status}")

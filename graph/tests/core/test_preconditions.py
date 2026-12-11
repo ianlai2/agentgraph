@@ -72,7 +72,7 @@ def test_a_node_is_never_invoked_without_its_input_and_no_call_is_spent(make_orc
     v = verifier()
     orc = make_orc([Node("v", v, "", can_finish=True)], max_attempts=5)
     row = drive(orc, "g", "v")  # the operator starts the run at the verifier, with no handoff
-    assert row["status"] == "stalled"
+    assert row["status"] == "dead_lettered"
     assert v.calls == [] and row["calls"] == 0 and records(orc, row["id"]) == []
     (m,) = messages(orc, row["id"])
     assert m["status"] == "dead" and m["attempts"] == 1 and "'handoff'" in m["error"]
@@ -85,7 +85,7 @@ def test_a_runner_that_finds_its_input_missing_is_not_retried(make_orc):
     r = FnRunner(fn)
     orc = make_orc([Node("v", r, "", can_finish=True)], max_attempts=5)
     row = drive(orc, "g", "v")
-    assert row["status"] == "stalled" and row["calls"] == 1 and len(r.calls) == 1
+    assert row["status"] == "dead_lettered" and row["calls"] == 1 and len(r.calls) == 1
     assert [x["outcome"] for x in records(orc, row["id"])] == ["precondition_missing"]
     (m,) = messages(orc, row["id"])
     assert m["status"] == "dead" and "no handoff" in m["error"]

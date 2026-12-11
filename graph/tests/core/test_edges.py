@@ -18,7 +18,7 @@ def test_message_to_non_neighbour_is_rejected(make_orc):
         max_attempts=2,
     )
     row = drive(orc, "g", "a")
-    assert row["status"] == "stalled"
+    assert row["status"] == "dead_lettered"
     assert not [m for m in messages(orc, row["id"]) if m["recipient"] == "c"]
     assert {r["outcome"] for r in records(orc, row["id"])} == {"edge_violation"}
 

@@ -29,7 +29,7 @@ def test_pause_holds_work_until_resume(make_orc):
     assert asyncio.run(go())["status"] == "done"
 
 
-def test_instruction_revives_a_stalled_run(make_orc):
+def test_instruction_revives_a_run_that_went_quiet(make_orc):
     def fn(inp, ctx):
         if inp.inbox[-1]["from"] == HUMAN:
             return act(final="revived")
@@ -37,7 +37,7 @@ def test_instruction_revives_a_stalled_run(make_orc):
 
     orc = make_orc([Node("a", FnRunner(fn), "", can_finish=True)], max_attempts=1)
     row = drive(orc, "g", "a")
-    assert row["status"] == "stalled"
+    assert row["status"] == "dead_lettered"  # run-ends 2.1; revived as a stalled run is
     orc.ping(row["id"], "a", "try again")
     assert orc.store.db.execute("SELECT status FROM runs WHERE id=?", (row["id"],)).fetchone()["status"] == "running"
 

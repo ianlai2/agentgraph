@@ -188,8 +188,8 @@ h1{font-size:18px;margin:4px 0 12px} h2{font-size:15px;margin:18px 0 6px}
 .card{border:1px solid var(--b);border-radius:10px;padding:10px;margin:8px 0}
 .run{cursor:pointer}.run.sel{outline:2px solid var(--acc)}
 .st{font-weight:600;padding:1px 6px;border-radius:4px;font-size:12px}
-.running{background:#3b82f633}.paused{background:#ca8a0433}.done{background:#16a34a33}.inconclusive{background:#a3a3a333}
-.failed,.stalled,.cancelled{background:#dc262633}.ask{background:#f59e0b33;border-color:#f59e0b}
+.running{background:#3b82f633}.paused{background:#ca8a0433}.done{background:#16a34a33}.inconclusive,.ungated,.accepted{background:#a3a3a333}
+.failed,.stalled,.cancelled,.timed_out,.dead_lettered{background:#dc262633}.ask{background:#f59e0b33;border-color:#f59e0b}
 .mut{color:var(--mut);font-size:12px} table{border-collapse:collapse;width:100%;font-size:13px}
 td,th{border-bottom:1px solid var(--b);padding:4px 6px;text-align:left;vertical-align:top}
 pre{white-space:pre-wrap;word-break:break-word;margin:0;font-size:12px}
@@ -231,7 +231,7 @@ const newRun=()=>act(async()=>{const g=goal.value.trim();if(!g)return;const r=aw
 const steer=()=>act(async()=>{const c=steerText.value.trim();if(!c)return;await api(`api/runs/${sel}/ping`,{to:steerTo.value,content:c});steerText.value=''});
 const setSt=s=>act(()=>{if(s=='cancelled'&&!confirm('Cancel this run?'))return;return api(`api/runs/${sel}/status`,{status:s})});
 function controls(run,asks){
-  const active=['running','paused','stalled'].includes(run.status);
+  const active=['running','paused','stalled','dead_lettered'].includes(run.status);
   const key=run.id+run.status+asks.map(a=>a.id).join();
   if(key==lastCtl)return; lastCtl=key;   // don't clobber text being typed
   const opts=nodes.map(n=>`<option>${esc(n.name)}</option>`).join('');

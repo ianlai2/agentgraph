@@ -9,7 +9,7 @@ SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS runs(
   id TEXT PRIMARY KEY, goal TEXT, status TEXT, result TEXT,
   hops INT DEFAULT 0, calls INT DEFAULT 0, updated REAL,
-  tokens INT DEFAULT 0, gpu_hours REAL DEFAULT 0);
+  tokens INT DEFAULT 0, gpu_hours REAL DEFAULT 0, started REAL);
 CREATE TABLE IF NOT EXISTS messages(
   id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT, sender TEXT, recipient TEXT,
   content TEXT, status TEXT, attempts INT DEFAULT 0, lease_until REAL DEFAULT 0,
@@ -26,7 +26,7 @@ CREATE TABLE IF NOT EXISTS events(
 
 # Columns added after the first release; ALTERed into older databases on open.
 _ADDED_COLUMNS = {
-    "runs": {"tokens": "INT DEFAULT 0", "gpu_hours": "REAL DEFAULT 0"},
+    "runs": {"tokens": "INT DEFAULT 0", "gpu_hours": "REAL DEFAULT 0", "started": "REAL"},
     "nodes": {"requires": "TEXT DEFAULT '{}'"},  # the inputs a node declares, for steers from any process
 }
 

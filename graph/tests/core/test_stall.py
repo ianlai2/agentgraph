@@ -1,4 +1,4 @@
-"""3.5 Quiet runs are reported as stalled; waiting on the human is not a stall."""
+"""3.5 Quiet runs are reported (stalled, or dead_lettered when a node was); waiting on the human is not a stall."""
 
 import asyncio
 
@@ -7,13 +7,13 @@ from agentgraph.core import HUMAN, Node, RunnerError
 from .conftest import FnRunner, StepClock, act, drive
 
 
-def test_run_stalls_after_dead_lettering(make_orc):
+def test_a_run_that_went_quiet_after_dead_lettering_ends_dead_lettered(make_orc):
     def boom(i, c):
         raise RunnerError("no")
 
     orc = make_orc([Node("a", FnRunner(boom), "", can_finish=True)], max_attempts=1)
     row = drive(orc, "g", "a")
-    assert row["status"] == "stalled" and "1 dead-lettered" in row["result"]
+    assert row["status"] == "dead_lettered" and "1 message(s) dead-lettered, at a;" in row["result"]
 
 
 def test_waiting_on_the_human_is_not_a_stall(make_orc):

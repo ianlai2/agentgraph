@@ -75,7 +75,7 @@ def test_a_paused_runs_expired_last_lease_waits_for_the_resume(tmp_path):
     runs, though its SELECT is. A paused run's last lease was dead-lettered by another run's claim. Now it
     waits: once the run is resumed, the next claim dead-letters it.
 
-    A run whose last message is dead-lettered here ends `stalled`, like one dead-lettered by `_fail_batch`
+    A run whose last message is dead-lettered here ends `dead_lettered`, like one dead-lettered by `_fail_batch`
     (item 6): the watchdog reports it, and an instruction from the console revives it."""
     from agentgraph.core import Orchestrator
 
@@ -101,9 +101,9 @@ def test_a_paused_runs_expired_last_lease_waits_for_the_resume(tmp_path):
         orc.close()
 
 
-def test_a_run_dead_lettered_on_the_claim_path_ends_stalled(tmp_path):
+def test_a_run_dead_lettered_on_the_claim_path_ends_dead_lettered(tmp_path):
     """Steering's re-verification of 9c7b703, item 4: the choice recorded for item 6, as a test. A run whose only
-    message the claim dead-letters ends `stalled`, the same as one dead-lettered by `_fail_batch`."""
+    message the claim dead-letters ends `dead_lettered` (run-ends 2.1), the same as one dead-lettered by `_fail_batch`."""
     import asyncio
 
     from agentgraph.core import Orchestrator
@@ -127,6 +127,6 @@ def test_a_run_dead_lettered_on_the_claim_path_ends_stalled(tmp_path):
                 await orc.stop()
 
         row = asyncio.run(go())
-        assert row["status"] == "stalled" and "1 dead-lettered" in row["result"]
+        assert row["status"] == "dead_lettered" and "1 message(s) dead-lettered, at a;" in row["result"]
     finally:
         orc.close()

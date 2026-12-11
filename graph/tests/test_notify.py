@@ -12,6 +12,7 @@ import pytest
 
 from agentgraph.core import HUMAN, Store
 from agentgraph.core.control import Control, _enqueue
+from agentgraph.core.orchestrator import RUN_ENDS
 from agentgraph.notify import Notifier
 
 
@@ -230,7 +231,7 @@ def test_a_run_that_ended_on_a_same_vendor_verdict_is_published_without_a_pass_m
     assert body["priority"] == 4
 
 
-@pytest.mark.parametrize("status", ["done", "failed", "stalled", "inconclusive"])
+@pytest.mark.parametrize("status", RUN_ENDS)  # every status on the list, not a copy of it (run-ends)
 def test_every_way_a_run_ends_is_published(store, ntfy, status):
     """C66: a new end status (`inconclusive`) was added without notify hearing of it. Notify and the console
     now read the end statuses from the orchestrator's one list, and the orchestrator ends a run with no other."""
