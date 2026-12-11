@@ -140,7 +140,11 @@ _HELD: dict[object, int] = {}  # the descriptors this process took the lock thro
 def _drop_held() -> None:
     """In a child forked with no exec (registry-os-lock 2.1): close the lock's descriptors, never unlock them.
     The child shares the holder's open file, so an unlock there would free the holder's lock; closed, the lock
-    is the holder's alone, freed when it ends, and the child's `with`, if it leaves it, touches nothing."""
+    is the holder's alone, freed when it ends, and the child's `with`, if it leaves it, touches nothing.
+    Best effort only: a fork from another thread between `_locked` opening its handle and listing it, or between
+    unlisting it and closing it, leaves the child a handle this does not close. Product code never forks without
+    exec (`test_product_code_never_forks_without_exec`); a dependency or a program that vendors the graph and
+    forks is not covered."""
     for fd in _HELD.values():
         with contextlib.suppress(OSError):
             os.close(fd)
@@ -187,8 +191,9 @@ def _locked(
 ):
     """A lock the system holds for this open file (registry-os-lock): threads and processes take turns, the
     system frees it when its holder dies, so no lock is ever judged stale and broken, and the file is never
-    deleted. Its descriptor is not inherited (PEP 446), so a child started while it is held never keeps it, and
-    a child forked with no exec closes it at the fork (registry-os-lock 2.1), so it never keeps it either.
+    deleted. Its descriptor is not inherited (PEP 446), so a child started while it is held never keeps it. A
+    child forked with no exec has it closed at the fork as best effort (`_drop_held`, which names the two windows
+    it does not cover); product code does not fork without exec.
     The holder writes its pid at the start of the file for a waiter's error; the wait runs on `clock`."""
     _refuse_an_old_holder(path)
     lock = path.with_name(path.name + LOCK_SUFFIX)
