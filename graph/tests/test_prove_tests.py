@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 GRAPH = Path(__file__).resolve().parents[1]
@@ -266,6 +267,32 @@ def test_each_mutant_run_keeps_its_own_hypothesis_examples(tmp_path, monkeypatch
     prove_tests.run_mutant(src, m)
     # each mutant run gets its own database; the unchanged run before it never does
     assert seen == [None, str(tmp_path / "examples" / "mbx-x"), None, None]
+
+
+def test_each_run_has_a_short_temp_folder_of_its_own_removed_after_it(tmp_path, monkeypatch):
+    """Runs side by side must not share a temp folder (the codex probe's targets failed unchanged when they
+    did), and the folder must not lengthen every path a test builds: under `<copy>/tmp-unchanged` the cache
+    canary test's socket went past the AF_UNIX limit and the target failed unchanged in its own copy."""
+    src = tmp_path / "graph"
+    src.mkdir()
+    (src / "a.py").write_text("x = 1")
+    seen: list[str] = []
+
+    def run(cmd, cwd, env, **kw):
+        assert env["TMPDIR"] == env["TEMP"] == env["TMP"] and Path(env["TMPDIR"]).is_dir()
+        seen.append(env["TMPDIR"])
+        if Path(env["PROVE_OUTCOME"]).name == "unchanged.json":
+            report = {"test": "t", "when": "call", "outcome": "passed", "kind": None, "type": None}
+            Path(env["PROVE_OUTCOME"]).write_text(json.dumps({"exit": 0, "reports": [report]}))
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        return subprocess.CompletedProcess(cmd, 1, "", "")
+
+    monkeypatch.setattr(prove_tests.subprocess, "run", run)
+    prove_tests.run_mutant(src, Mutant("x", "t", [("a.py", "x = 1", "x = 2")]))
+    assert len(seen) == 2 and seen[0] != seen[1], seen
+    base = len(tempfile.gettempdir())
+    assert all(len(t) <= base + 12 for t in seen), (base, seen)
+    assert not any(Path(t).exists() for t in seen), "a run's temp folder was left behind"
 
 
 def test_the_mailbox_machine_uses_the_example_database_it_is_given(tmp_path):
