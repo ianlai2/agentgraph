@@ -66,7 +66,8 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    # Twice the longest measured time, per system (run-ends 3.5): Windows 4.2 min, Linux 10.4 min.
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 9 || 25 }}
     env:
       # Speed item 3: on Windows the slowest test files (graph/scripts/slow_tests.txt) run in graph-slow, beside
       # this job, not after its other tests; Linux runs every test here.
@@ -97,7 +98,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 11  # twice its longest measured time, 5.4 min (run-ends 3.5)
     env:
       GRAPH_SHARD: slow
     steps:
