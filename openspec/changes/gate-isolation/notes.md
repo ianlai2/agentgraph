@@ -103,3 +103,4 @@
 - The gate-reads runs on a scripted clock: the four tests of `graph/tests/test_gate_reads.py` pass, and the pinned listing is unchanged.
 - Next, if the wait recurs: its failure message names the run's events and calls and every lock under the test's directory; read it before changing the lock.
 - The Windows wait is correction G9: G7 and G8 were already taken by the corrections listed below the table, and commit 1d7a6b4's subject still says G7.
+- G9 follow-up (steering after codex round 16): the lock race G9 left open is closed on runner-hardening by `registry-os-lock` (the system's lock, never broken as stale); G9's diagnostic moved there with it, and the delete-pending wait it named is gone. The real-clock rule (run-ends 4.4) found one more run here on the real clock, `test_a_job_is_recorded_not_isolated_unless_its_backends_identity_is_a_recorded_entry`; it now runs on a `StepClock` that moves 0.01 s per read, so its failed job's run still goes quiet and ends.

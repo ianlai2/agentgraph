@@ -226,109 +226,168 @@ def test_marking_a_checkout_read_only_never_changes_a_file_outside_it(tmp_path):
     assert {v: v.stat().st_mode for v in victims} == before
 
 
-def test_a_lock_is_broken_only_when_its_holder_is_gone(tmp_path):
-    """Item E, the lock age (worktree._locked): a lock older than 30 s was broken as a crashed holder's, so
-    a holder slower than that (a large checkout, a loaded Windows runner) had a second process in the
-    registry with it. The lock names its holder; it is broken only when that process is gone.
-    Cannot observe: a pid reused by an unrelated process (the lock then waits out its time and fails)."""
-    import sys
+class Ticks:
+    """The lock's clock and sleep, scripted: a wait moves time only by what it sleeps, so a wait that runs
+    out does so at once and the same way on any machine."""
 
+    def __init__(self) -> None:
+        self.now = 1_000_000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+
+# A holder in a process of its own, killed while it holds the lock (registry-os-lock 1.3 and 1.4). With
+# "child" it first starts a child that inherits every inheritable descriptor and outlives it (an agent or a
+# job started while the lock is held); the child reads the holder's stdin, so the test ends it by closing it.
+HOLD = """
+import subprocess, sys
+from pathlib import Path
+from agentgraph.runners import worktree
+with worktree._locked(Path(sys.argv[1])):
+    child = None
+    if sys.argv[2] == "child":
+        child = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], close_fds=False)
+    print("held", child.pid if child else 0, flush=True)
+    sys.stdin.read()
+"""
+
+
+def _killed_holder(target: Path, child: bool) -> tuple[subprocess.Popen, int]:
+    env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[2])}
+    holder = subprocess.Popen(
+        [sys.executable, "-c", HOLD, str(target), "child" if child else "none"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+        env=env,
+    )
+    assert holder.stdout is not None
+    said = holder.stdout.readline().split()  # the event: it holds the lock
+    assert said[:1] == ["held"], said
+    holder.kill()
+    holder.wait()
+    return holder, int(said[1])
+
+
+def test_two_holders_in_one_process_exclude_each_other(tmp_path):
+    """registry-os-lock 1.2: the lock is the system's, per open file, so two holders in one process (two
+    threads) exclude each other as two processes do; a lock the system keeps per process would let both in."""
     from agentgraph.runners import worktree
 
     target = tmp_path / "registry.json"
-    lock = tmp_path / "registry.json.lock"
-    lock.write_text(str(os.getpid()))  # held by a live process, for an hour as far as its age goes
-    os.utime(lock, (0, 0))
-    with pytest.raises(TimeoutError), worktree._locked(target, wait=0.0):
+    ticks = Ticks()
+    with (
+        worktree._locked(target),
+        pytest.raises(TimeoutError),
+        worktree._locked(target, wait=1.0, clock=ticks, sleep=ticks.sleep),
+    ):
+        pytest.fail("a second holder in the same process took the lock")
+
+
+def test_a_killed_holder_frees_the_lock_with_no_stale_lock_broken(tmp_path):
+    """registry-os-lock 1.3: the system frees a lock when its holder dies, so the next waiter takes it and
+    nothing ever decides that a lock is stale and breaks it. The lock file stays, naming the dead holder
+    until the next one names itself."""
+    from agentgraph.runners import worktree
+
+    target = tmp_path / "registry.json"
+    holder, _ = _killed_holder(target, child=False)
+    lock = tmp_path / ("registry.json" + worktree.LOCK_SUFFIX)
+    assert lock.read_text().strip() == str(holder.pid)
+    with worktree._locked(target, wait=10.0):  # the system frees it once the holder is gone: an event, capped
+        assert lock.read_text().strip() == str(os.getpid())
+
+
+def test_a_child_started_while_the_lock_is_held_does_not_keep_it(tmp_path):
+    """registry-os-lock 1.4: the lock's descriptor is not inherited, so a child started while it is held (an
+    agent, a job, git) and outliving its holder does not hold the lock on."""
+    from agentgraph.runners import worktree
+    from agentgraph.runners.procs import pid_alive
+
+    target = tmp_path / "registry.json"
+    holder, child = _killed_holder(target, child=True)
+    try:
+        with worktree._locked(target, wait=10.0):
+            assert pid_alive(child), "the child did not outlive its holder, so this proves nothing"
+    finally:
+        assert holder.stdin is not None
+        holder.stdin.close()  # the child reads it: closing it ends the child
+
+
+def test_the_lock_file_is_never_deleted(tmp_path):
+    """registry-os-lock 1.5: a lock file deleted on release lets a waiter that opened it lock a file no one
+    else will open; it stays, and only the system's lock on it says who holds it."""
+    from agentgraph.runners import worktree
+
+    target = tmp_path / "registry.json"
+    with worktree._locked(target):
         pass
-    assert lock.read_text() == str(os.getpid()), "a live holder's lock was broken"
+    assert (tmp_path / ("registry.json" + worktree.LOCK_SUFFIX)).exists()
+
+
+def test_two_waiters_at_one_stale_lock_never_both_take_it(tmp_path):
+    """Codex round 9's gap (steering after round 16): a waiter that found a lock's holder gone removed the
+    lock by its path, so two waiters at one stale lock could both end up holding it. There is no stale lock
+    to take now: a lock file naming a dead process, held by a live one, is still held."""
+    from agentgraph.runners import worktree
+
+    target = tmp_path / "registry.json"
+    lock = tmp_path / ("registry.json" + worktree.LOCK_SUFFIX)
     gone = subprocess.Popen([sys.executable, "-c", "pass"])
     gone.wait()
-    lock.write_text(str(gone.pid))
-    with worktree._locked(target, wait=0.0):
-        assert lock.read_text() == str(os.getpid()), "the lock names its new holder"
-    assert not lock.exists()
+    ticks = Ticks()
+    with worktree._locked(target):  # the second waiter holds it
+        lock.write_text(str(gone.pid))  # and the file still names the dead holder the first waiter saw
+        with pytest.raises(TimeoutError), worktree._locked(target, wait=1.0, clock=ticks, sleep=ticks.sleep):
+            pytest.fail("both waiters hold the lock")
+    assert lock.exists()
 
 
-def test_a_holder_releases_its_lock_while_another_reads_it(tmp_path, monkeypatch):
-    """CI run 48519835156 on d29ae32 (Windows): a waiter reads the lock to learn its holder's pid, and
-    Windows refuses to delete a file another handle has open (WinError 32). The holder's release raised,
-    its lock stayed, named a live process, and every later writer timed out. A release is retried until
-    the reader lets go. Here the refusal is made to happen, so every system proves it."""
-    from pathlib import Path
-
-    from agentgraph.runners import worktree
-
-    lock = tmp_path / "registry.json.lock"
-    real = Path.unlink
-    refusals = iter([True, True, True])
-
-    def shared(self, missing_ok=False):
-        if self == lock and next(refusals, False):
-            raise PermissionError(32, "The process cannot access the file because it is being used")
-        return real(self, missing_ok=missing_ok)
-
-    monkeypatch.setattr(Path, "unlink", shared)
-    with worktree._locked(tmp_path / "registry.json", wait=0.0):
-        pass
-    assert not lock.exists(), "the lock outlived its holder"
-
-
-def test_a_lock_still_being_deleted_is_waited_for_not_an_error(tmp_path, monkeypatch):
-    """CI run 48530300697 on b12df82 (Windows): a lock deleted while a waiter has it open stays "delete
-    pending", and creating it again is refused with EACCES, not EEXIST; the taker raised and its registry
-    entry was lost. On Windows that refusal means the lock is still taken, so the taker waits. The refusal
-    is made to happen here, so every system proves it."""
-    from agentgraph.runners import worktree
-
-    lock = tmp_path / "registry.json.lock"
-    real = os.open
-    refusals = iter([True, True])
-
-    def pending(path, flags, mode=0o777):
-        if str(path) == str(lock) and next(refusals, False):
-            raise PermissionError(13, "Permission denied")
-        return real(path, flags, mode)
-
-    monkeypatch.setattr(worktree, "DELETE_PENDING_REFUSES", True)
-    monkeypatch.setattr(worktree.os, "open", pending)
-    with worktree._locked(tmp_path / "registry.json", wait=5.0):
-        assert lock.read_text() == str(os.getpid())
-
-
-def test_a_lock_wait_that_runs_out_names_the_holder_whether_it_lives_and_the_locks_age(tmp_path, monkeypatch):
+def test_a_lock_wait_that_runs_out_names_the_holder_whether_it_lives_and_the_locks_age(tmp_path):
     """CI run 48812163995 on 7c3d147 (Windows): a run's verifier waited past its test's cap and the log could
-    not say on what. A lock wait that runs out now says which lock, the pid it names, whether that process
-    is alive, how old the lock is and how long the wait was; a lock that names no pid, or one still being
-    deleted on Windows, says that instead."""
+    not say on what. A lock wait that runs out says which lock, the pid it names, whether that process is
+    alive, how old the lock is and how long the wait was, on the clock it was given; the pid sits where the
+    locked byte range does not cover it, so a waiter can read it on Windows too (registry-os-lock 1.6)."""
     from agentgraph.runners import worktree
 
     target = tmp_path / "registry.json"
-    lock = tmp_path / "registry.json.lock"
-    lock.write_text(str(os.getpid()))
-    os.utime(lock, (lock.stat().st_atime, lock.stat().st_mtime - 100))
-    with pytest.raises(TimeoutError) as held, worktree._locked(target, wait=0.0):
-        pass
-    said = str(held.value)
-    assert str(lock) in said and f"pid {os.getpid()} (alive)" in said, said
-    assert "age 10" in said and "after waiting 0.0 s" in said, said
-    lock.write_text("")
-    with pytest.raises(TimeoutError) as unnamed, worktree._locked(target, wait=0.0):
-        pass
-    assert "names no holder" in str(unnamed.value), unnamed.value
-    lock.unlink()
-    real = os.open
+    lock = tmp_path / ("registry.json" + worktree.LOCK_SUFFIX)
+    ticks = Ticks()
+    with worktree._locked(target):
+        os.utime(lock, (lock.stat().st_atime, lock.stat().st_mtime - 100))
+        with pytest.raises(TimeoutError) as held, worktree._locked(target, wait=0.5, clock=ticks, sleep=ticks.sleep):
+            pass
+        said = str(held.value)
+        assert str(lock) in said and f"pid {os.getpid()} (alive)" in said, said
+        assert "age 10" in said and "after waiting 0.5 s" in said, said
+        lock.write_text(" ")
+        with pytest.raises(TimeoutError) as unnamed, worktree._locked(target, wait=0.5, clock=ticks, sleep=ticks.sleep):
+            pass
+        assert "names no holder" in str(unnamed.value), unnamed.value
 
-    def pending(path, flags, mode=0o777):
-        if str(path) == str(lock):
-            raise PermissionError(13, "Permission denied")
-        return real(path, flags, mode)
 
-    monkeypatch.setattr(worktree, "DELETE_PENDING_REFUSES", True)
-    monkeypatch.setattr(worktree.os, "open", pending)
-    with pytest.raises(TimeoutError) as deleting, worktree._locked(target, wait=0.0):
+def test_an_old_style_lock_with_a_live_holder_is_refused_by_name(tmp_path):
+    """registry-os-lock 1.7, the upgrade: an agentgraph from before the system lock takes `<file>.lock`, which
+    the new lock does not see. A new one that finds such a lock naming a live process refuses, naming it;
+    one naming a dead process is left as it is."""
+    from agentgraph.runners import worktree
+
+    target = tmp_path / "registry.json"
+    old = tmp_path / "registry.json.lock"
+    old.write_text(str(os.getpid()))
+    with pytest.raises(RuntimeError) as refused, worktree._locked(target):
         pass
-    assert "still being deleted" in str(deleting.value), deleting.value
+    assert str(old) in str(refused.value) and f"pid {os.getpid()}" in str(refused.value), refused.value
+    gone = subprocess.Popen([sys.executable, "-c", "pass"])
+    gone.wait()
+    old.write_text(str(gone.pid))
+    with worktree._locked(target):
+        pass
+    assert old.read_text() == str(gone.pid)
 
 
 def test_a_lock_that_cannot_be_deleted_says_so(tmp_path, monkeypatch):
