@@ -263,6 +263,9 @@ these hold; otherwise it reads "inconclusive (gate not isolated: <reason>)" and 
 5. A test command the entry's image can run: the uncached image has only the standard library, so
    `python -m unittest` works and `pytest` needs a cached entry (built with `graph gate-cache build`).
 
+Start `graph` with no `PYTHONPATH` that names a checkout, a worktree or the state directory. A package there
+is imported before agentgraph's own, and nothing in agentgraph can refuse it (a gap line in the change).
+
 A project whose gates do not go through `VerifierHandoff` records their facts with `gate_facts(sandbox,
 checkout, probe, cancelled)`; a gate that writes those keys by hand is not supported. No entry is recorded
 on this branch, so today every gate reads not isolated; an entry needs its own PR, probe evidence and the

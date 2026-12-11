@@ -325,8 +325,8 @@ def build_cache(
         (Path(scratch) / "base.lock").write_bytes((base_lock or b"") if lockfile else b"")
         # G4: the container's user owns nothing here, so it reads as "other"; the mount is read-only anyway.
         Path(scratch).chmod(0o755)
-        for name in _RECORD:
-            (Path(scratch) / name).chmod(0o644)
+        for kept in _RECORD:
+            (Path(scratch) / kept).chmod(0o644)
         call([podman, "unshare", "chown", "-R", GATE_USER, str(out)])
         argv = [
             podman, "run", "--rm", "--name", name, "--http-proxy=false",

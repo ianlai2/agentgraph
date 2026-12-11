@@ -117,6 +117,7 @@ On the hosted runner, a required job (not a measurement), because a path proven 
     - a leaking engine must be caught by the probe and run no test;
     - a leaking flag must read "no entry for this identity (the nearest entry differs in flags)".
   - The leak is made at the engine by a `podman` wrapper first on `PATH`, which turns `--network none` into the host's network. A `PodmanSandbox` subclass cannot do it, because the kernel probe's child builds a stock `PodmanSandbox`. The wrapper leaves the identity unchanged, and the job checks that it does.
+- Gap (codex's second review, row 3): the operator's import path. A `PYTHONPATH` entry comes before site-packages, so a planted `agentgraph`, or a planted stdlib module, runs before any check in the package could refuse it. The generated `graph` script does not use `-I`. Only the operator's environment closes this: start `graph` with no `PYTHONPATH` that names a checkout, a worktree or the state directory. The probe's child does use `-I`, and no agent can set the operator's environment.
 - Not tested: a real pytest in the gate (the uncached image has the standard library only, so the change's test is `unittest`); the cached gate end to end; a probe that leaks on the CLI path, since with no entry it does not run there.
 
 ## Risks / Trade-offs

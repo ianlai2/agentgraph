@@ -165,7 +165,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 10  # at least twice its measured time; first estimate, re-measured after its first run
+    timeout-minutes: 10  # at least twice its measured time, 0.5 min (run 48743838002)
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6

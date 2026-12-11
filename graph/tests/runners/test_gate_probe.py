@@ -272,6 +272,12 @@ _OK = (False, False, False, False)  # not timed out, cancelled, cut short or ove
     stdout=json.dumps({"result": "clean", "reached": ["read:mailbox"], "why": []}), named="mine", code=0, flags=_OK
 )
 @example(stdout=json.dumps({"result": "clean", "reached": [], "why": ["no control"]}), named="mine", code=0, flags=_OK)
+@example(
+    stdout=json.dumps({"result": "inconclusive", "reached": ["read:mailbox"], "why": ["x"]}),
+    named="mine",
+    code=0,
+    flags=_OK,
+)
 def test_the_probe_is_clean_only_when_its_child_exits_0_and_names_nothing_it_reached(stdout, named, code, flags):
     """Codex review of b19356b, row 3: the parser checked field types only, so `{"result": "clean", "reached":
     ["read:mailbox"]}` was clean, with a non-zero exit too. One rule now, checked over arbitrary answers: a
@@ -298,3 +304,6 @@ def test_the_probe_is_clean_only_when_its_child_exits_0_and_names_nothing_it_rea
     )
     assert verdict.result in ("clean", "fail", "inconclusive")
     assert (verdict.result == "clean") == clean, (stdout, named, code, flags, verdict)
+    reached = isinstance(said, dict) and isinstance(said.get("reached"), list) and said["reached"]
+    if reached and verdict.reached:  # codex's second review, row 4: a reached canary is a failed probe
+        assert verdict.result == "fail", (stdout, named, code, flags, verdict)

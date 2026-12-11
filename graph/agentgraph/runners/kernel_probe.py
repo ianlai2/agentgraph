@@ -497,7 +497,9 @@ def run(
     ):
         return Verdict("inconclusive", [], ["the probe's child gave no verdict"])
     verdict = Verdict(got["result"], got["reached"], got["why"])
-    if verdict.result == "clean" and (r.returncode != 0 or verdict.reached or verdict.why):
+    if verdict.reached and verdict.result != "fail":  # codex's second review, row 4: a reached canary is a fail,
+        return Verdict("fail", verdict.reached, [*verdict.why, f"the probe's child said {verdict.result}"])
+    if verdict.result == "clean" and (r.returncode != 0 or verdict.why):
         return Verdict(
             "inconclusive", verdict.reached, [*verdict.why, "the probe's child said clean but did not end clean"]
         )

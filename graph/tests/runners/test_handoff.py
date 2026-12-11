@@ -743,6 +743,33 @@ def test_on_a_kernel_no_clean_probe_covered_the_probe_runs_first_in_the_same_job
     assert (ok, meta["gate_kernel_probe"], box.calls) == (False, None, ["gate"]), "another identity passed"
 
 
+@pytest.mark.parametrize("word", ["fail", "clean", "inconclusive"])
+def test_any_probe_answer_that_names_a_reached_canary_stops_the_test_command(repo, monkeypatch, word):
+    """Codex's second review, row 4: only the word `fail` stopped the command, so a probe answering
+    "inconclusive" (or "clean") with a canary reached ran agent code in a sandbox shown to leak. A reached
+    canary stops it whatever the word, and the gate reads as a failed probe does."""
+    from agentgraph.core import orchestrator
+    from agentgraph.core.orchestrator import GATE_PROBE_FAILED, GateEntry
+
+    entry = GateEntry("box", "1", "test", "image", "flags", "p", "1", "0" * 40, kernels=("seen",))
+    monkeypatch.setattr(orchestrator, "ISOLATED_GATES", frozenset({entry}))
+    sha = git(repo, "rev-parse", "HEAD")
+    box = _KernelBox("unseen")
+    probe = lambda b, root, cancelled: Verdict(word, ["read:mailbox"], [])  # noqa: E731
+    inner = Inner(action={"artifacts": [{"key": VERDICT, "content": "pass: fine"}]})
+    res = VerifierHandoff(inner, ["true"], change_id="main", sandbox=box, kernel_probe=probe).run(
+        inp({HANDOFF: json.dumps({"branch": "main", "sha": sha})}),
+        RunContext("r1", "ver", 1, str(repo), state_dir=str(repo.parent / "state")),
+    )
+    m = res.meta
+    assert box.calls == [], f"the test command ran after a probe answering {word!r} reached a canary"
+    assert (m["gate_result"], m["gate_kernel_probe"], m["gate_probe_reached"]) == (
+        GATE_PROBE_FAILED,
+        "fail",
+        "read:mailbox",
+    ), m
+
+
 def test_a_kernel_probe_that_reached_a_canary_stops_the_test_command(repo, monkeypatch):
     """Gate wiring 1.2, D2: on an uncovered release, a probe that reached a canary means the sandbox leaks
     on this kernel, so the test command never runs there. The gate reads not isolated, naming the canaries,

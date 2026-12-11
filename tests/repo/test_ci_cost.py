@@ -47,7 +47,7 @@ MEASURED = {
     "graph-slow": 5.8,
     "vendored": 10.7,
     "docker": 0.2,
-    "gate-e2e": 2.0,  # an estimate from the gate-probe job's podman steps (run 48740221009); re-measured
+    "gate-e2e": 0.5,  # run 48743838002 (134a933): 0.5, measured; first estimated at 2.0
     "openspec": 0.5,
     "changes": 0.1,
     "report": 0.1,

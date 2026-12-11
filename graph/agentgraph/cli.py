@@ -117,11 +117,16 @@ def _repo_places(where: Path) -> list[tuple[str, Path]]:
     return [("the repository", repo)] + [("a worktree", w) for w in worktrees]
 
 
-def refuse_a_cache_inside(cache: Path, args, workdirs: list[str] | tuple[str, ...] = ()) -> None:
+def refuse_a_cache_inside(
+    cache: Path, args, workdirs: list[str] | tuple[str, ...] = (), repos: list[Path] | tuple[Path, ...] = ()
+) -> None:
     """Gate wiring 2.7, D2b: a gate cache and the places a run or an agent writes stay apart: the state
     directory, the repository this command runs in and every agent's workdir is in, and each of their
-    worktrees. The cache may be in none of them, nor hold one, each path read through links first."""
+    worktrees, and each repository in `repos` (the one a cache is built for) and its worktrees. The cache may be
+    in none of them, nor hold one, each path read through links first."""
     places = [("the state directory", Path(db_path(args)).parent), *_repo_places(Path.cwd())]
+    for repo in repos:
+        places += _repo_places(repo)
     for workdir in workdirs:
         places += [("an agent's workdir", Path(workdir)), *_repo_places(Path(workdir))]
     where = cache.resolve()
@@ -291,11 +296,11 @@ def cmd_gate_cache_build(args) -> int:
     from agentgraph.runners import sandbox
 
     out = Path(args.dir).resolve()
-    refuse_a_cache_inside(out, args)
-    found = _repo_places(Path(args.repo or ".").resolve())
+    found = _repo_places(Path(args.repo or ".").resolve())  # the target first: the cache is checked against it
     if not found:
         raise CliError(f"{args.repo or Path.cwd()} is not in a git repository")
     repo = found[0][1]
+    refuse_a_cache_inside(out, args, repos=[repo])
     try:
         reqs = sandbox.base_file(repo, args.base, args.requirements)
         base_lock = sandbox.base_file(repo, args.base, args.lockfile)

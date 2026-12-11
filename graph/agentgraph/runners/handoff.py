@@ -195,7 +195,7 @@ def _probe_kernel(sandbox: GateSandbox, probe: Probe | None, cancelled: Callable
             shutil.rmtree(root, ignore_errors=True)
     if not isinstance(verdict, Verdict) or verdict.result not in ("clean", "fail", "inconclusive"):
         return "inconclusive", None
-    if verdict.result == "fail":
+    if verdict.result == "fail" or verdict.reached:  # a reached canary stops the command, whatever the word
         return "fail", ", ".join(verdict.reached) or "an unnamed canary"
     return verdict.result, None
 

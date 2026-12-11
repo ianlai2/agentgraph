@@ -172,3 +172,25 @@ The rule: the verifier judges the change only; whether the gate is isolated is t
   - This container has no podman, so the job's first CI run is its first real run.
   - `gate-e2e`'s 2.0 minutes in `MEASURED` is an estimate from the gate-probe job's podman steps. It is re-measured from the first run.
 - Before the push: `prove_tests.py --changed origin/gate-isolation`: 386 of 386 killed. The full suite with `--strict-skips` passes.
+
+## 2026-12-11 — codex's second review of b19356b..134a933, four rows, test-first
+- Row 1 (high): `build_cache` named its container, then a loop over the scratch files reused `name`. Every build ran as `base.lock`, and its cleanup removed that name, whoever's it was.
+  - Failing first: `AssertionError: ['base.lock', 'base.lock']`.
+  - Fixed by renaming the loop variable. Each build now runs and removes a container of its own name.
+  - Prevention: ruff has no rule for a loop that rebinds a name read after the loop (`PLW2901` covers rebinding inside the loop). So `test_no_loop_rebinds_a_name_read_after_it` is a small AST check over `agentgraph/` and `scripts/`. It caught the old code and finds nothing now. Its first draft flagged four harmless reuses (a name not read after its loop), so it now flags only a read after the loop and before the name is bound again.
+- Row 2 (high): `gate-cache build --repo` checked the cache against the current directory's repository before `--repo` was resolved.
+  - Failing first: run from an unrelated directory with the output inside the target, `assert 0 == 2`.
+  - The target is now resolved first, and the cache is checked against it and its worktrees, as well as the state directory and the current repository.
+- Row 4: only the word `fail` stopped the test command.
+  - Failing first: an answer of "inconclusive" or "clean" with `reached: ["read:mailbox"]` ran the command (`assert ['gate'] == []`).
+  - Now a well-formed answer that names a reached canary is a failed probe in `kernel_probe.run`, and in `_probe_kernel` too, whatever its word. The gate reads as a failed probe does.
+  - The property test over arbitrary answers now asserts it, and a parametrized gate test covers each word.
+- Row 3: not built; it is a gap line. No check inside agentgraph can refuse a planted package on the import path, because `PYTHONPATH` entries come before site-packages. A planted `agentgraph`, or a planted stdlib module such as `json`, is imported and run before any line of the real package can check anything. The generated `graph` script does not run Python with `-I`.
+  - A check after import would only catch a planted copy that shadows nothing it already ran, so it would give false assurance.
+  - An editable install (`uv sync`) puts `graph/` itself, inside the repository, on the path, so the rule as written would refuse the normal `uv run graph serve`.
+  - What does hold: the probe's child runs with `-I`, so it ignores `PYTHONPATH`; no agent can set the operator's environment; and the test's own docstring states its precondition, that the package is first on the path.
+  - The gap goes to the operator: start `graph` with no `PYTHONPATH` that names a checkout, a worktree or the state directory.
+- `gate-e2e`'s `MEASURED` is now 0.5 minutes, from run 48743838002.
+- Mutants: five new ones, one per check, all killed.
+- The first `--changed` run killed 393 of 394. `a-clean-answer-that-reached-a-canary-is-clean` survived, because row 4's new branch makes any answer with a reached canary a fail before the clean check runs, so `verdict.reached` in that check had become dead. It is removed. That mutant now plants the bug in the new branch, exempting the word "clean", and its two siblings were re-anchored.
+- Before the push: `prove_tests.py --changed origin/gate-isolation`: 394 of 394 killed. The full suite with `--strict-skips` passes.

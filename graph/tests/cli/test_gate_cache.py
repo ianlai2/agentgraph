@@ -39,6 +39,26 @@ def built(monkeypatch):
     return calls
 
 
+def test_a_cache_built_for_another_repository_is_checked_against_that_repository_and_its_worktrees(
+    tmp_path, monkeypatch, built
+):
+    """Codex's second review, row 2: `--repo` named the target, but the place check read the repository of the
+    directory the command ran in, so a cache inside the target, or its worktree, was built."""
+    repo = _repo(tmp_path / "t")
+    wt = tmp_path / "t" / "wt"
+    _git(repo, "worktree", "add", "-q", str(wt), "-b", "side")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    argv = ["--db", str(tmp_path / "state" / "m.db"), "gate-cache", "build", "--base", "main", "--repo", str(repo)]
+    files = ["--requirements", "requirements.txt", "--lockfile", "uv.lock"]
+    for inside in (repo / ".cache" / "gate", wt / "cache"):
+        assert cli.main([*argv, *files, str(inside)]) == 2, inside
+    assert built == [], "nothing is built inside the target repository or its worktree"
+    assert cli.main([*argv, *files, str(tmp_path / "caches" / "ok")]) == 0
+    assert len(built) == 1
+
+
 def test_gate_cache_build_reads_the_bases_files_never_the_working_tree(tmp_path, monkeypatch, built):
     repo = _repo(tmp_path)
     (repo / "uv.lock").write_bytes(b"working tree lock\n")

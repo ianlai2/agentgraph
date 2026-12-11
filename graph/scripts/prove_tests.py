@@ -2157,7 +2157,11 @@ MUTANTS += [
         "a-clean-answer-that-reached-a-canary-is-clean",
         "tests/runners/test_gate_probe.py::test_the_probe_is_clean_only_when_its_child_exits_0_and_names_nothing_it_reached",
         [
-            (GATE_PROBE, "(r.returncode != 0 or verdict.reached or verdict.why)", "(r.returncode != 0 or verdict.why)"),
+            (  # since codex's second review, row 4, a reached canary makes any answer a fail, before this check
+                GATE_PROBE,
+                '    if verdict.reached and verdict.result != "fail":',
+                '    if verdict.reached and verdict.result not in ("fail", "clean"):',
+            ),
         ],
     ),
     Mutant(  # row 3: clean with a reason is clean
@@ -2166,8 +2170,8 @@ MUTANTS += [
         [
             (
                 GATE_PROBE,
-                "(r.returncode != 0 or verdict.reached or verdict.why)",
-                "(r.returncode != 0 or verdict.reached)",
+                "(r.returncode != 0 or verdict.why)",
+                "(r.returncode != 0)",
             ),
         ],
     ),
@@ -2175,7 +2179,7 @@ MUTANTS += [
         "a-clean-answer-that-exited-non-zero-is-clean",
         "tests/runners/test_gate_probe.py::test_the_probe_is_clean_only_when_its_child_exits_0_and_names_nothing_it_reached",
         [
-            (GATE_PROBE, "(r.returncode != 0 or verdict.reached or verdict.why)", "(verdict.reached or verdict.why)"),
+            (GATE_PROBE, "(r.returncode != 0 or verdict.why)", "(verdict.why)"),
         ],
     ),
     Mutant(  # row 2: the toy's podman gate names the host's Python
@@ -4740,6 +4744,43 @@ MUTANTS += [  # gate wiring 4.1: the judges of the end-to-end podman check
         "tests/test_gate_e2e.py::test_the_leaking_engine_changes_only_the_network_flag",
         [(E2E_, '        \'  if [ "$prev" = "--network" ] && [ "$a" = none ]; then a=host; fi\\n\'\n', "")],
         platform="posix",
+    ),
+    Mutant(
+        "a-cache-build-is-named-after-its-last-scratch-file",
+        "tests/runners/test_sandbox.py::test_each_cache_build_names_its_own_container_and_removes_only_that_one",
+        [
+            (
+                SANDBOX_,
+                "        for kept in _RECORD:\n            (Path(scratch) / kept).chmod(0o644)",
+                "        for name in _RECORD:\n            (Path(scratch) / name).chmod(0o644)",
+            )
+        ],
+    ),
+    Mutant(
+        "a-loop-that-rebinds-a-later-read-name-passes",
+        "tests/test_guardrails.py::test_no_loop_rebinds_a_name_read_after_it",
+        [
+            (
+                "tests/test_guardrails.py",
+                "                    found.append((loop.lineno, t.id))",
+                "                    pass",
+            )
+        ],
+    ),
+    Mutant(
+        "a-cache-for-another-repository-is-checked-against-the-current-one",
+        "tests/cli/test_gate_cache.py::test_a_cache_built_for_another_repository_is_checked_against_that_repository_and_its_worktrees",
+        [(CLI, "    refuse_a_cache_inside(out, args, repos=[repo])", "    refuse_a_cache_inside(out, args)")],
+    ),
+    Mutant(
+        "a-probe-that-reached-a-canary-may-say-another-word",
+        "tests/runners/test_gate_probe.py::test_the_probe_is_clean_only_when_its_child_exits_0_and_names_nothing_it_reached",
+        [(GATE_PROBE, '    if verdict.reached and verdict.result != "fail":', "    if False:")],
+    ),
+    Mutant(
+        "the-gate-runs-the-command-after-a-reached-canary-not-called-fail",
+        "tests/runners/test_handoff.py::test_any_probe_answer_that_names_a_reached_canary_stops_the_test_command",
+        [(HANDOFF_, '    if verdict.result == "fail" or verdict.reached:', '    if verdict.result == "fail":')],
     ),
 ]
 

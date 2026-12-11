@@ -255,6 +255,19 @@ def test_the_cache_is_built_from_wheels_only_with_hashes_and_no_host_mounts_but_
         assert part in script, part
 
 
+def test_each_cache_build_names_its_own_container_and_removes_only_that_one(tmp_path):
+    """Codex's second review, row 1: the build's container name was overwritten by a loop over the scratch
+    files, so every build ran as `base.lock` and its cleanup removed that name, whoever's it was."""
+    pm = _Podman()
+    build_cache(b"", tmp_path / "c1", call=pm.call, run=pm.run)
+    build_cache(b"", tmp_path / "c2", call=pm.call, run=pm.run)
+    names = [argv[argv.index("--name") + 1] for argv in pm.ran]
+    assert all(n.startswith("agentgraph-cache-") for n in names), names
+    assert len(set(names)) == 2, names
+    removed = [c[-1] for c in pm.calls if c[1:3] == ["rm", "-f"]]
+    assert removed == names, (removed, names)
+
+
 def test_a_gate_with_a_cache_mounts_it_read_only_and_finds_its_tools_first(tmp_path):
     pm = _Podman()
     cache = tmp_path / "cache"
