@@ -2163,6 +2163,28 @@ MUTANTS += [
             )
         ],
     ),
+    Mutant(  # codex's whole-PR read of PR 5, row 2.2: the real-interpreter check's inline code can never print
+        "the-interpreter-check-sees-nothing-run",
+        "tests/runners/test_containment.py::test_the_real_interpreter_check_sees_inline_code_that_runs",
+        [
+            (
+                "tests/runners/test_containment.py",
+                """[sys.executable, *words, "-c", "print('inline-ran')"]""",
+                """[sys.executable, *words, "-c", "pass"]""",
+            )
+        ],
+    ),
+    Mutant(  # row 2.2: a word that names the script has no file, so the interpreter never reaches one
+        "the-interpreter-check-passes-a-run-that-reached-nothing",
+        "tests/runners/test_containment.py::test_an_accepted_python_rule_never_runs_inline_code_in_the_real_interpreter",
+        [
+            (
+                "tests/runners/test_containment.py",
+                '{"t.py", "mod.py", *(w for w in words if not w.startswith("-") and "=" not in w)}',
+                '{"t.py", "mod.py"}',
+            )
+        ],
+    ),
     Mutant(  # codex's whole-PR read of PR 5, row 2.5: a timed wait called by a bare name is not counted
         "a-timed-wait-by-another-name-is-not-counted",
         "tests/test_guardrails.py::test_the_wait_budget_fails_on_the_original_flaky_test_and_every_bypass",

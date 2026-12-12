@@ -8,9 +8,10 @@ from __future__ import annotations
 
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
-from hypothesis import given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 from agentgraph.runners import cli_specs
@@ -262,15 +263,37 @@ def test_a_scoped_interpreter_rule_stays_scoped_whatever_follows_it(prog, words)
 
 @settings(max_examples=60, derandomize=True, deadline=None)
 @given(st.lists(PY_WORDS, min_size=1, max_size=4).map(lambda ws: sum(ws, [])))
+@example(["default"])  # a script named by a word that is not t.py: its file must exist for the run to reach it
+@example(["-bI", "-m", "mod"])  # -I takes the working folder off the path: the module is looked up, not found
 def test_an_accepted_python_rule_never_runs_inline_code_in_the_real_interpreter(tmp_path_factory, words):
     """The table is checked against the interpreter itself: an accepted rule, followed by `-c`, must not
-    run that code. Cannot observe: an option this Python does not have but another version does."""
+    run that code. Cannot observe: an option this Python does not have but another version does.
+    Codex's whole-PR read of PR 5, row 2.2: an interpreter that never started passed too. Each example must
+    also have reached its script or module, or ended cleanly (an option such as `-V` that runs nothing), and
+    the controls below show the same run sees inline code that does run."""
     if scope_problems(_rule("python", words)) is not None:
         return
-    work = tmp_path_factory.mktemp("rule")
-    (work / "t.py").write_text("")
-    (work / "mod.py").write_text("")
-    r = subprocess.run(
+    r = _python_then_inline(tmp_path_factory.mktemp("rule"), words)
+    assert "inline-ran" not in r.stdout, words
+    # an option this Python does not take in that form (`-Q`, only another version's; `--opt=value`) is refused
+    # by it with its usage before anything runs: the stated limit, and no code of any kind ran
+    unknown_here = r.returncode == 2 and r.stderr.lower().startswith("unknown option") and "usage:" in r.stderr
+    # Python reached `-m`'s module and looked it up (under -I the working folder is off the path; `-m --help`
+    # names a module `--help`), and `-m` took the rest of the line as that module's arguments
+    looked_up = r.returncode == 1 and ": No module named " in (r.stderr.strip().splitlines() or [""])[-1]
+    reached = SCRIPT_RAN in r.stdout or r.returncode == 0 or looked_up
+    assert reached or unknown_here, (words, r.returncode, r.stderr[-300:])
+
+
+SCRIPT_RAN = "script-ran"
+
+
+def _python_then_inline(work: Path, words: list[str]) -> subprocess.CompletedProcess[str]:
+    """This Python run with `words`, then `-c` code that prints `inline-ran`; its script and module print
+    SCRIPT_RAN, as does a file for every other word that may name the script."""
+    for name in {"t.py", "mod.py", *(w for w in words if not w.startswith("-") and "=" not in w)}:
+        (work / name).write_text(f"print({SCRIPT_RAN!r})\n")  # every word that may name the script
+    return subprocess.run(
         [sys.executable, *words, "-c", "print('inline-ran')"],
         cwd=work,
         capture_output=True,
@@ -278,7 +301,18 @@ def test_an_accepted_python_rule_never_runs_inline_code_in_the_real_interpreter(
         timeout=30,
         stdin=subprocess.DEVNULL,
     )
-    assert "inline-ran" not in r.stdout, words
+
+
+def test_the_real_interpreter_check_sees_inline_code_that_runs(tmp_path):
+    """The controls of the check above: words that leave Python reading options let the inline code run, and
+    the run sees it; words that name a script run the script, not the code."""
+    for refused in (["-u"], ["-I", "-B"], ["-W", "default"]):
+        assert scope_problems(_rule("python", refused)) is not None, refused
+        assert "inline-ran" in _python_then_inline(tmp_path, refused).stdout, refused
+    for accepted in (["t.py"], ["-m", "mod"], ["-u", "t.py"]):
+        assert scope_problems(_rule("python", accepted)) is None, accepted
+        r = _python_then_inline(tmp_path, accepted)
+        assert SCRIPT_RAN in r.stdout and "inline-ran" not in r.stdout, (accepted, r.stdout)
 
 
 def test_an_inline_code_flag_attached_or_bundled_is_still_refused():

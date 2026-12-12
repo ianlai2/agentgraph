@@ -46,6 +46,7 @@ Each: a test seen failing first, the smallest change that passes, and a named mu
 - [x] 3.24 Whole-PR read, row 2.3: the two tests that count a job's charges run on a clock that stands still, so only the final charge is made whatever the job's start-up time; their mutants (`a-failed-backend-skips-the-last-charge`, `a-job-charges-last-only-if-its-record-is-deleted`) still killed
 - [x] 3.25 Whole-PR read, row 2.4: the registry race is made at a fixed point (a second write between the first's read and its write, asked not to wait), not widened by a sleep (`test_a_registry_write_made_while_another_holds_it_is_not_lost`, mutant `worktree-registry-unlocked`); test_worktree's fixed-sleep budget goes from 1 to 0
 - [x] 3.26 Whole-PR read, row 2.5: `asyncio.wait_for`, `asyncio.wait` and `concurrent.futures.wait` count as timed waits by any name (an import's `as`, `from ... import *`, a module-level alias), six new bypass cases (mutant `a-timed-wait-by-another-name-is-not-counted`)
+- [x] 3.27 Whole-PR read, row 2.2: the real-interpreter check shows each run reached its script or module (or ended cleanly, or was refused by this Python's own usage error), writes a file for every word that may name the script, and has controls showing it sees inline code that runs (`test_the_real_interpreter_check_sees_inline_code_that_runs`; mutants `the-interpreter-check-sees-nothing-run`, `the-interpreter-check-passes-a-run-that-reached-nothing`)
 
 ## 4. Codex round 18, rows 1 to 4, as the owner decided
 
