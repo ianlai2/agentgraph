@@ -109,9 +109,12 @@ def test_a_run_whose_verifier_ran_no_test_gate_ends_ungated_never_done(make_orc,
     assert (row["status"], row["result"]) == ("ungated", "[inconclusive: no test gate ran] shipped")
 
 
-def test_a_graph_without_a_verifier_still_ends_done(make_orc):
+def test_a_graph_without_a_verifier_ends_ungated_never_done(make_orc):
+    """Codex's whole-PR read of PR 5, row 1.2: a graph with no verifier ended `done`, a lone finishing node
+    reporting success that no test gate ever checked. Nothing verified it, so it ends `ungated`, saying so."""
     orc = make_orc([Node("a", FnRunner(lambda inp, ctx: act(final="ok")), "", can_finish=True)])
-    assert drive(orc, "g", "a")["status"] == "done"
+    row = drive(orc, "g", "a")
+    assert (row["status"], row["result"]) == ("ungated", "[inconclusive: no verifier in the graph] ok")
 
 
 def test_only_a_gate_proven_isolated_passes(make_orc, monkeypatch):
@@ -195,6 +198,37 @@ def test_an_entry_names_the_identity_the_way_the_backend_does():
     fields = ("podman-rootless", "5.7.0", "Linux", "image@sha256:0", "f" * 16)
     entry = GateEntry(*fields, probe="p", ci_run="1", commit="0" * 40, kernels=("6.1-a",))
     assert entry.key == Identity(*fields, kernel="6.1-a").key() == Identity(*fields, kernel="6.2-b").key()
+
+
+def test_a_runner_cannot_name_its_own_pass_isolated_or_dogfood(make_orc):
+    """Codex's whole-PR read of PR 5, row 1.4: only the exact string `pass` was read as a passing gate and
+    replaced by what it counts as, so a runner reporting `pass (isolated)` itself, or the dogfood label, kept
+    it, and its run ended `done` with no isolation proof recorded. Each passing label is the orchestrator's to
+    give: whatever passing label a runner reports, its gate counts as this graph's passing gate does."""
+    from agentgraph.core.orchestrator import GATE_DOGFOOD
+
+    for claimed in (GATE_ISOLATED_PASS, GATE_DOGFOOD, GATE_NOT_ISOLATED):
+        orc = graph(make_orc, verifier("pass", gate=claimed), finish_when_told)
+        row = drive(orc, "g", "c")
+        assert row["status"] == "awaiting_acceptance", (claimed, row["status"], row["result"])
+        assert [r["gate_result"] for r in records(orc, row["id"]) if r["agent"] == "v"][-1] == GATE_NOT_ISOLATED
+
+
+def test_a_runner_never_gets_more_than_the_gate_it_reported(make_orc, monkeypatch):
+    """Row 1.4, its other side: the orchestrator gives a passing label, and never one stronger than the runner
+    reported. A runner whose isolation proof is recorded, reporting its gate not isolated (or the dogfood
+    label), is not recorded as an isolated pass: its run still waits for the human."""
+    from agentgraph.core import orchestrator
+    from agentgraph.core.orchestrator import GATE_DOGFOOD
+
+    entry = GateEntry("podman-rootless", "5.7.0", "Linux", "image@sha256:0", "f" * 16, "p", "1", "0" * 40, ("6.1-a",))
+    monkeypatch.setattr(orchestrator, "ISOLATED_GATES", frozenset({entry}))
+    for weaker in (GATE_NOT_ISOLATED, GATE_DOGFOOD):
+        ver = verifier("pass", gate=weaker, isolation=entry.key, kernel="6.1-a")
+        orc = graph(make_orc, ver, finish_when_told)
+        row = drive(orc, "g", "c")
+        assert row["status"] == "awaiting_acceptance", (weaker, row["status"], row["result"])
+        assert [r["gate_result"] for r in records(orc, row["id"]) if r["agent"] == "v"][-1] == GATE_NOT_ISOLATED
 
 
 def test_a_plain_pass_in_the_record_counts_as_not_isolated(make_orc):

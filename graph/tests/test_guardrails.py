@@ -153,11 +153,10 @@ REAL_TIME: dict[str, dict[str, int]] = {
     "tests/fakes/spawner.py": {"sleep": 1},  # fake CLIs: their own timing is what the runner tests observe
     "tests/runners/test_job.py": {"clock": 2, "sleep": 2, "timed-wait": 2},  # real processes and GPU-hours by wall time
     "tests/runners/test_procs.py": {"clock": 4, "poll": 1, "sleep": 1},  # real process trees
-    "tests/runners/test_worktree.py": {"sleep": 1},
     "tests/test_demo_scripted.py": {"timed-wait": 2},
     "tests/test_notify.py": {"sleep": 2},
 }
-_CLOCK_MODULES = {"time", "asyncio"}
+_CLOCK_MODULES = {"time", "asyncio", "concurrent.futures"}
 _SLEEPS = {("time", "sleep"), ("asyncio", "sleep")}
 _CLOCKS = {
     ("time", "time"),
@@ -167,6 +166,8 @@ _CLOCKS = {
     ("time", "monotonic_ns"),
 }
 _TIMED = {"wait", "wait_for", "get", "join", "acquire", "result"}  # with a timeout: a wait bounded by real time
+# Functions that wait bounded by a timeout, however they are named (codex's whole-PR read of PR 5, row 2.5)
+_TIMED_FUNCS = {("asyncio", "wait_for"), ("asyncio", "wait"), ("concurrent.futures", "wait")}
 KINDS = ("sleep", "poll", "clock", "timed-wait")
 
 
@@ -205,14 +206,14 @@ def real_time_calls(tests: Path) -> dict[str, dict[str, int]]:
             elif isinstance(n, ast.ImportFrom) and n.module in _CLOCK_MODULES:
                 for a in n.names:
                     if a.name == "*":
-                        names = [x for m, x in _SLEEPS | _CLOCKS if m == n.module]
+                        names = [x for m, x in _SLEEPS | _CLOCKS | _TIMED_FUNCS if m == n.module]
                         aliases.update({x: (n.module, x) for x in names})
                     else:
                         aliases[a.asname or a.name] = (n.module, a.name)
         for n in ast.walk(tree):  # `nap = time.sleep` (a second pass: the imports are known now)
             if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name):
                 target = _resolve(n.value, aliases, modules)
-                if target in _SLEEPS | _CLOCKS:
+                if target in _SLEEPS | _CLOCKS | _TIMED_FUNCS:
                     aliases[n.targets[0].id] = target
         counts: Counter[str] = Counter()
         loops = [n for n in ast.walk(tree) if isinstance(n, (ast.While, ast.For, ast.AsyncFor))]
@@ -225,6 +226,9 @@ def real_time_calls(tests: Path) -> dict[str, dict[str, int]]:
                 counts["poll" if id(n) in in_loop else "sleep"] += 1
             elif what in _CLOCKS:
                 counts["clock"] += 1
+            elif what in _TIMED_FUNCS:  # by any name: `bounded = asyncio.wait_for`, `from asyncio import wait as w`
+                timeout = any(k.arg == "timeout" for k in n.keywords)
+                counts["timed-wait"] += timeout or (what[1] == "wait_for" and len(n.args) == 2)
             elif (
                 isinstance(n.func, ast.Attribute)
                 and n.func.attr in _TIMED
@@ -386,6 +390,13 @@ BYPASSES = {
     "def f(q):\n    q.get(timeout=0.2)\n": "timed-wait",
     "import time\n\n\ndef f(ready):\n    while not ready():\n        time.sleep(0.01)\n": "poll",
     "import time\n\n\ndef f():\n    return time.perf_counter()\n": "clock",
+    # codex's whole-PR read of PR 5, row 2.5: a timed wait called by a bare name was not counted
+    "from asyncio import wait_for as bounded\n\n\nasync def f(x):\n    await bounded(x, 0.2)\n": "timed-wait",
+    "from asyncio import wait_for\n\n\nasync def f(x):\n    await wait_for(x, timeout=0.2)\n": "timed-wait",
+    "from asyncio import *\n\n\nasync def f(x):\n    await wait_for(x, 0.2)\n": "timed-wait",
+    "import asyncio\n\nbounded = asyncio.wait_for\n\n\nasync def f(x):\n    await bounded(x, 0.2)\n": "timed-wait",
+    "from asyncio import wait as settle\n\n\nasync def f(xs):\n    await settle(xs, timeout=0.2)\n": "timed-wait",
+    "from concurrent.futures import wait as settle\n\n\ndef f(xs):\n    settle(xs, timeout=0.2)\n": "timed-wait",
 }
 
 
@@ -405,7 +416,7 @@ def test_the_wait_budget_fails_on_the_original_flaky_test_and_every_bypass(tmp_p
     for i, (source, kind) in enumerate(BYPASSES.items()):
         f = tmp_path / "tests" / f"test_bypass_{i}.py"
         f.write_text(source, encoding="utf-8")
-        assert real_time_calls(tmp_path / "tests")[f"tests/test_bypass_{i}.py"] == {kind: 1}, source
+        assert real_time_calls(tmp_path / "tests").get(f"tests/test_bypass_{i}.py") == {kind: 1}, source
 
 
 def test_a_string_join_is_not_a_wait_but_a_thread_join_is(tmp_path):
