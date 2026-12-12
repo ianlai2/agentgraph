@@ -105,7 +105,7 @@ don't share Safari's storage, so the token is asked for once more there.
 
 | | Fly.io (cloud) | Windows PC + Tailscale |
 |---|---|---|
-| Agents run when your PC is off | yes | no |
+| Agents run when the Windows PC is off | yes | no |
 | Reachable from | anywhere, HTTPS, token-protected | only your own devices on your tailnet |
 | Cost | a few dollars a month | free |
 
