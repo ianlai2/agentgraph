@@ -91,7 +91,7 @@
 
 ## 2026-12-12: no mutant stays listed; the Windows leg enforces
 
-Steering's item after the CI limits: each of the 16 mutants listed in `UNCOUNTED` on this branch, and the 5 the Windows leg printed as `would-not-count` (run 48916054577 and every upper head's run), is made to count or removed with its claim. None was removed: all 21 now count, `UNCOUNTED` is gone, and the Windows leg fails the job as Linux does. Each was re-run alone on the harness after its change (Linux ones here; the Windows ones are judged on the next Windows run).
+Steering's item after the CI limits: each of the 16 mutants listed in `UNCOUNTED` on this branch, and the 5 the Windows leg printed as `would-not-count` (run 48916054577 and every upper head's run), is made to count or removed with its claim. None was removed: all 21 now count, `UNCOUNTED` is gone, and the Windows leg fails the job as Linux does. Each was re-run alone on the harness after its change (Linux ones here; the Windows ones on the Windows job of CI run 48985477710 on 2e55e73, green on attempt 1, which killed all 36 of its own, none surviving or not counted).
 
 | Mutant | Was | Now |
 |---|---|---|
@@ -114,4 +114,14 @@ Steering's item after the CI limits: each of the 16 mutants listed in `UNCOUNTED
 
 - Failing first: `test_every_leg_fails_the_run_on_a_mutant_that_does_not_count` failed on the old harness with `AssertionError: assert (not True)`, `hasattr(prove_tests, 'UNCOUNTED')`. Its two harness mutants (`the-windows-leg-counts-what-it-should-not`, `the-windows-leg-runs-a-target-that-failed-unchanged`) are killed by AssertionError. The two tests of the old mechanism and their mutants are removed with it.
 - Wait budget: `test_leases.py` timed waits fell from 2 to 1 and `test_stall.py` no longer reaches a run on the real clock; both budgets lowered.
-- Watch out: the three Windows lock twins and the codex twin cannot run here; their kinds are read from the Windows job of the next run.
+- Watch out: the three Windows lock twins and the codex twin cannot run here; their kinds were read from the Windows job of CI run 48985477710 on 2e55e73: `codex-probe-lists-no-windows-process` by OSError, `a-lock-is-a-file-that-must-not-exist-on-windows` by FileExistsError, the other three by `pytest.fail`.
+
+## 2026-12-12: codex's read of 008af5d..2e55e73, rows 1 to 4
+
+Codex read the new work on this branch (the lock change was not read again): FAIL, four rows. Steering approved each fix.
+
+- Row 1, `a-renewal-has-no-deadline`: its kill still followed the runner's 10 s cap. The renewal's deadline is now a seam, `Limits.deadline`, whose default is `asyncio.wait_for`, as before. The test gives it `Deadline` (tests/core/conftest.py), which times out a renewal scripted to take longer than its deadline on the step clock, with no real wait, and records each deadline it was given. The test asserts the deadline was what was left of the lease (0.1 s), that the heartbeat stopped the runner, and `lease_lost`; its `drive` no longer needs 30 s. Failing first: `TypeError: Limits.__init__() got an unexpected keyword argument 'deadline'`. The mutant is now killed by AssertionError at test_leases.py:374 (the deadline given was `None`) in 0.9 s of run, where it took the 10 s cap before. The wait budget does not move: the file's one counted wait is that cap in `_until`, which still bounds any mutant that never cancels.
+- Row 2, the one-failed-renewal test: `Wake` now records, as it fires, whether each event it was given was already set. The test asserts the wake fired after four renewals and found the runner not yet told to stop (`wake.were_set == [False]`), so a cancel by the heartbeat and the scripted one are told apart. New mutant `a-failed-renewal-stops-the-runner-and-still-counts` (the heartbeat sets the cancel on its retry and renews on, the result still applied): it is killed by AssertionError at test_leases.py:279, as is `heartbeat-cancels-on-one-failure`. The old test also killed the new mutant, at its renewal count (line 277), since a stopped runner ends the heartbeat; the new assertion names the cause.
+- Row 3, `no-heartbeat`: its recorded failure, run by hand on the mutated source: `AssertionError: assert 'dead_lettered' == 'done'` at tests/core/test_leases.py:35, in `test_long_run_keeps_its_lease_and_runs_once`. The interval is lengthened a hundredfold, so the scripted beats move the clock past the lease before any renewal, the lease runs out, the message is reclaimed past its last attempt and the run ends dead-lettered. The harness reports the same kill, by AssertionError at line 35.
+- Row 4: the section above cited a run to come for the Windows kinds; it now cites CI run 48985477710 on 2e55e73 and the kinds that run's Windows job printed.
+
