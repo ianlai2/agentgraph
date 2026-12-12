@@ -123,7 +123,7 @@ def test_a_verdict_on_an_older_handoff_does_not_count(make_orc):
 
 def test_a_graph_without_a_verifier_finishes_freely(make_orc):
     orc = make_orc([Node("a", FnRunner(lambda inp, ctx: act(final="ok")), "", can_finish=True)])
-    assert drive(orc, "g", "a")["status"] == "done"
+    assert drive(orc, "g", "a")["status"] == "ungated"
 
 
 def test_a_verdict_from_a_rejected_call_does_not_count(make_orc):

@@ -99,6 +99,9 @@ def check(
     if not isinstance(run, dict) or not isinstance(jobs, list):
         return [f"{where}: the API gave no run or jobs: {c.line}"]
     out = []
+    if run.get("path") != check_report.WORKFLOW:  # codex's whole-PR read of PR 5, row 3.5: another workflow's run
+        out.append(f"{where} is not a run of {check_report.WORKFLOW} (it ran {run.get('path')!r}), so it backs no claim: {c.line}")
+        return out
     if not str(run.get("head_sha", "")).startswith(c.sha):
         out.append(f"{where} ran at {str(run.get('head_sha'))[:7]}, not {c.sha}: {c.line}")
     if (c.result or c.mutants) and run.get("status", "completed") != "completed":

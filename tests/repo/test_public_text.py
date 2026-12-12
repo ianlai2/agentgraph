@@ -35,7 +35,7 @@ def test_each_kind_of_private_text_is_found():
 def test_ordinary_text_passes():
     # the control: these look close and are fine
     ok = (
-        "a Windows 11 machine",
+        "a run on Windows",
         "C:\\codex-probe",
         "/home/runner/work (a CI runner)",
         "noreply@anthropic.com",

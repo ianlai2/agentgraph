@@ -302,7 +302,8 @@ leverage is to give agents tools through a code-execution sandbox (`search` +
 A graph is a set of agents wired together by who may message whom. Each agent
 is backed by a runner; `ScriptedRunner` answers with canned replies, so you can
 run a whole graph with no CLI and no network. `Orchestrator` drives the run
-until it is done.
+until it ends; with no verifier in the graph it ends `ungated`, since nothing
+checked the result.
 
 ```python
 import asyncio

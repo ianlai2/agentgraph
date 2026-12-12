@@ -43,4 +43,4 @@ Fixes only: anything new goes to steering or `notes.md` "Proposed follow-ups".
 
 - [x] 6.1 Proposal-review leftovers: the terminal-runners proposal's "Runtime and auth", `Store.close()`.
 - [x] 6.2 Docs: AGENTS.md rules, `features/`, README, the verify-graph skill.
-- [ ] 6.3 `check-all` green, log in `evidence/`; `openspec validate --all --strict`; archive.
+- [x] 6.3 `check-all` green, log in `evidence/`; `openspec validate --all --strict`; archive.

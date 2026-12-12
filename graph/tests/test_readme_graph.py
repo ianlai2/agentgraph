@@ -15,9 +15,9 @@ def example() -> str:
     return m.group(1)
 
 
-def test_readme_example_runs_and_ends_done(tmp_path, monkeypatch, capsys):
+def test_readme_example_runs_to_its_end_ungated(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     ns: dict = {}
     exec(compile(example(), "README.md", "exec"), ns)  # noqa: S102
-    assert ns["result"]["status"] == "done"
+    assert ns["result"]["status"] == "ungated"  # no verifier: nothing checked it (codex, PR 5 row 1.2)
     assert "hello from worker" in capsys.readouterr().out
