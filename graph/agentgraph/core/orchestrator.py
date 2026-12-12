@@ -102,7 +102,27 @@ class GateEntry:
         return " | ".join((self.backend, self.version, self.os, self.image, self.flags))
 
 
-ISOLATED_GATES: frozenset[GateEntry] = frozenset()
+# The cached entry, for the owner's review (steering does not approve it): the rootless podman gate with the
+# dependency cache mounted read-only at /deps. Its evidence is the `gate-probe` run named here, a run of the
+# base's probe at the head of the branch this entry's PR targets (D4 point 6): clean, nothing reached, the write
+# canary on the cache among the attempts; the same probe on a writable mount reached `write:cache`. The
+# identity does not hold the lockfile: whether a cache covers a checkout is its own check (`covers`), so a
+# checkout whose lockfile differs from the one the cache was built from is not isolated.
+ISOLATED_GATES: frozenset[GateEntry] = frozenset(
+    {
+        GateEntry(
+            backend="podman-rootless",
+            version="5.7.0",
+            os="Linux",
+            image="mirror.gcr.io/library/python@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016",
+            flags="b19c969620634a97",
+            probe="cce2f0e7a606e9e534897c38072bfcb403a7488a",  # kernel_probe.py's blob id at `commit`
+            ci_run="48757011328",
+            commit="67bd12e2566ad224b6326e21ca245036343575d0",
+            kernels=("7.0.0-1020-azure",),
+        )
+    }
+)
 KERNEL_PROBE_CLEAN = "clean"
 
 
