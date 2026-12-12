@@ -41,6 +41,11 @@ JUDGES = frozenset(
     }
 )
 JUDGES_HEADING = "Changes to what judges this PR"
+# The repository is public: no body links the agent session page that wrote it (the owner had them removed)
+SESSION_PAGE = re.compile(r"claude\.ai/code/session_", re.I)
+# Nor does it name a machine's system and version: "a run on Windows", "run from outside the container"
+_SYSTEM = r"\b(?:windows|win|macos|mac os x?|os x|ubuntu|debian|fedora|linux)\s*\d+(?:\.\d+)*\b"
+MACHINE_SYSTEM = re.compile(rf"{_SYSTEM}(?:\W+\w+){{0,3}}?\W+machines?\b|\bmachines?\b(?:\W+\w+){{0,3}}?\W+{_SYSTEM}", re.I)
 
 
 def items(template: Path = TEMPLATE) -> list[str]:
@@ -84,6 +89,11 @@ def problems(
     gardener = _section(body, "Gardener")
     if log_changed and (gardener is None or not gardener.strip()):
         out.append(f"the PR changes {LOG}, so its body needs a `## Gardener` section: what was linted and cleaned up")
+    for n, line in enumerate(body.splitlines(), 1):
+        if SESSION_PAGE.search(line):  # never repeat the address: the log of the check is public too
+            out.append(f"line {n} holds the address of an agent session page; the repository is public: remove it")
+        if MACHINE_SYSTEM.search(line):
+            out.append(f"line {n} names a machine's system version; say where it ran without it (a run on Windows)")
     named = _section(body, JUDGES_HEADING) or ""
     for path in judges_changed or []:
         if f"`{path}`" not in named:
