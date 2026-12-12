@@ -151,3 +151,8 @@ Found in a review of row 1's fix: no test ran the seam's default, so a default t
 - Flake check: the five rewritten tests 30 times together, then 10 times pinned to one core: no failure.
 - Open: the Windows leg's idle times are read from its next run; `os.times` on Windows counts no child CPU, so a child's work there reads as idle in both runs. codex-probe-keeps-the-homes-inherited-access (19.2 s there) dies at test_codex_probe.py:820, before the probe run, so its time is not extra idle.
 - Also found by the full suite: 97944fe's `Limits()` with no clock counted as a run on the real clock; it now passes a fixed clock.
+
+## 2026-12-12 — handoff at the usage stop-line
+- Done: F72 (a025a15), the tracked-text rule (eb4be89), the renewal-deadline default (97944fe) and audit 1 (0726dae), checked locally (462/462 mutants on Linux). Pushed on runner-hardening only.
+- Next: read this push's CI jobs list (the idle rule has not yet run on the Windows leg); then merge up into gate-isolation, gate-wiring, cached-gate-prep, cached-gate-entry and first-gate-entry, checking each locally (their mutants are not yet measured under the rule); update PR bodies 5 to 10 (PR 5's cap line lists the six kills on a state and the seven stated waits); then audit 2, then the real-clock ratchet.
+- Watch out: the stated waits were not reviewed before they were committed; steering may veto any. The wait budget did not move (test_leases timed-wait stays 1, the `_until` cap).
