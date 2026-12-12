@@ -4,15 +4,20 @@ import asyncio
 
 from agentgraph.core import HUMAN, Node, RunnerError
 
-from .conftest import FnRunner, StepClock, act, drive
+from .conftest import FnRunner, StepClock, act
 
 
 def test_a_run_that_went_quiet_after_dead_lettering_ends_dead_lettered(make_orc):
     def boom(i, c):
         raise RunnerError("no")
 
-    orc = make_orc([Node("a", FnRunner(boom), "", can_finish=True)], max_attempts=1)
-    row = drive(orc, "g", "a")
+    clock = StepClock()  # the watchdog looks once, a stall window after the dead-lettering, on a step clock
+    orc = make_orc([Node("a", FnRunner(boom), "", can_finish=True)], max_attempts=1, clock=clock)
+    run_id = orc.start_run("g", "a")
+    asyncio.run(orc._handle(orc.nodes["a"], orc._claim("a")))  # its one attempt fails: dead-lettered
+    clock.advance(orc.limits.stall_seconds + 1)
+    orc._watch_once()
+    row = orc.store.db.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone()
     assert row["status"] == "dead_lettered" and "1 message(s) dead-lettered, at a;" in row["result"]
 
 

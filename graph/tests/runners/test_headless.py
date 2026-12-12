@@ -177,13 +177,19 @@ def test_a_cmd_shim_is_refused_a_workdir_cmd_would_reparse(tmp_path, char, shim)
     """Runner hardening 1.5: Windows runs a `.cmd` or `.bat` through cmd.exe, which re-parses `&`, `%`, `^` and
     `!` in its working directory and arguments. A workdir holding one is refused before anything starts."""
     from agentgraph.core import RunnerError
+    from agentgraph.runners.procs import ProcResult
 
     work = tmp_path / f"a{char}b"
     work.mkdir()
     started = []
+
+    def fake(*a, **k):  # an ended process, so a start that was not refused runs on to its own error
+        started.append(a)
+        return ProcResult(1, "", "boom", 0.0)
+
     runner = HeadlessRunner("claude-cli", exe=[str(tmp_path / shim)], cli_version="2.1.340")
     monkeypatch = pytest.MonkeyPatch()
-    monkeypatch.setattr("agentgraph.runners.headless.run_tree", lambda *a, **k: started.append(a))
+    monkeypatch.setattr("agentgraph.runners.headless.run_tree", fake)
     try:
         with pytest.raises(RunnerError, match="cmd.exe"):
             runner.run(inp(), ctx(work))

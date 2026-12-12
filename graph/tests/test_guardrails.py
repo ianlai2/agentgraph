@@ -144,9 +144,8 @@ REAL_TIME: dict[str, dict[str, int]] = {
     "tests/core/test_control.py": {"poll": 1, "sleep": 1, "timed-wait": 2},
     "tests/core/test_human_gate.py": {"sleep": 1},
     "tests/core/test_idempotency.py": {"poll": 1, "sleep": 1},
-    # the heartbeat's sleep and clock are scripted (C85): what is left is `_until`, one capped wait on an event,
-    # and the crashed-worker test's wait for its run to end
-    "tests/core/test_leases.py": {"timed-wait": 2},
+    # the heartbeat's sleep and clock are scripted (C85): what is left is `_until`, one capped wait on an event
+    "tests/core/test_leases.py": {"timed-wait": 1},
     "tests/core/test_retry.py": {"clock": 1, "timed-wait": 1},
     "tests/core/test_run_records.py": {"sleep": 3, "timed-wait": 3},
     "tests/fakes/replay.py": {"sleep": 1},  # fake CLIs: their own timing is what the runner tests observe
@@ -434,7 +433,6 @@ REAL_CLOCK_RUNS: dict[str, int] = {
     "tests/core/test_retry.py": 4,
     "tests/core/test_run_ends.py": 7,
     "tests/core/test_run_records.py": 7,
-    "tests/core/test_stall.py": 1,
     "tests/core/test_vendor_gate.py": 7,
     "tests/runners/test_contract.py": 1,
     "tests/runners/test_env.py": 1,
