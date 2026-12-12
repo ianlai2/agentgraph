@@ -72,8 +72,7 @@ def test_ping_to_an_agent_the_graph_does_not_have(tmp_path):
 
     db = tmp_path / "m.db"
     orc = Orchestrator(scripted_graph(), str(db), Limits())
-    orc.store.close()
-    orc.records.close()
+    orc.close()
     run_id = graph_cli("start", "--goal", "g", "--entry", "planner", db=db).stdout.strip()
     p = graph_cli("ping", run_id, "--to", "codr", "--message", "x", db=db)
     assert p.returncode != 0 and "codr" in p.stderr and len(p.stderr.strip().splitlines()) == 1
@@ -87,8 +86,7 @@ def test_start_against_a_database_of_another_graph(tmp_path):
 
     db = tmp_path / "m.db"
     orc = Orchestrator(headless_graph(), str(db), Limits())  # registers planner and coder only
-    orc.store.close()
-    orc.records.close()
+    orc.close()
     p = graph_cli("start", "--goal", "g", "--entry", "reviewer", db=db)  # demo graph has a reviewer
     assert p.returncode != 0 and "reviewer" in p.stderr
     assert len(p.stderr.strip().splitlines()) == 1, p.stderr

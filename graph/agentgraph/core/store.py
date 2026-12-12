@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import sqlite3
 import time
 from collections.abc import Callable
@@ -8,11 +9,11 @@ SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS runs(
   id TEXT PRIMARY KEY, goal TEXT, status TEXT, result TEXT,
   hops INT DEFAULT 0, calls INT DEFAULT 0, updated REAL,
-  tokens INT DEFAULT 0, gpu_hours REAL DEFAULT 0);
+  tokens INT DEFAULT 0, gpu_hours REAL DEFAULT 0, started REAL);
 CREATE TABLE IF NOT EXISTS messages(
   id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT, sender TEXT, recipient TEXT,
   content TEXT, status TEXT, attempts INT DEFAULT 0, lease_until REAL DEFAULT 0,
-  error TEXT, idem TEXT UNIQUE, created REAL);
+  error TEXT, idem TEXT UNIQUE, created REAL, dead_at REAL);
 CREATE INDEX IF NOT EXISTS ix_inbox ON messages(recipient, status, id);
 CREATE TABLE IF NOT EXISTS artifacts(
   run_id TEXT, key TEXT, content TEXT, author TEXT, updated REAL,
@@ -25,8 +26,9 @@ CREATE TABLE IF NOT EXISTS events(
 
 # Columns added after the first release; ALTERed into older databases on open.
 _ADDED_COLUMNS = {
-    "runs": {"tokens": "INT DEFAULT 0", "gpu_hours": "REAL DEFAULT 0"},
+    "runs": {"tokens": "INT DEFAULT 0", "gpu_hours": "REAL DEFAULT 0", "started": "REAL"},
     "nodes": {"requires": "TEXT DEFAULT '{}'"},  # the inputs a node declares, for steers from any process
+    "messages": {"dead_at": "REAL"},  # when it died: a dead run's last error is the latest (codex round 10, row 4)
 }
 
 
@@ -54,6 +56,17 @@ class Store:
 
     def tx(self):
         return _Tx(self.db)
+
+    @contextlib.contextmanager
+    def own_tx(self):
+        """A transaction on a connection of its own, for use from another thread: the shared connection's
+        transactions would interleave with the event loop's statements (heartbeat renewals)."""
+        db = connect(self.path)
+        try:
+            with _Tx(db):
+                yield db
+        finally:
+            db.close()
 
     def log(self, run_id, agent, kind, detail=""):
         self.db.execute(

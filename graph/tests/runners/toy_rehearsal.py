@@ -76,19 +76,20 @@ SCRIPT = {
 }
 
 
-def rehearsal(replay_run_1: bool = False):
+def rehearsal(replay_run_1: bool = False, verifier_model: str = "sonnet"):
     d = Path(tempfile.mkdtemp(prefix="toy-rehearsal-"))
     script = dict(SCRIPT)
     if replay_run_1:
         # The first real run's opening move, verbatim: it messaged implementer and verifier at once (C23).
         first = json.loads((FIX / "claude" / "real_run1_coordinator.json").read_text(encoding="utf-8"))
         script["coordinator"] = [{"action": json.loads(first["result"])}, *SCRIPT["coordinator"]]
-    return build(replayed(script, d, TEST_COMMAND))
+    return build(replayed(script, d, TEST_COMMAND, {"verifier": verifier_model}))
 
 
-def replayed(script: dict, d: Path, test_command: str):
+def replayed(script: dict, d: Path, test_command: str, models: dict[str, str] | None = None):
     """`make(agent, permission)` for build(): each agent is the real HeadlessRunner over the replay fake,
-    which answers its n-th call with script[agent][n] (and writes that step's files first)."""
+    which answers its n-th call with script[agent][n] (and writes that step's files first). Every agent
+    is pinned to "sonnet", as in the real runs, unless `models` names another model for it."""
     template = json.loads((FIX / "claude" / "ok_action.json").read_text(encoding="utf-8"))
 
     def make(agent: str, permission: str) -> HeadlessRunner:
@@ -106,7 +107,12 @@ def replayed(script: dict, d: Path, test_command: str):
         sc.write_text(json.dumps({"seq": seq}), encoding="utf-8")
         exe = [sys.executable, str(REPLAY), str(sc), str(d / f"{agent}.calls.jsonl")]
         return HeadlessRunner(
-            "claude-cli", "sonnet", permission, exe=exe, test_command=test_command, cli_version="2.1.340"
+            "claude-cli",
+            (models or {}).get(agent, "sonnet"),
+            permission,
+            exe=exe,
+            test_command=test_command,
+            cli_version="2.1.340",
         )
 
     return make
@@ -115,3 +121,9 @@ def replayed(script: dict, d: Path, test_command: str):
 def rehearsal_of_run_1():
     """Run 1's coordinator opening, replayed against today's graph: refused once, then the pipeline."""
     return rehearsal(replay_run_1=True)
+
+
+def rehearsal_cross_vendor():
+    """The same pipeline with the verifier pinned to another vendor's model, so its pass can count.
+    Only the model name changes: the replay fake still stands in for the verifier's CLI."""
+    return rehearsal(verifier_model="gpt-5")

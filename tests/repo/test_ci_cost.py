@@ -30,14 +30,49 @@ from conftest import ROOT
 CI = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
 REPORT = yaml.safe_load((ROOT / ".github" / "workflows" / "report.yml").read_text(encoding="utf-8"))
 BOTH = {"ci": CI, "report": REPORT}
-CODE_JOBS = ("graph", "vendored", "docker")
+CODE_JOBS = ("graph", "graph-slow", "vendored", "docker")
 EVERY_JOB = (*CODE_JOBS, "changes", "openspec")
 DOCS_ONLY = "openspec/*|*.md) ;;"
 # Measured job durations in minutes (C54: the Windows leg ran past its limit once the mutants grew).
 # Run 48393203305: ubuntu 6.0, vendored 6.1, Windows 5.1 up to the mutant step (then all 225 mutants,
 # cancelled at 20). Each job's timeout must leave at least twice its measured time; update these numbers
-# when a run measures longer. Run 48558606464 (7f72990): Windows 26.0 with every mutant on that leg.
-MEASURED = {"graph": 26.0, "vendored": 6.1, "docker": 0.2, "openspec": 0.2, "changes": 0.1, "report": 0.1}
+# when a run measures longer. Run 48564345181 (1e2291e, 345 mutants): ubuntu 10.4, vendored 10.7.
+# Run-ends 3.5, after the Windows split: runs 48687960810 (cold cache), 48691286685 and 48692646960: Windows
+# graph 3.5, 3.7 and 4.2, its slow tests 4.9, 4.2 and 5.4, ubuntu 10.2, 7.8 and 8.9, vendored 10.3, 9.1 and
+# 7.6. Re-measured at the round 11 to 13 heads, runs 48695452434, 48698550273 and 48700862460: Windows graph
+# 4.0, 4.4 and 4.4, its slow tests 5.8, 5.1 and 5.4, ubuntu 7.7, 7.9 and 7.5, vendored 7.5, 7.6 and 7.6,
+# openspec 0.5, 0.3 and 0.3. After the harness sweep runs each target unchanged first, run 48881937841
+# (1cb42ba, 447 mutants): ubuntu 11.2, vendored 13.3, Windows graph 5.0, its slow tests 3.7; run 48887332499
+# (ab49ddf, the first green one): ubuntu 13.1, vendored 11.1, Windows graph 5.2, its slow tests 3.9, docker
+# 0.2, openspec 0.3. At the stack's heads, the highest of each job over the six branches' green runs:
+# ubuntu 15.2 (run 48908248482, 1ce1e4f, 643 mutants), vendored 15.1 (runs 48906382293 and 48910120774),
+# Windows graph 5.9 (run 48906382293, 73bf8a1), its slow tests 5.2, docker 0.3, openspec 0.5. A matrix
+# job gives its time per system; each entry is the highest seen.
+MEASURED = {
+    "graph": {"ubuntu-latest": 15.2, "windows-latest": 5.9},
+    "graph-slow": 5.8,
+    "vendored": 15.1,
+    "docker": 0.3,
+    "openspec": 0.5,
+    "changes": 0.1,
+    "report": 0.1,
+}
+# A per-system limit is written in exactly this form; any other expression is refused, not evaluated.
+PER_OS_LIMIT = re.compile(r"\$\{\{ matrix\.os == '([\w-]+)' && (\d+) \|\| (\d+) \}\}")
+
+
+def limits(job: dict) -> dict[str, float] | None:
+    """A job's time limit on each system it runs on; None when written in a form this check cannot read."""
+    raw = job.get("timeout-minutes")
+    oses = ((job.get("strategy") or {}).get("matrix") or {}).get("os") or [str(job.get("runs-on"))]
+    if isinstance(raw, int):
+        return dict.fromkeys(oses, raw)
+    m = PER_OS_LIMIT.fullmatch(str(raw))
+    if not m or m[1] not in oses:
+        return None
+    return {o: int(m[2]) if o == m[1] else int(m[3]) for o in oses}
+
+
 MARGIN = 2  # the changes job's case arm: a docs-only file leaves code=false
 
 
@@ -160,6 +195,53 @@ def range_problems(wf: dict) -> list[str]:
     return out
 
 
+# Codex round 11, row 5: the Windows split is proven by what each job runs, not by the text of its settings.
+# Every job that runs check.sh lists, through check.sh's own pytest line, the test ids its shard runs on each
+# system it runs on; on each system their union must be the whole suite. GRAPH_SHARD is a plain shard or one
+# expression read by this table (no expression is evaluated): any other form is refused.
+SHARD_FORMS = {"${{ matrix.os == 'windows-latest' && 'fast' || 'all' }}": {"windows-latest": "fast", "ubuntu-latest": "all"}}
+
+
+@functools.cache
+def listed(shard: str) -> frozenset[str]:
+    """The test ids check.sh runs with this GRAPH_SHARD."""
+    env = {**os.environ, "GRAPH_LIST_TESTS": "1", "GRAPH_SHARD": shard}
+    res = subprocess.run([str(ROOT / "graph" / "scripts" / "check.sh")], env=env, capture_output=True, text=True)
+    assert res.returncode == 0, f"check.sh could not list shard {shard!r}"
+    return frozenset(line for line in res.stdout.splitlines() if line.startswith("tests/") and "::" in line)
+
+
+@functools.cache
+def whole_suite() -> frozenset[str]:
+    res = subprocess.run(["uv", "run", "-q", "pytest", "--collect-only", "-p", "no:cacheprovider"], cwd=ROOT / "graph", capture_output=True, text=True)
+    assert res.returncode == 0, "the suite could not be collected"
+    return frozenset(line for line in res.stdout.splitlines() if line.startswith("tests/") and "::" in line)
+
+
+def shard_problems(jobs: dict, listed: Callable[[str], frozenset[str]] = listed, whole: Callable[[], frozenset[str]] = whole_suite) -> list[str]:
+    out, per_os = [], {}
+    for job_id, job in jobs.items():
+        steps = [st for st in (job or {}).get("steps") or [] if "scripts/check.sh" in str(st.get("run", ""))]
+        if not steps:
+            continue
+        runs_on = str(job.get("runs-on", ""))
+        oses = ((job.get("strategy") or {}).get("matrix") or {}).get("os") or [] if "matrix.os" in runs_on else [runs_on]
+        for step in steps:
+            raw = str({**(job.get("env") or {}), **(step.get("env") or {})}.get("GRAPH_SHARD", "all"))
+            for system in oses:
+                shard = raw if raw in ("all", "fast", "slow") else SHARD_FORMS.get(raw, {}).get(system)
+                if shard is None:
+                    out.append(f"job {job_id}: a GRAPH_SHARD this check cannot read on {system}: {raw!r}")
+                    continue
+                per_os.setdefault(system, set()).update(listed(shard))
+    if "windows-latest" not in per_os:
+        out.append("no job runs the tests on Windows")
+    for system, ran in sorted(per_os.items()):
+        if missing := whole() - ran:
+            out.append(f"on {system} no job runs {len(missing)} tests, e.g. {sorted(missing)[:2]}")
+    return out
+
+
 def problems(both: dict) -> list[str]:
     wf, rep = both.get("ci") or {}, both.get("report") or {}
     out = []
@@ -193,6 +275,7 @@ def problems(both: dict) -> list[str]:
     matrix = ((jobs.get("graph") or {}).get("strategy") or {}).get("matrix") or {}
     if matrix.get("os") != ["ubuntu-latest", "windows-latest"]:
         out.append("the graph job must run on Linux and Windows on every event (a fixed matrix)")
+    out += shard_problems(jobs)
     for name in CODE_JOBS:
         cond = str((jobs.get(name) or {}).get("if", "")).strip()
         if cond != "needs.changes.outputs.code == 'true'":
@@ -212,10 +295,14 @@ def problems(both: dict) -> list[str]:
             out.append(f"job {name} is missing")
         elif "timeout-minutes" not in jobs[name]:
             out.append(f"job {name} needs timeout-minutes")
-        elif jobs[name]["timeout-minutes"] < MARGIN * MEASURED.get(name, 0):
-            out.append(
-                f"job {name}: timeout {jobs[name]['timeout-minutes']} min is under {MARGIN}x its measured {MEASURED[name]} min"
-            )
+        elif (per_os := limits(jobs[name])) is None:
+            out.append(f"job {name}: a timeout this check cannot read: {jobs[name]['timeout-minutes']!r}")
+        else:
+            for system, limit in per_os.items():
+                took = MEASURED.get(name, 0)
+                took = took.get(system, max(took.values())) if isinstance(took, dict) else took
+                if limit < MARGIN * took:
+                    out.append(f"job {name} on {system}: timeout {limit} min is under {MARGIN}x its measured {took} min")
     return out
 
 
@@ -300,7 +387,22 @@ MUTANTS: dict[str, Callable[[dict], None]] = {
     "report-offline": _edit_runs("report", " --online", "", "report"),
     "report-job-gone": _set(["jobs", "report"], _DELETE, "report"),
     "no-timeout": _set(["jobs", "docker", "timeout-minutes"], _DELETE),
+    "the-slow-tests-run-on-linux": _set(["jobs", "graph-slow", "runs-on"], "ubuntu-latest"),
+    "the-slow-tests-job-is-gone": _set(["jobs", "graph-slow"], _DELETE),
+    "the-windows-graph-job-runs-only-the-slow-tests": _set(["jobs", "graph", "env", "GRAPH_SHARD"], "slow"),
+    "the-slow-tests-are-left-out-and-not-run": _set(["jobs", "graph-slow", "env", "GRAPH_SHARD"], "fast"),
+    "linux-leaves-out-the-slow-tests": _set(
+        ["jobs", "graph", "env", "GRAPH_SHARD"], "${{ matrix.os == 'ubuntu-latest' && 'fast' || 'all' }}"
+    ),
     "timeout-under-the-measured-time": _set(["jobs", "graph", "timeout-minutes"], 10),
+    "windows-timeout-under-the-measured-time": _set(
+        ["jobs", "graph", "timeout-minutes"], "${{ matrix.os == 'windows-latest' && 8 || 25 }}"
+    ),
+    "linux-gets-the-windows-timeout": _set(
+        ["jobs", "graph", "timeout-minutes"], "${{ matrix.os == 'ubuntu-latest' && 9 || 25 }}"
+    ),
+    "a-timeout-in-another-form": _set(["jobs", "graph", "timeout-minutes"], "${{ 25 }}"),
+    "slow-tests-timeout-under-the-measured-time": _set(["jobs", "graph-slow", "timeout-minutes"], 10),
 }
 
 
@@ -334,3 +436,15 @@ def test_empty_or_unparseable_workflows_fail():
     assert problems({"ci": CI, "report": {}})
     with pytest.raises(yaml.YAMLError):
         yaml.safe_load("on: [unclosed")
+
+
+def test_the_windows_split_runs_every_test_on_each_system():
+    """Codex round 11, rows 1 and 5: the split was checked by the text of GRAPH_SHARD, which proves nothing
+    about what runs. Here check.sh itself lists what each job runs: on each system the union is the whole
+    suite (both shards non-empty), and the check fails when a shard leaves out a file (a stand-in listing)."""
+    jobs = CI["jobs"]
+    assert shard_problems(jobs) == []
+    assert listed("slow") and listed("fast") and not listed("slow") & listed("fast")
+    one = sorted(listed("slow"))[0]
+    short = lambda shard: listed(shard) - {one} if shard == "slow" else listed(shard)  # noqa: E731
+    assert "on windows-latest no job runs 1 tests" in " ".join(shard_problems(jobs, short))

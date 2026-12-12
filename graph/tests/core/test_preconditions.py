@@ -72,7 +72,7 @@ def test_a_node_is_never_invoked_without_its_input_and_no_call_is_spent(make_orc
     v = verifier()
     orc = make_orc([Node("v", v, "", can_finish=True)], max_attempts=5)
     row = drive(orc, "g", "v")  # the operator starts the run at the verifier, with no handoff
-    assert row["status"] == "stalled"
+    assert row["status"] == "dead_lettered"
     assert v.calls == [] and row["calls"] == 0 and records(orc, row["id"]) == []
     (m,) = messages(orc, row["id"])
     assert m["status"] == "dead" and m["attempts"] == 1 and "'handoff'" in m["error"]
@@ -85,7 +85,7 @@ def test_a_runner_that_finds_its_input_missing_is_not_retried(make_orc):
     r = FnRunner(fn)
     orc = make_orc([Node("v", r, "", can_finish=True)], max_attempts=5)
     row = drive(orc, "g", "v")
-    assert row["status"] == "stalled" and row["calls"] == 1 and len(r.calls) == 1
+    assert row["status"] == "dead_lettered" and row["calls"] == 1 and len(r.calls) == 1
     assert [x["outcome"] for x in records(orc, row["id"])] == ["precondition_missing"]
     (m,) = messages(orc, row["id"])
     assert m["status"] == "dead" and "no handoff" in m["error"]
@@ -139,5 +139,45 @@ def test_the_mailbox_may_not_sit_inside_an_agents_working_directory(tmp_path):
     assert "console token" in str(e.value) and "--db" in str(e.value)
     (tmp_path / "elsewhere").mkdir()
     orc = Orchestrator([node], str(tmp_path / "elsewhere" / "agentgraph.db"))  # outside: fine
-    orc.store.close()
-    orc.records.close()
+    orc.close()
+
+
+@dataclass
+class NeedsGate(FnRunner):
+    requires: dict[str, list[str]] = field(default_factory=lambda: {"gate": ["result"]})
+
+
+def test_a_required_artifact_reaches_its_node_whole_however_large_and_unreferenced(make_orc):
+    """Steering, after the template's live runs: its finisher "saw only the start" of the gate artifact. The
+    prompt's index shows each artifact's size and its first 80 characters, a preview of the board; only an
+    artifact referenced as `key` was inlined, and that cut at 12000 characters without a mark. An artifact
+    the node requires is now inlined whole, referenced or not."""
+    gate = json.dumps({"result": "fail", "log": "line of output " * 2000 + "THE-END"})
+    seen = []
+    finisher = NeedsGate(lambda inp, ctx: seen.append(inp) or act(final="read it"))
+    src = FnRunner(lambda inp, ctx: act(send=[("fin", "done")], artifacts={"gate": gate}))
+    row = drive(make_orc([Node("src", src, "", ["fin"]), Node("fin", finisher, "", can_finish=True)]), "g", "src")
+    assert row["status"] == "done"
+    (inp,) = seen
+    assert inp.required == ("gate",)
+    assert gate in render_prompt(inp), "the required artifact reached its node cut"
+
+
+def test_an_artifact_cut_at_the_inline_limit_says_so_with_its_size_and_hash():
+    import hashlib
+
+    from agentgraph.core.types import AgentInput
+
+    notes = "a note " * 2000 + "TAIL"
+    prompt = render_prompt(
+        AgentInput("r", "g", "a", "", [{"from": "u", "content": "see `notes`"}], {"notes": notes}, [], False)
+    )
+    digest = hashlib.sha256(notes.encode()).hexdigest()
+    notice = f"[cut at 12000 of {len(notes)} chars, sha256 {digest}; a node that requires it sees it whole]"
+    assert "TAIL" not in prompt
+    assert notice in prompt
+    # codex round 16: named by the role's system prompt, not required, it is cut the same way (the spec said whole)
+    by_role = render_prompt(
+        AgentInput("r", "g", "a", "read `notes`", [{"from": "u", "content": "go"}], {"notes": notes}, [], False)
+    )
+    assert "TAIL" not in by_role and notice in by_role

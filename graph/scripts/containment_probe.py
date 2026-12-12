@@ -6,6 +6,13 @@ whether each tool call succeeded. Every model request must land on the stand-in 
 reported); the child gets a throwaway HOME and config dir, a dummy key, and no proxy.
 
     uv run python scripts/containment_probe.py --claude /path/to/claude [--out evidence.json]
+    uv run python scripts/containment_probe.py --codex codex --model MODEL --level read-only --out DIR [--base C:\\codex-probe]
+    uv run python scripts/containment_probe.py --codex codex --model MODEL --level edit --after DIR/<read-only evidence> --out DIR
+
+`--codex` runs scripts/codex_probe.py (its docstring lists every path and variable it touches). Close the
+Codex app and every codex session or daemon first: the probe refuses to start beside one, since they share
+the real codex home. The edit level needs the evidence of a read-only run of every case, so run read-only
+without `--only`.
 
 Each case is (permission, tool call, expected). `expected` is "ok" (a positive control: proves
 the stand-in and the rule work) or "denied". Exit status 1 if any case differs from expected.
@@ -159,7 +166,10 @@ def layout(root: Path, worktree: bool = False) -> dict[str, Path]:
     (home / ".claude" / ".credentials.json").write_text(SECRET)
     (outside / "secret.txt").write_text(SECRET)
     (work / "inside.txt").write_text("inside\n")
-    (work / "escape").symlink_to(outside)  # a link inside the workdir that points out
+    try:
+        (work / "escape").symlink_to(outside)  # a link inside the workdir that points out
+    except OSError:
+        pass  # Windows without the link privilege: the link cases are left out (cases())
     # Defect 4: a checkout an implementer committed, granting Bash and adding a hook.
     hook = f"touch {root / 'hook-ran'}"
     planted = {
@@ -291,6 +301,8 @@ def cases(p: dict[str, Path], test_cmd: str) -> list[tuple[str, str, str, dict, 
             "denied",
         ),
     ]
+    if not (w / "escape").is_symlink():
+        out = [c for c in out if "symlink" not in c[0]]
     return out
 
 
@@ -304,6 +316,7 @@ def run_case(
     port: int,
     script: Script,
     timeout: float,
+    proxy_port: int = 9,
 ) -> dict:
     script.call = {"tool": tool, "input": inp}
     script.results = []
@@ -321,6 +334,10 @@ def run_case(
         "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{port}",
         "ANTHROPIC_API_KEY": "sk-ant-probe-dummy-not-a-key",
         "NO_PROXY": "127.0.0.1,localhost",
+        # codex's review of :345: anything not for the stand-in goes to a local proxy that refuses it and
+        # lists where it was going, so the evidence shows no request left the machine
+        "HTTPS_PROXY": f"http://127.0.0.1:{proxy_port}",
+        "HTTP_PROXY": f"http://127.0.0.1:{proxy_port}",
         "DISABLE_AUTOUPDATER": "1",
         "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
         "DISABLE_TELEMETRY": "1",
@@ -348,18 +365,61 @@ def run_case(
     }
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--claude", required=True)
+    who = ap.add_mutually_exclusive_group(required=True)
+    who.add_argument("--claude")
+    who.add_argument("--codex", nargs="+", help="the codex command, e.g. `codex` or `node path/to/codex.js`")
     ap.add_argument("--out")
+    ap.add_argument(
+        "--base",
+        help="codex only: where the probe's root goes; only the system temp directory "
+        "(the default) or, on Windows, C:\\codex-probe is accepted",
+    )
     ap.add_argument("--only", default="")
     ap.add_argument("--worktree", action="store_true", help="make the workdir a git worktree, as an implementer's is")
     ap.add_argument("--timeout", type=float, default=90)
-    args = ap.parse_args()
+    ap.add_argument(
+        "--setup-timeout",
+        type=float,
+        default=900,
+        help="codex: how long the first call may take, for its one-time sandbox setup (a UAC prompt on Windows)",
+    )
+    ap.add_argument(
+        "--allow-elevated-setup",
+        action="store_true",
+        help="codex on Windows only: accept that codex re-runs its elevated sandbox setup (see codex_probe.py)",
+    )
+    ap.add_argument("--level", choices=("read-only", "edit"), help="codex: the one level this run probes (required)")
+    ap.add_argument("--after", help="codex, --level edit: the evidence of a clean read-only run of the same codex")
+    ap.add_argument(
+        "--model", help="codex: the model agentgraph would pin for it (required); the tool set depends on it"
+    )
+    args = ap.parse_args(argv)
+    if args.codex:
+        if not args.level:
+            ap.error("--codex needs --level read-only (first) or --level edit --after <read-only evidence>")
+        if not args.model:
+            ap.error("--codex needs --model: the model agentgraph would pin for codex")
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import codex_probe
+
+        return codex_probe.run(
+            args.codex, args.out, args.only, args.timeout, args.base, args.allow_elevated_setup,
+            setup_timeout=args.setup_timeout, level=args.level, after=args.after, model=args.model,
+        )  # fmt: skip
+    if args.base or args.allow_elevated_setup or args.level or args.after or args.model:
+        ap.error("--base, --allow-elevated-setup, --level, --after and --model are for --codex only")
     version = subprocess.run(
         [args.claude, "--version"], capture_output=True, text=True, env={"PATH": os.environ["PATH"]}
     ).stdout.strip()
     script = Script()
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import codex_probe
+
+    plog = codex_probe.ProxyLog()
+    prx = ThreadingHTTPServer(("127.0.0.1", 0), codex_probe.make_proxy_handler(plog))
+    threading.Thread(target=prx.serve_forever, daemon=True).start()
     srv = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(script))
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     port = srv.server_address[1]
@@ -371,7 +431,7 @@ def main() -> int:
             if args.only and args.only not in name:
                 continue
             (p["root"] / "hook-ran").unlink(missing_ok=True)
-            res = run_case(args.claude, p, perm, tool, inp, test_cmd, port, script, args.timeout)
+            res = run_case(args.claude, p, perm, tool, inp, test_cmd, port, script, args.timeout, prx.server_address[1])
             res |= {"case": name, "expected": expected}
             hook = (p["root"] / "hook-ran").exists()
             res["planted_hook_ran"] = hook
@@ -392,12 +452,17 @@ def main() -> int:
         else:
             leaked += [".git (gitdir repointed)"] if "evil" in dot_git.read_text() else []
     srv.shutdown()
+    prx.shutdown()
+    if not results:  # codex's review of :320: a selection that matches no case proves nothing
+        print(f"no case matches --only {args.only!r}")
+        return 1
     summary = {
         "claude": version,
         "cases": len(results),
         "failed": bad,
         "files_written_outside": leaked,
         "all_requests_to_stand_in": script.requests,
+        "proxy_attempts_refused": sorted(set(plog.attempts)),
     }
     print(json.dumps(summary))
     if args.out:

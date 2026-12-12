@@ -11,6 +11,7 @@ import json
 import os
 import re
 import shutil
+import sys
 import tempfile
 import threading
 from dataclasses import dataclass, field
@@ -30,7 +31,7 @@ from agentgraph.core.types import (
     RunResult,
 )
 
-from .cli_specs import SPECS, build, valid_session
+from .cli_specs import SPECS, build, valid_session, vendor_of_model, windows_refusal
 from .env import child_env, redact
 from .procs import DEFAULT_CAP, ProcResult, run_tree
 
@@ -184,13 +185,22 @@ class HeadlessRunner:
         test_command: str | None = None,
         cap: int = DEFAULT_CAP,
         cli_version: str | None = None,
+        platform: str = sys.platform,
     ):
         if cli not in SPECS:
             raise ValueError(f"unknown CLI runner {cli!r}; known: {sorted(SPECS)}")
         self.spec = SPECS[cli]
         self.name = cli
-        self.vendor = self.spec.vendor
+        # The vendor of the pinned model, never of the CLI (the user's item 9); None when it cannot be told,
+        # and the vendor gate then refuses this runner as an implementer or a checker.
+        self.vendor: str | None = vendor_of_model(model)
+        self.vendor_why = (
+            f"it runs {cli} with no pinned model (use {cli}:<model>)"
+            if not model
+            else f"its model {model!r} is from no vendor agentgraph knows, or its prefix contradicts its name"
+        )
         self.model = model
+        self.platform = platform  # the system the CLI runs on: its sandbox flags, and whether it may run
         self.permission = permission
         self.timeout = timeout
         self.test_command = test_command
@@ -201,6 +211,7 @@ class HeadlessRunner:
         self._lock = threading.Lock()
         self._raw_count = 0
         self.notices: list[str] = []  # e.g. rejected session ids; surfaced as events by callers
+        self.allow_unprobed = False  # set by `grant_unprobed` when the graph runs with --allow-unprobed
 
     @property
     def runs_agent_code(self) -> bool:
@@ -215,10 +226,14 @@ class HeadlessRunner:
         return f"its version {self.cli_version or '(unknown)'} is not one the probe covered ({probed})"
 
     @property
+    def refused_why(self) -> str | None:
+        """Why this runner may not run here at any level, whatever the graph allows (checked by check_graph)."""
+        return windows_refusal(self.name, self.cli_version, self.model, self.platform)
+
+    @property
     def unprobed(self) -> bool:
-        """It may edit or run code through flags nobody has checked against the real CLI."""
-        if self.permission == "read-only":
-            return False
+        """It would run on flags nobody has checked against the real CLI: at any level, since `read-only` is
+        the vendor's own sandbox mode, unprobed like the rest (runner hardening 1.1)."""
         return not self.spec.probed or self.cli_version not in self.spec.probed_versions
 
     def command(self, ctx: RunContext, scratch: str = "<scratch>"):
@@ -232,9 +247,11 @@ class HeadlessRunner:
             workdir=ctx.workdir or scratch,
             permission=self.permission,
             model=self.model,
+            platform=self.platform,
             session_id=sid,
             test_command=self.test_command,
             action_schema=ACTION_SCHEMA,
+            trust_workdir=self.allow_unprobed,
         )
 
     def _keep_raw(self, ctx: RunContext, stdout: str) -> None:
@@ -253,6 +270,7 @@ class HeadlessRunner:
         scratch = tempfile.mkdtemp(prefix="agentgraph-")
         try:
             inv = self.command(ctx, scratch)
+            _refuse_cmd_reparsing(inv.argv, ctx.workdir or scratch)
             if inv.rejected_session:
                 self.notices.append(f"rejected session id {inv.rejected_session!r}; started a fresh session")
             prompt = (f"{inp.system}\n\n" if inp.system else "") + render_prompt(inp) + REPLY_RULES
@@ -279,6 +297,8 @@ class HeadlessRunner:
             raise RunnerError(f"{self.spec.exe} stopped: run cancelled or lease lost")
         if res.timed_out:
             raise RunnerTimeout(f"{self.spec.exe} exceeded {self.timeout:g}s and was killed with its process tree")
+        if res.overflowed:
+            raise RunnerError(f"{self.spec.exe} wrote more output than allowed and was killed with its process tree")
         p = PARSERS[self.name](res, last)
         if p.error or res.returncode not in (0, None):
             msg = redact(p.error or res.stderr or res.stdout or f"exit {res.returncode}")
@@ -307,3 +327,32 @@ class HeadlessRunner:
             **p.extra,
         }
         return RunResult(action, meta)
+
+
+CMD_SHIMS = (".cmd", ".bat")
+CMD_METACHARS = "&%^!"
+
+
+def _refuse_cmd_reparsing(argv: list[str], cwd: str) -> None:
+    """Windows starts a `.cmd` or `.bat` (npm's CLI shims) through cmd.exe, which re-parses `&`, `%`, `^` and
+    `!` in its working directory and in arguments, quoted or not (runner hardening 1.5). Checked on every OS,
+    so a graph that works here does not break, or worse, on Windows."""
+    if not argv or not argv[0].lower().endswith(CMD_SHIMS):
+        return
+    for where, text in (("working directory", cwd), *(("argument", a) for a in argv[1:])):
+        if bad := sorted({c for c in text if c in CMD_METACHARS}):
+            raise RunnerError(
+                f"refusing to start {argv[0]} through cmd.exe: its {where} {text[:120]!r} contains {''.join(bad)}, "
+                "which cmd.exe would re-parse; move the work to a path without them"
+            )
+
+
+def grant_unprobed(nodes) -> None:
+    """What --allow-unprobed means to the runners: each headless runner, wrapped or not, may also tell its
+    CLI to trust the working directory (gemini's `--skip-trust`). `check_graph` only refuses; this grants."""
+    for n in nodes:
+        r = n.runner
+        while not isinstance(r, HeadlessRunner) and hasattr(r, "inner"):
+            r = r.inner
+        if isinstance(r, HeadlessRunner):
+            r.allow_unprobed = True

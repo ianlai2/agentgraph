@@ -32,7 +32,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - id: decide
+      - name: decide whether code changed
+        id: decide
         env:
           EVENT: ${{ github.event_name }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
@@ -66,7 +67,53 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 55
+    # Twice the longest measured time, per system (run-ends 3.5): Windows 4.2 min, Linux 10.4 min. Raised for
+    # the harness sweep, which runs each mutant's target unchanged first (about twice the mutant time),
+    # before a run has measured it. Measured at the stack's heads: Linux 15.2 min, Windows 5.9 min, so
+    # Windows gets 15, not 12, which left 0.2 min above twice its time.
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 15 || 35 }}
+    env:
+      # Speed item 3: on Windows the slowest test files (graph/scripts/slow_tests.txt) run in graph-slow, beside
+      # this job, not after its other tests; Linux runs every test here.
+      GRAPH_SHARD: ${{ matrix.os == 'windows-latest' && 'fast' || 'all' }}
+      PROVE_CACHE: ${{ github.workspace }}/.prove-cache
+      # F72: each mutant not killed leaves its target's whole output and exit status here, kept on failure
+      PROVE_EVIDENCE: ${{ github.workspace }}/.prove-evidence
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: graph/uv.lock
+      - uses: actions/cache@v4
+        with:
+          # Speed items 1 and 2: each mutant's last time (the longest run first) and its Hypothesis examples
+          path: .prove-cache
+          key: prove-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: prove-${{ runner.os }}-
+      - name: install
+        working-directory: graph
+        run: uv sync --locked
+      - name: checks (ruff, format, pyright, import-linter, pytest, mutants)
+        run: graph/scripts/check.sh
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: mutant-evidence-${{ matrix.os }}
+          path: .prove-evidence
+          if-no-files-found: ignore
+          retention-days: 30
+
+  graph-slow:
+    # Speed item 3: the Windows leg's slowest test files, run beside the graph job's other Windows tests.
+    name: graph (windows-latest, slow tests)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 12  # at least twice its longest measured time, 5.8 min (run-ends 3.5, re-measured)
+    env:
+      GRAPH_SHARD: slow
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -77,7 +124,7 @@ jobs:
       - name: install
         working-directory: graph
         run: uv sync --locked
-      - name: checks (ruff, format, pyright, import-linter, pytest, mutants)
+      - name: checks (slow tests)
         run: graph/scripts/check.sh
 
   vendored:
@@ -85,7 +132,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 35  # at least twice its longest measured time, 15.1 min (the stack's heads, with the harness sweep)
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -93,6 +140,11 @@ jobs:
           python-version: "3.12"
           enable-cache: true
           cache-dependency-glob: graph/uv.lock
+      - uses: actions/cache@v4
+        with:
+          path: .prove-cache
+          key: prove-vendored-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: prove-vendored-
       - name: copy graph/ alone
         run: |
           dest="$RUNNER_TEMP/vendored"
@@ -104,7 +156,14 @@ jobs:
           cd "$VENDORED"
           git init -q .   # a vendoring repo has its own git; graph/ must not need ours
           uv sync --locked
-          scripts/check.sh
+          PROVE_CACHE="$GITHUB_WORKSPACE/.prove-cache" PROVE_EVIDENCE="$GITHUB_WORKSPACE/.prove-evidence" scripts/check.sh
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: mutant-evidence-vendored
+          path: .prove-evidence
+          if-no-files-found: ignore
+          retention-days: 30
 
   docker:
     # Task 6.3: the deploy image builds, answers /healthz, has the graph CLI, and stops cleanly.

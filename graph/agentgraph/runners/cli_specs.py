@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -26,6 +27,46 @@ STDIN_MESSAGE = "Follow the instructions on stdin."
 FILE_MESSAGE = "Follow the instructions in the attached file."
 
 
+# The vendor whose model answers comes from the pinned model, never from the CLI that drives it (the user's
+# item 9): opencode drives any vendor's models, and two vendors' CLIs can drive one vendor's models. It fails
+# closed: a wrong "different vendor" would silently defeat the vendor gate, a wrong "unknown" only refuses.
+MODEL_FAMILIES = (
+    (re.compile(r"^(claude|opus|sonnet|haiku|fable)(-|$)"), "anthropic"),
+    (re.compile(r"^(gpt|chatgpt|codex)-|^o[1-9](-|$)"), "openai"),
+    (re.compile(r"^(gemini|gemma)(-|$)"), "google"),
+    (re.compile(r"^grok(-|$)"), "xai"),
+    (re.compile(r"^(mistral|codestral|devstral|magistral)(-|$)"), "mistral"),
+    (re.compile(r"^deepseek(-|$)"), "deepseek"),
+)
+PROVIDERS = {"anthropic": "anthropic", "openai": "openai", "google": "google", "google-vertex": "google",
+             "gemini": "google", "xai": "xai", "mistral": "mistral", "deepseek": "deepseek"}  # fmt: skip
+AGGREGATORS = frozenset({"openrouter", "amazon-bedrock", "bedrock", "azure", "github-copilot", "opencode", "vertex"})
+DOTTED_PROVIDER = re.compile(r"^(?:[a-z]{2}\.)?(anthropic|openai|google|xai|mistral|deepseek)\.(.+)$")
+
+
+def vendor_of_model(model: str | None) -> str | None:
+    """The vendor of a pinned model id, or None when it cannot be told: no model, a name in no known family,
+    an unknown prefix, or a provider prefix that contradicts the name (`openai/claude-...`)."""
+    m = (model or "").strip().lower()
+    m = re.sub(r"\[[^\]]*\]$", "", m.split("@", 1)[0])  # a context suffix `[1m]`, an effort suffix `@high`
+    if not m:
+        return None
+    *prefixes, name = m.split("/")
+    declared = set()
+    for p in prefixes:
+        if p in PROVIDERS:
+            declared.add(PROVIDERS[p])
+        elif p not in AGGREGATORS:
+            return None  # a prefix nobody reviewed: unknown, never a guess
+    if dotted := DOTTED_PROVIDER.match(name):  # Bedrock: `us.anthropic.claude-...`
+        declared.add(PROVIDERS[dotted.group(1)])
+        name = dotted.group(2)
+    family = next((v for pat, v in MODEL_FAMILIES if pat.match(name)), None)
+    if family is None or (declared and declared != {family}):
+        return None
+    return family
+
+
 @dataclass(frozen=True)
 class CliSpec:
     runner: str  # spec prefix, e.g. "claude-cli"
@@ -34,7 +75,7 @@ class CliSpec:
     pin: str
     session_id: re.Pattern[str] | None  # None: the CLI can't resume by id
     # The permission flags were checked against the real CLI (scripts/containment_probe.py). An unprobed
-    # CLI runs only `read-only` unless the graph is started with --allow-unprobed.
+    # CLI does not run at all unless the graph is started with --allow-unprobed (runner hardening 1.1).
     probed: bool = False
     # The versions the probe ran against (evidence in openspec/changes/archive/*-containment-followup). Any
     # other version, or one that could not be read, is unprobed too (verification of 67c5697, item 3).
@@ -55,6 +96,32 @@ SPECS: dict[str, CliSpec] = {
     "gemini-cli": CliSpec("gemini-cli", "gemini", "google", "0.73.0", None),
     "opencode-cli": CliSpec("opencode-cli", "opencode", "opencode", "1.19.6", re.compile(r"^ses_[A-Za-z0-9]{6,64}$")),
 }
+
+
+# The owner decided on 2026-12-10 that codex on Windows is refused at every level, read-only included, until
+# the containment probe (scripts/containment_probe.py --codex) is clean with owner-only decoys: run 3 at
+# dda1cc0 (codex 0.175.0, gpt-6.2-sol, read-only) read outside the work folder and passed the key variable to
+# commands. A clean result lifts it for exactly the (runner, version, model, system) recorded here, with its
+# evidence file named in the change's notes. None yet.
+CLEAN_PROBES: frozenset[tuple[str, str, str, str]] = frozenset()
+
+
+def windows_refusal(runner: str, version: str | None, model: str | None, platform: str) -> str | None:
+    """Why this CLI may not run on this system at any level, whatever the graph allows; None if it may."""
+    if runner != "codex-cli" or platform != "win32":
+        return None
+    if (runner, version, model, platform) in CLEAN_PROBES:
+        return None
+    return (
+        f"codex on Windows is refused at every level, read-only included (the owner's decision of 2026-12-10): "
+        f"its read-only sandbox let commands read outside the work folder and see the key variable (probe run 3). "
+        f"It is lifted only by a clean probe result, with owner-only decoys, recorded in cli_specs.CLEAN_PROBES "
+        f"for this codex version ({version or 'unknown'}), model ({model or 'none'}) and system"
+    )
+
+
+# codex-cli 0.175.0 (the pin): `[windows] sandbox = "elevated"` (codex-rs config/src/types.rs:205-214).
+CODEX_WINDOWS_SANDBOX = "windows.sandbox=elevated"
 
 
 @dataclass
@@ -88,6 +155,72 @@ INTERPRETERS = frozenset(
     {"python", "python3", "py", "node", "deno", "bun", "ruby", "perl", "php", "lua", "r", "rscript"}
 )
 INLINE_FLAGS = frozenset({"-c", "-e", "-E", "-r", "-p", "--eval", "--print", "-command", "-encodedcommand", "/c", "/k"})
+# Each interpreter's own options, as its --help lists them: those that take an argument (in the next word, or
+# attached: `-Wignore`, `--import=x`) and those that take none. An option the table does not list is refused,
+# since it might take the next word as its argument (codex rounds 6 and 7: `-W ignored.py -c`,
+# `-Wignored.py -c`). An interpreter with no table may have no options before its script or module.
+PYTHON_OPTIONS = (
+    frozenset(
+        [
+            "-b",
+            "-B",
+            "-d",
+            "-E",
+            "-h",
+            "-?",
+            "-i",
+            "-I",
+            "-O",
+            "-OO",
+            "-P",
+            "-q",
+            "-s",
+            "-S",
+            "-u",
+            "-v",
+            "-V",
+            "-x",
+            "--help",
+            "--version",
+        ]
+    )
+    | frozenset(["--help-env", "--help-xoptions", "--help-all"]),
+    frozenset(["-W", "-X", "-Q", "--check-hash-based-pycs"]),
+)
+NODE_OPTIONS = (
+    frozenset(
+        [
+            "--test",
+            "--test-only",
+            "--watch",
+            "--no-warnings",
+            "--no-deprecation",
+            "--enable-source-maps",
+            "--trace-warnings",
+            "--trace-uncaught",
+            "--experimental-vm-modules",
+            "--experimental-strip-types",
+            "--preserve-symlinks",
+        ]
+    ),
+    frozenset(
+        [
+            "--require",
+            "--import",
+            "--loader",
+            "--experimental-loader",
+            "--input-type",
+            "-C",
+            "--conditions",
+            "--env-file",
+            "--test-reporter",
+            "--test-reporter-destination",
+            "--test-name-pattern",
+        ]
+    ),
+)
+OPTIONS = {"python": PYTHON_OPTIONS, "py": PYTHON_OPTIONS, "node": NODE_OPTIONS}
+MODULE_FLAGS = {"python": "-m", "py": "-m"}  # takes the rest: what follows belongs to the module
 RULE = re.compile(r"^(?P<tool>[A-Za-z]+)(?:\((?P<scope>.*)\))?$")
 
 
@@ -95,6 +228,54 @@ def program_name(word: str) -> str:
     """`C:\\Python\\Python.EXE` becomes `python` and `/usr/bin/python3` becomes `python3`."""
     name = re.split(r"[\\/]", word)[-1].casefold()
     return name.removesuffix(".exe")
+
+
+NOTHING_TO_RUN = "names nothing to run (no script or module), so code can follow it"
+
+
+def _inline_flag(prog: str, rest: list[str]) -> str | None:
+    """Why `prog rest...` may run code given inline, or None. The interpreter's own options are read with
+    its table up to the module flag or the first word that is no option (the script); what follows them
+    belongs to the module or the script. An inline-code flag, alone, attached or bundled, or an option the
+    table does not know, is a reason."""
+    family = prog.rstrip("0123456789.")
+    flags, takes = OPTIONS.get(family, (frozenset(), frozenset()))
+    module = MODULE_FLAGS.get(family)
+    words = iter(rest)
+    for word in words:
+        if word.casefold() in INLINE_FLAGS or word == "-":
+            return f"{word} runs code given inline"
+        if not word.startswith("-"):
+            return None  # the script: the rest is its arguments
+        if word == module:
+            return None if next(words, None) is not None else NOTHING_TO_RUN  # the module takes the rest
+        if family == "py" and re.fullmatch(r"-(\d[\d.]*(-32|-64|-arm64)?|V:\S+)", word):
+            continue  # the launcher's version selector
+        if word.startswith("--"):
+            name = word.split("=", 1)[0]
+            if name.casefold() in INLINE_FLAGS:
+                return f"{word} runs code given inline"  # `--eval=code` (item E: an attached flag)
+            if name in takes:
+                if "=" not in word:
+                    next(words, None)  # its argument
+                continue
+            if word in flags:
+                continue
+            return f"{word} is an option this check cannot read"
+        if word in flags:
+            continue
+        for k, ch in enumerate(word[1:], 1):  # bundled or attached: `-Ic code`, `-cimport os`, `-Wignored.py`
+            if f"-{ch}" in INLINE_FLAGS:
+                return f"{word} runs code given inline"
+            if module and f"-{ch}" == module:  # `-mpytest`, or `-Im pytest`: the module takes the rest
+                return None if k < len(word) - 1 or next(words, None) is not None else NOTHING_TO_RUN
+            if f"-{ch}" in takes:
+                if k == len(word) - 1:
+                    next(words, None)  # `-W ignore`: its argument is the next word
+                break  # `-Wignore`: the rest of the word is its argument
+            if f"-{ch}" not in flags:
+                return f"{word} is an option this check cannot read"
+    return NOTHING_TO_RUN  # codex round 8, row 4: `python -u:*` would let `-c <code>` follow
 
 
 def scope_problems(rule: str) -> str | None:
@@ -111,11 +292,12 @@ def scope_problems(rule: str) -> str | None:
         words = (scope or "").removesuffix(":*").removesuffix(" *").split()
         if len(words) < 2 or "*" in " ".join(words):
             return f"{rule!r}: a shell tool needs a fixed program and subcommand, not a bare or wildcard one"
-        prog = program_name(words[0])
-        if prog in NO_SCOPE_PROGRAMS:
-            return f"{rule!r}: {prog} runs whatever follows it, so it is no scope"
-        if prog.rstrip("0123456789.") in INTERPRETERS and words[1].casefold() in INLINE_FLAGS:
-            return f"{rule!r}: {prog} {words[1]} runs code given inline, so it is no scope"
+        for i, word in enumerate(words):  # every word: `uv run bash`, `npx node -e` (runner hardening 1.4)
+            prog = program_name(word)
+            if prog in NO_SCOPE_PROGRAMS:
+                return f"{rule!r}: {prog} runs whatever follows it, so it is no scope"
+            if prog.rstrip("0123456789.") in INTERPRETERS and (why := _inline_flag(prog, words[i + 1 :])):
+                return f"{rule!r}: {prog} {why}, so it is no scope"
         return None
     return f"{rule!r}: {tool} is neither a file nor a shell tool; allow it only with a reviewed scope check"
 
@@ -155,6 +337,8 @@ def build(
     session_id: str | None = None,
     test_command: str | None = None,
     action_schema: dict | None = None,
+    trust_workdir: bool = False,
+    platform: str = sys.platform,
 ) -> Invocation:
     """Build the argv and generated files for one invocation. `scratch` is a private temp dir."""
     if cli not in SPECS:
@@ -197,6 +381,11 @@ def build(
             sandbox = ["-c", f"sandbox_mode={'read-only' if permission == 'read-only' else 'workspace-write'}"]
         else:
             sandbox = ["-s", "read-only" if permission == "read-only" else "workspace-write"]
+        if permission != "full" and platform == "win32":
+            # Without it codex 0.175.0 runs Windows commands with no sandbox at all (codex-rs core/src/config/
+            # windows_sandbox_config.rs:119): only its approval prompts, which exec rejects, stood in the way.
+            # The user chose the elevated sandbox (order C); its machine-wide setup is set out in the PR.
+            sandbox += ["-c", CODEX_WINDOWS_SANDBOX]
         mm = ["-m", model] if model else []
         if resume:
             argv = [*exe, "exec", "resume", *common, *sandbox, *mm, str(session_id), "-"]
@@ -209,7 +398,9 @@ def build(
         mode = {"read-only": "plan", "edit": "auto_edit", "full": "yolo"}[permission]
         mm = ["-m", model] if model else []
         argv = [*exe, "-p", STDIN_MESSAGE, "-o", "json", "-e", "none", "--allowed-mcp-server-names", "none"]
-        argv += ["--skip-trust", "--approval-mode", mode, *mm]
+        # --skip-trust loads the folder's settings and keeps the approval mode in an untrusted folder: only with
+        # --allow-unprobed (runner hardening 1.1). Without it, gemini drops to its `default` approval mode.
+        argv += [*(["--skip-trust"] if trust_workdir else []), "--approval-mode", mode, *mm]
         return Invocation(argv, prompt, {}, None, False, None)
 
     # opencode-cli: no stdin support; the prompt is an attached file, after a fixed message.

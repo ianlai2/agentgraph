@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
+import math
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -34,12 +36,81 @@ class StepClock:
 
     def __init__(self, start: float = 1_000_000.0) -> None:
         self.now = start
+        self.tick = 0.0  # how far each read moves it: set once a test's decision is made, to let a run end
 
     def __call__(self) -> float:
+        self.now += self.tick
         return self.now
 
     def advance(self, seconds: float) -> None:
         self.now += seconds
+
+
+class Wake:
+    """Ends a runner's wait at a point the test scripts (a beat a heartbeat that gave up never asks for, a log
+    it should never write first): each call registers its cancel event, and firing sets every one, now or once
+    registered. A mutant that never cancels the runner then ends in the test's own assertions on what the run
+    recorded, not at a cap on real time (the harness sweep)."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._events: list[threading.Event] = []
+        self.fired = False
+        self.were_set: list[bool] = []  # for each registered event, whether something else set it before the wake
+
+    def register(self, event: threading.Event) -> None:
+        with self._lock:
+            self._events.append(event)
+            if self.fired:
+                event.set()
+
+    def fire(self) -> None:
+        with self._lock:
+            self.fired = True
+            self.were_set = [event.is_set() for event in self._events]
+            for event in self._events:
+                event.set()
+
+
+class Beats:
+    """The heartbeat's sleep, scripted (C85): each call moves `clock` by the time asked plus the next scripted
+    lateness, and records what was asked. After `n` beats it sets `done` and waits until it is cancelled, so
+    no renewal is late because a loaded machine was slow, and a test decides how late each one is."""
+
+    def __init__(
+        self, clock: StepClock, late: tuple[float, ...] = (), n: int | None = None, wake: Wake | None = None
+    ) -> None:
+        self.clock, self.late, self.n, self.wake = clock, list(late), n, wake
+        self.asked: list[float] = []
+        self.done = threading.Event()
+
+    async def __call__(self, seconds: float) -> None:
+        if self.n is not None and len(self.asked) >= self.n:
+            self.done.set()
+            if self.wake is not None:
+                self.wake.fire()
+            await asyncio.Event().wait()  # never set: the heartbeat is cancelled when the runner ends
+        self.asked.append(seconds)
+        self.clock.advance(seconds + (self.late.pop(0) if self.late else 0.0))
+
+
+class Deadline:
+    """The heartbeat's deadline on a renewal, scripted (item E): a renewal scripted to take longer than its
+    deadline is never awaited, `clock` moves by the deadline and the wait times out, with no real wait; any
+    other renewal is awaited. Records each deadline it was given, `None` for none."""
+
+    def __init__(self, clock: StepClock, takes: float = math.inf) -> None:
+        self.clock, self.takes = clock, takes
+        self.given: list[float | None] = []
+
+    async def __call__(self, renewal: Awaitable[Any], timeout: float | None) -> Any:
+        self.given.append(timeout)
+        if timeout is not None and self.takes > timeout:
+            if inspect.iscoroutine(renewal):
+                renewal.close()  # never started: the database it would wait on never answers
+            self.clock.advance(timeout)
+            raise TimeoutError
+        return await renewal
 
 
 def act(send: list[tuple[str, str]] | None = None, final: str = "", artifacts: dict[str, str] | None = None) -> dict:
@@ -90,8 +161,7 @@ def make_orc(tmp_path):
 
     yield _make
     for orc in made:
-        orc.store.close()
-        orc.records.close()
+        orc.close()
 
 
 def drive(orc: Orchestrator, goal: str, entry: str, timeout: float = 10.0, during=None):

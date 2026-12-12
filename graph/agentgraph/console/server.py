@@ -26,7 +26,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from agentgraph.core import HUMAN, Control, Store
-from agentgraph.runners.env import register_secret
+from agentgraph.core.redaction import MIN_TOKEN, TOKEN_FILE, register_secret
 
 STATIC = Path(__file__).parent / "static"
 
@@ -188,8 +188,8 @@ h1{font-size:18px;margin:4px 0 12px} h2{font-size:15px;margin:18px 0 6px}
 .card{border:1px solid var(--b);border-radius:10px;padding:10px;margin:8px 0}
 .run{cursor:pointer}.run.sel{outline:2px solid var(--acc)}
 .st{font-weight:600;padding:1px 6px;border-radius:4px;font-size:12px}
-.running{background:#3b82f633}.paused{background:#ca8a0433}.done{background:#16a34a33}
-.failed,.stalled,.cancelled{background:#dc262633}.ask{background:#f59e0b33;border-color:#f59e0b}
+.running{background:#3b82f633}.paused{background:#ca8a0433}.done{background:#16a34a33}.inconclusive,.ungated,.accepted{background:#a3a3a333}
+.failed,.stalled,.cancelled,.timed_out,.dead_lettered,.goal_failed{background:#dc262633}.ask{background:#f59e0b33;border-color:#f59e0b}
 .mut{color:var(--mut);font-size:12px} table{border-collapse:collapse;width:100%;font-size:13px}
 td,th{border-bottom:1px solid var(--b);padding:4px 6px;text-align:left;vertical-align:top}
 pre{white-space:pre-wrap;word-break:break-word;margin:0;font-size:12px}
@@ -202,7 +202,7 @@ button.sec{background:transparent;color:inherit;border:1px solid var(--b)}
 @media(max-width:799px){body.detail #list{display:none} body.detail #back{display:inline-block} body:not(.detail) #right{display:none}}
 </style></head><body>
 <div id="login" style="display:none" class="card"><h2>Sign in</h2>
- <p class="mut">Paste the access token printed in the server log (or the MONITOR_TOKEN you set).</p>
+ <p class="mut">Paste the MONITOR_TOKEN you set, or the token in the <code>console_token</code> file next to the database (the server log says where).</p>
  <input id="tokIn" type="password" autocomplete="current-password" style="width:100%">
  <div class="row"><button onclick="saveTok()">Continue</button></div></div>
 <div id="app"><h1><button id="back" class="sec" onclick="pick('')">‹ Runs</button> agentgraph <span class="mut" id="ts"></span></h1>
@@ -231,7 +231,7 @@ const newRun=()=>act(async()=>{const g=goal.value.trim();if(!g)return;const r=aw
 const steer=()=>act(async()=>{const c=steerText.value.trim();if(!c)return;await api(`api/runs/${sel}/ping`,{to:steerTo.value,content:c});steerText.value=''});
 const setSt=s=>act(()=>{if(s=='cancelled'&&!confirm('Cancel this run?'))return;return api(`api/runs/${sel}/status`,{status:s})});
 function controls(run,asks){
-  const active=['running','paused','stalled'].includes(run.status);
+  const active=['running','paused','stalled','dead_lettered'].includes(run.status);
   const key=run.id+run.status+asks.map(a=>a.id).join();
   if(key==lastCtl)return; lastCtl=key;   // don't clobber text being typed
   const opts=nodes.map(n=>`<option>${esc(n.name)}</option>`).join('');
@@ -275,28 +275,49 @@ tick();
 
 
 def load_or_create_token(data_dir: str) -> str:
-    """MONITOR_TOKEN wins; otherwise a random token persisted next to the database."""
+    """MONITOR_TOKEN wins, if it has at least MIN_TOKEN characters; otherwise a random token persisted next to
+    the database, in a file that is private from the moment it exists (runner hardening 3.1, 3.3)."""
+    path = Path(data_dir) / TOKEN_FILE
     if os.environ.get("MONITOR_TOKEN"):
         tok = os.environ["MONITOR_TOKEN"]
-    elif (path := Path(data_dir) / "console_token").exists():
-        tok = path.read_text().strip()
+        if len(tok) < MIN_TOKEN:  # its value is never echoed
+            raise ValueError(f"MONITOR_TOKEN has {len(tok)} characters; use at least {MIN_TOKEN}")
     else:
-        tok = secrets.token_urlsafe(24)
-        path.write_text(tok)
+        # the token is written to a private file of its own first and only then linked into place, which
+        # fails if a token file exists: no one ever reads a file whose token is not all there
+        part = path.with_name(f"{TOKEN_FILE}.{os.getpid()}.{secrets.token_hex(4)}")
+        fd = os.open(part, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         try:
-            path.chmod(0o600)
-        except OSError:
-            pass
+            with os.fdopen(fd, "w") as f:
+                f.write(secrets.token_urlsafe(MIN_TOKEN))
+            try:
+                os.link(part, path)
+            except FileExistsError:
+                pass
+        finally:
+            part.unlink()
+        tok = path.read_text().strip()
+        if len(tok) < MIN_TOKEN:  # its value is never echoed
+            raise ValueError(f"{path} holds {len(tok)} characters; delete it, or use at least {MIN_TOKEN}")
     register_secret(tok)  # redacted wherever agentgraph redacts, like the environment's secrets
     return tok
 
 
-if __name__ == "__main__":
+LOOPBACK = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--db", default="agentgraph.db")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8765)
-    a = ap.parse_args()
+    a = ap.parse_args(argv)
+    if a.host not in LOOPBACK and not os.environ.get("MONITOR_TOKEN"):  # as `graph serve` (runner hardening 3.5)
+        raise SystemExit(f"serving on {a.host} reaches beyond this machine, so it needs MONITOR_TOKEN set")
     token = load_or_create_token(os.path.dirname(os.path.abspath(a.db)))
-    print(f"console: http://{a.host}:{a.port}/?token={token}")
+    print(f"console: http://{a.host}:{a.port}/  (sign in with MONITOR_TOKEN or the console_token file)")
     Console(a.db, token).serve(a.host, a.port)
+
+
+if __name__ == "__main__":
+    main()

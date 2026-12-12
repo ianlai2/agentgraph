@@ -1,6 +1,6 @@
 ## Why
 
-Steering's review of Phase 1 at `aa0732e` (PR #1, 09:15 UTC) found six containment defects: what a spawned agent may do once it runs. A local probe of the real `claude` permission engine, in 2.1.340 (the pin) and 2.1.303 (the user's PC), confirmed defects 1, 2 and 4 on both versions:
+Steering's review of Phase 1 at `aa0732e` (PR #1, 09:15 UTC) found six containment defects: what a spawned agent may do once it runs. A local probe of the real `claude` permission engine, in 2.1.340 (the pin) and 2.1.303 (a run on Windows), confirmed defects 1, 2 and 4 on both versions:
 - an `edit` agent wrote files outside its worktree;
 - `git -c core.fsmonitor=<command>` ran a command;
 - a `read-only` agent read `~/.ssh` and the Claude login;

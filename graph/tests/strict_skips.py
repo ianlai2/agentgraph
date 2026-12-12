@@ -1,0 +1,89 @@
+"""Fail a test run that skips a test nobody declared may skip on this platform (C46).
+
+A test that skips on Windows is a test Windows never ran, so a skip is a claim like any other: it is
+declared here, with the platforms where it may happen. `scripts/check.sh` (and so CI) runs pytest with
+`--strict-skips`; an undeclared skip then fails the run, naming the test and its reason.
+"""
+
+from __future__ import annotations
+
+import sys
+
+import pytest
+
+# test (file::function; parameters ignored) -> platforms (sys.platform) where it may skip; "*" = any
+EXPECTED: dict[str, set[str]] = {
+    # gemini and opencode can't resume a session by id, so the resume case doesn't exist for them
+    "tests/runners/test_containment.py::test_no_contained_runner_bypasses_its_sandbox_or_allows_unscoped_tools": {"*"},
+    # the dogfood gate runs through sh
+    "tests/runners/test_dogfood_graph.py::test_the_dogfood_graph_needs_a_clone": {"win32"},
+    "tests/runners/test_dogfood_graph.py::test_rehearsal_of_the_dogfood_run": {"win32"},
+    # POSIX file modes
+    "tests/runners/test_env.py::test_the_token_file_is_private_from_the_moment_it_exists": {"win32"},
+    # POSIX process groups; Windows has its own job-object tests
+    "tests/runners/test_procs.py::test_the_group_is_signalled_only_while_its_leader_is_unreaped": {"win32"},
+    "tests/runners/test_job.py::test_orphan_with_another_start_time_is_not_killed": {"win32", "darwin"},
+    # fork: POSIX (registry-os-lock 2.1)
+    "tests/runners/test_worktree.py::test_a_child_forked_while_the_lock_is_held_does_not_keep_it": {"win32"},
+    "tests/runners/test_worktree.py::test_a_forked_child_leaving_the_lock_never_frees_its_holders_lock": {"win32"},
+    # symlinks need privileges on Windows
+    "tests/runners/test_worktree.py::test_a_file_swapped_for_a_link_mid_walk_is_never_changed_through_it": {"win32"},
+    "tests/runners/test_handoff.py::test_the_handoff_refuses_a_git_symlink": {"win32"},
+    "tests/runners/test_job.py::test_metrics_are_capped_redacted_and_read_only_from_a_regular_file": {"win32"},
+    "tests/runners/test_job.py::test_metrics_are_never_read_through_a_hard_link_or_a_link_swapped_in_after_the_check": {
+        "win32"
+    },
+    # junctions: Windows only
+    "tests/runners/test_worktree.py::test_the_walk_never_enters_a_junction": {"linux", "darwin"},
+    # process start times: Linux and Windows only; pidfds: Linux only
+    "tests/runners/test_job.py::test_orphan_is_killed_before_the_retry_starts": {"darwin"},
+    "tests/runners/test_job.py::test_windows_orphan_needs_its_creation_time": {"linux", "darwin"},
+    "tests/runners/test_job.py::test_a_linux_orphan_leader_is_stopped_before_its_group_is_killed": {"win32", "darwin"},
+}
+
+
+def undeclared(skipped: list[tuple[str, str]], platform: str, expected: dict[str, set[str]] = EXPECTED) -> list[str]:
+    """The skips in `skipped` ((nodeid, reason) pairs) that `expected` does not allow on `platform`."""
+    bad = []
+    for nodeid, reason in skipped:
+        allowed = expected.get(nodeid.split("[", 1)[0], set())
+        if "*" not in allowed and platform not in allowed:
+            bad.append(f"{nodeid}: {reason}")
+    return bad
+
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    parser.addoption("--strict-skips", action="store_true", help="fail on a skip not declared in tests/strict_skips.py")
+
+
+_SKIPPED: list[tuple[str, str]] = []  # this process's skips; pytest runs one session per process
+
+
+def _reason(report: pytest.TestReport | pytest.CollectReport) -> str:
+    if xfail := getattr(report, "wasxfail", None):
+        return f"xfail: {xfail}"
+    longrepr = report.longrepr
+    return longrepr[2] if isinstance(longrepr, tuple) else str(longrepr)
+
+
+def pytest_runtest_logreport(report: pytest.TestReport) -> None:
+    # an xfail (failed as expected, or passed anyway) is a test allowed not to count: a skip by another name
+    if report.skipped or hasattr(report, "wasxfail"):
+        _SKIPPED.append((report.nodeid, _reason(report)))
+
+
+def pytest_collectreport(report: pytest.CollectReport) -> None:
+    # a module skipped while it is collected ran none of its tests
+    if report.skipped:
+        _SKIPPED.append((report.nodeid, _reason(report)))
+
+
+def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
+    if not session.config.getoption("--strict-skips"):
+        return
+    bad = undeclared(_SKIPPED, sys.platform)
+    if bad:
+        print("\nundeclared skips (declare them in tests/strict_skips.py, or make the test run here):", file=sys.stderr)
+        for line in bad:
+            print(f"  {line}", file=sys.stderr)
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED

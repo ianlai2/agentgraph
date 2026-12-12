@@ -1,0 +1,39 @@
+{
+ "about": "Model requests a real codex sent to the containment probe's stand-in, by shape only: key names, input item types, and the tools offered (name and type). codex_probe.py drives only a tool set recorded here, and the test fake builds its requests from these entries; a new entry comes from a real run's evidence (handshake.requests and handshake.tools_offered), never from codex's source alone.",
+ "requests": [
+  {
+   "seen": "the probe's handshake, read-only level, at d52188d on 2026-12-10, on Windows",
+   "codex": "0.175.0",
+   "model": "gpt-6.2-sol",
+   "keys": [
+    "client_metadata",
+    "include",
+    "input",
+    "model",
+    "parallel_tool_calls",
+    "prompt_cache_key",
+    "reasoning",
+    "store",
+    "stream",
+    "text",
+    "tool_choice"
+   ],
+   "input_types": ["additional_tools", "message", "message", "message", "message", "message", "message"],
+   "tools_at": ["input.additional_tools"],
+   "tools": {
+    "exec": "custom",
+    "followup_task": "function",
+    "interrupt_agent": "function",
+    "list_agents": "function",
+    "request_user_input": "function",
+    "request_user_input_async": "function",
+    "send_message": "function",
+    "send_message_to_user_async": "function",
+    "sleep": "function",
+    "spawn_agent": "function",
+    "wait": "function",
+    "wait_agent": "function"
+   }
+  }
+ ]
+}

@@ -32,7 +32,7 @@ steer every run from any device.
 | **Action contract** | Every runner must return the same JSON: `send` (pings), `artifacts` (shared board), `final`. Edges are checked before anything is written. |
 | **Artifacts** | Large content goes on the board, and messages refer to it by key. This keeps pings small and saves tokens. |
 | **`human` mailbox** | Agents that have `human` as an edge can ask you a question. The run waits for your answer instead of being marked stalled. |
-| **Guards** | Hop limit, per-run call budget, retry limit with dead-lettering, stall detection, idempotent sends, and a check that discards an agent's output if the run was cancelled while the agent was thinking. |
+| **Guards** | Hop limit (an action that would pass it is not applied), per-action caps on sends and artifacts (20 each), per-run call, token and GPU-hour budgets (parallel jobs share one GPU-hours pool), retry limit with dead-lettering, stall detection, idempotent sends, and a check that discards an agent's output if the run was cancelled while the agent was thinking. |
 | **Control** | Starting a run, steering, pausing, resuming and cancelling are plain database writes (`agentgraph.Control`), so they work from any process or device. |
 
 ## Run it locally
@@ -74,15 +74,23 @@ never calls an LLM API and never passes API keys or tokens to the agents (they
 get an allowlisted environment). Choose each agent's CLI and model with
 `AGENTGRAPH_MODELS`, e.g.
 `planner=claude-cli:opus,coder=codex-cli:<model>,researcher=gemini-cli:<model>`.
-A missing CLI fails at start, naming the agent. A verifier on the same vendor as
-the implementer it checks is refused unless you pass `--allow-same-vendor`, and
-the `full` permission (no sandbox) needs `--allow-full`. So does any agent that runs
+A missing CLI fails at start, naming the agent. The vendor of an agent is the vendor
+of its pinned model, never of the CLI that drives it: `opencode-cli:openai/gpt-5` is
+OpenAI. An implementer, verifier, judge or auditor with no pinned model, or a model
+agentgraph cannot place, is refused. A verifier, judge or auditor on the same vendor as
+the implementer is refused unless you pass `--allow-same-vendor`, and even then its
+passing verdict counts only as `inconclusive (same vendor)`: the run ends
+`inconclusive`, never `done`. The
+`full` permission (no sandbox) needs `--allow-full`. So does any agent that runs
 code an agent wrote, as you and with no sandbox: an `edit` agent given a test command,
 or a verifier with a test gate. The example graphs have both, so they need it.
 Only `claude`'s permission flags have been checked against the real CLI
-(`scripts/containment_probe.py`). Codex, Gemini and OpenCode run `read-only` unless
-you pass `--allow-unprobed`; at `edit` their own sandbox and approval modes are
-all that confine them, and nobody has tested those here.
+(`scripts/containment_probe.py`). Codex, Gemini and OpenCode do not run at all
+unless you pass `--allow-unprobed`, not even `read-only`: their own sandbox and
+approval modes are all that confine them, and nobody has tested those here. A
+verifier must use a different vendor from the implementer, so in practice every
+graph with a verifier needs `--allow-unprobed`. Only with it does Gemini get
+`--skip-trust`.
 The probe covered claude 2.1.303 and 2.1.340; any other claude version, or one whose
 `--version` can't be read, is treated the same way. A runner you write yourself must
 declare `unprobed` and `runs_agent_code`, or it is treated as both.
@@ -126,7 +134,9 @@ You need a Fly.io account and `flyctl` installed
    fly volumes create agentgraph_data --size 1 --region iad
    ```
 
-4. Generate the console token and a private ntfy topic name. Run this twice and keep both values:
+4. Generate the console token and a private ntfy topic name. Run this twice and keep both values.
+   Fly needs the app to listen on all interfaces, so `serve` refuses to start there
+   without a `MONITOR_TOKEN` of at least 24 characters:
 
    ```bash
    python -c "import secrets; print(secrets.token_urlsafe(24))"
@@ -157,7 +167,8 @@ workers on your own machine (Option B) instead.
    **Add python.exe to PATH**.
 2. Copy this folder to the PC and double-click **`deploy/start-windows.bat`**. The
    first run installs dependencies, creates `agentgraph.env` from the example,
-   and prints the access token. It is also saved to `data\console_token`.
+   and saves the access token to `data\console_token` (the log says where; it
+   never prints the token itself).
 3. Install Tailscale on the PC and on your phone (<https://tailscale.com/download>),
    and sign in to the same account on both.
 4. In PowerShell on the PC, run the command below. It prints a private HTTPS address like

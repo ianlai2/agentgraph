@@ -126,7 +126,7 @@ Permissions (each level maps to distinct flags):
   runner reads the CLI's structured field first, and falls back to the first
   JSON object in the final text only when there is none.
 - A version mismatch at load time is a warning that marks the agent
-  unpinned. It is not an error, because CLIs update themselves. The user's PC
+  unpinned. It is not an error, because CLIs update themselves. A run on Windows
   has `claude` 2.1.303, which runs with this warning.
 - **Rejected:** ACP first. The plan calls for headless first, and ACP waits
   for parity tests. Also rejected: scraping the interactive TUI. It breaks
@@ -271,7 +271,7 @@ Test: contract tests against output recorded from the real `claude` run, and
 against output shapes from the codex, gemini and opencode documentation
 (fixtures in `tests/fixtures/cli/`). The real `claude` run in task 8.2
 refreshes its fixture. The other three stay marked "documented shape, not live
-verified" until they run on the user's PC.
+verified" until they run on Windows.
 
 ## Risks / Trade-offs
 

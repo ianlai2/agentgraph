@@ -29,7 +29,7 @@ packages = ["agentgraph"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-q --timeout=60"
+addopts = "-q --timeout=60 -p tests.strict_skips"
 pythonpath = ["."]
 
 [tool.ruff]

@@ -8,7 +8,7 @@ The review's defects are about what a child agent may do, not about injection. T
 - Every case uses the argv and settings `cli_specs.build` generates.
 - Each permission level has a positive control: an allowed call inside the workdir that must succeed.
 - A probe counts as a pass only when every model request reached the stand-in, nothing was written outside the workdir, and the planted hook never ran.
-- It runs against 2.1.340 (the pin) and 2.1.303 (the user's PC). Evidence goes to `evidence/`, both before and after the fix.
+- It runs against 2.1.340 (the pin) and 2.1.303 (a run on Windows). Evidence goes to `evidence/`, both before and after the fix.
 
 **D2. `--restricted` plus scoped rules.** Both versions have `--restricted`, which confines the file tools to the working directories and ignores user, project and local settings files. It replaces `--setting-sources project`.
 - Inside it, `dontAsk` is used for both `read-only` and `edit`, so anything not allowed is refused.

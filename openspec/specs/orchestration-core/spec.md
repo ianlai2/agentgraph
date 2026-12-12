@@ -22,7 +22,7 @@ An agent SHALL only send messages to agents listed as its edges, or to `human` w
 - **THEN** the action is rejected and the run stays running
 
 ### Requirement: Messages are leased, and a lease is renewed while work continues
-A worker SHALL lease every message it takes. While its runner is still working, it SHALL renew the lease before expiry. If the worker stops renewing, the messages SHALL become claimable again once the lease expires. A renewal or completion from a worker whose lease was reclaimed SHALL have no effect. A failed renewal SHALL be retried only while the next try can land before expiry; otherwise the worker SHALL stop its runner as a lost lease, even if logging fails, and SHALL NOT apply its result.
+A worker SHALL lease every message it takes. While its runner is still working, it SHALL renew the lease before expiry. If the worker stops renewing, the messages SHALL be claimable again once the lease expires. A renewal or completion from a worker whose lease was reclaimed SHALL have no effect. A failed renewal SHALL be retried only if, timed after it returns, the next try lands before expiry; else the runner SHALL stop as a lost lease, even if logging fails, and its result SHALL be discarded.
 
 #### Scenario: A renewal that fails stops the runner
 - **GIVEN** a runner is working and every lease renewal raises an error
@@ -155,7 +155,7 @@ A retried action that produces the same message SHALL NOT enqueue it twice. An a
 - **THEN** only one unanswered question exists
 
 ### Requirement: Humans can steer a run
-An operator SHALL be able to start a run, send an instruction to any agent, answer a question, and pause, resume or cancel a run. Paused runs SHALL NOT be claimed by workers. Sending an instruction to a stalled run SHALL revive it. Steering an ended run SHALL be refused.
+An operator SHALL be able to start a run, send an instruction to any agent, answer a question, and pause, resume or cancel a run. Only a running run SHALL be paused; resuming SHALL set a paused or stalled run running. Paused runs SHALL NOT be claimed by workers. Sending an instruction to a stalled run SHALL revive it. Steering an ended run SHALL be refused.
 
 #### Scenario: Pause holds work
 - **GIVEN** a paused run with a queued message
@@ -186,7 +186,7 @@ When a run is cancelled while an agent is working, the agent's eventual action S
 - **THEN** no new message or artifact exists for that run
 
 ### Requirement: Every runner invocation is recorded
-Each invocation SHALL append a run record, with the columns listed in design D5, to a runs database that is separate from the disposable mailbox database. Each record SHALL carry one outcome class: `ok`, `invalid_action`, `edge_violation`, `runner_error`, `auth_error`, `rate_limited`, `timeout`, `budget_exceeded`, `precondition_missing`, `cancelled` or `lease_lost` (the action was discarded because another worker had reclaimed the lease).
+Each invocation SHALL append a run record, with the columns in design D5, to a runs database separate from the mailbox database. Each record SHALL carry one outcome: `ok`, `invalid_action`, `edge_violation`, `runner_error`, `auth_error`, `rate_limited`, `timeout`, `budget_exceeded`, `precondition_missing`, `cancelled`, `lease_lost` or `hop_limit`. Closing the orchestrator SHALL close both databases.
 
 #### Scenario: Records outlive the mailbox
 - **GIVEN** a finished run with run records
@@ -208,8 +208,13 @@ Each invocation SHALL append a run record, with the columns listed in design D5,
 - **WHEN** it is invoked
 - **THEN** its run record carries the SHA it actually checked out, the test gate's result (`pass` or `fail`) and the verifier's verdict (`pass`, `fail` or `unclear`)
 
+#### Scenario: Closing releases both databases
+- **GIVEN** an orchestrator
+- **WHEN** it is closed
+- **THEN** neither the mailbox nor the runs database stays open
+
 ### Requirement: Verifiers use a different vendor from implementers
-An agent with the verifier role SHALL use a different vendor from every agent with the implementer role in the same graph. A runner that declares its role (the handoff wrappers) SHALL decide it, whatever the node is labelled. A graph that breaks this rule SHALL fail to load, unless the documented same-vendor override is set explicitly. When the override is set, every run record SHALL show that the override was in effect.
+A checking agent (verifier, judge or auditor) SHALL use a different vendor from every implementer in its graph; an agent's vendor is that of the model its runner pins, not of its CLI, and a role the runner declares decides over the node's label. A graph that breaks this, or has an implementer or checker with no known vendor, SHALL fail to load. The documented same-vendor override lifts only the first, and caps a same-vendor pass at `inconclusive (same vendor)`.
 
 #### Scenario: Same-vendor verifier refused
 - **GIVEN** an implementer and a verifier that both use vendor `anthropic`
@@ -218,13 +223,33 @@ An agent with the verifier role SHALL use a different vendor from every agent wi
 
 #### Scenario: Override allowed and recorded
 - **GIVEN** the same graph, loaded with the same-vendor override set
-- **WHEN** a run executes
-- **THEN** the run proceeds, and each run record shows the override was in effect
+- **WHEN** a run executes and the verifier passes the work
+- **THEN** each run record shows the override was in effect, the verifier's verdict is recorded as `inconclusive (same vendor)`, and the run ends with status `inconclusive`, not `done`
 
 #### Scenario: An unlabelled verifier is still gated
 - **GIVEN** an implementer handoff and a verifier handoff on the same vendor, on nodes with no role labels
 - **WHEN** the graph is loaded without the override
 - **THEN** loading fails as for labelled nodes
+
+#### Scenario: The same CLI with models of different vendors passes
+- **GIVEN** an implementer and a verifier that both run through `opencode-cli`, one pinned to an Anthropic model and one to an OpenAI model
+- **WHEN** the graph is loaded without the override
+- **THEN** it loads
+
+#### Scenario: Different CLIs with models of the same vendor are refused
+- **GIVEN** an implementer on `claude-cli` pinned to `opus` and a verifier on `opencode-cli` pinned to `anthropic/claude-sonnet-4-5`
+- **WHEN** the graph is loaded without the override
+- **THEN** loading fails naming both agents and vendor `anthropic`
+
+#### Scenario: No pinned model, or an unknown vendor, is refused
+- **GIVEN** a verifier whose runner pins no model, or a model id that matches no known family, or whose provider prefix contradicts its family
+- **WHEN** the graph is loaded, with or without the override
+- **THEN** loading fails naming the agent and why its vendor is unknown
+
+#### Scenario: A judge or an auditor is gated like a verifier
+- **GIVEN** an implementer and a judge, or an auditor, on the same vendor
+- **WHEN** the graph is loaded without the override
+- **THEN** loading fails naming both agents
 
 ### Requirement: Only the producer may write a reserved artifact
 A runner MAY declare the artifact keys it produces. A key that any node produces SHALL be reserved, and an action from any other node that writes it SHALL be rejected by name before anything is applied. The implementer handoff SHALL produce `handoff`, and the verifier handoff SHALL produce `verdict`.
@@ -274,12 +299,12 @@ A graph SHALL fail to load when the directory holding the mailbox or the run rec
 - **THEN** loading fails naming the agent, the console token and `--db`
 
 ### Requirement: The gate artifact is reserved and a missing gate is plain
-Only the verifier handoff SHALL produce `gate`. A verdict from a verifier with no test command SHALL be recorded with gate `none`, and the run log SHALL say a `final` was accepted without a test gate. A verdict whose gate is NULL SHALL NOT satisfy `final`.
+Only the verifier handoff SHALL produce `gate`. A verdict from a verifier with no test command SHALL be recorded with gate `inconclusive` (an older `none` reads the same), the run log SHALL say a `final` was accepted without a test gate, and the run's result SHALL begin `[inconclusive: no test gate ran]`. A verdict whose gate is NULL SHALL NOT satisfy `final`.
 
 #### Scenario: A verdict with no gate is recorded as such
 - **GIVEN** a verifier with no test command that passes the handoff
 - **WHEN** the coordinator sends `final`
-- **THEN** the run ends, and the log says it ended without a test gate
+- **THEN** the run ends, its record's gate is `inconclusive`, its result begins `[inconclusive: no test gate ran]`, and the log says it ended without a test gate
 
 ### Requirement: The mailbox keeps its invariants under any sequence of operations
 Under any sequence of steering, claims, completions, failures and lease expiries, the mailbox SHALL keep its invariants: each message has one known status; done, dead and cancelled messages never change; attempts never decrease; a run's hop count equals its stored messages; a cancelled run holds no queued or leased messages; a claim takes only ready messages of one running run for one agent; and a stale worker's completion or failure changes nothing.
@@ -312,3 +337,23 @@ Under the same sequences, with crashes and restarts on the same database, no mes
 - **WHEN** it runs its derandomized examples, with call, token and GPU-hour limits set
 - **THEN** after every step, every message ever stored still exists, attempts never pass the maximum, ended runs keep their status, and calls never pass the call budget
 
+### Requirement: One action is bounded and lands only within the hop limit
+An action SHALL send at most `max_sends_per_action` messages and write at most `max_artifacts_per_action` artifacts (20 each by default); more is an invalid action. An action whose messages would take the run past `max_hops` SHALL NOT be applied at all: the call is recorded as `hop_limit` and the run ends as failed naming the hop limit.
+
+#### Scenario: Too many sends in one action
+- **GIVEN** a limit of 2 sends per action and a runner that sends 3
+- **WHEN** its action is validated
+- **THEN** the call is recorded as `invalid_action` and nothing is sent
+
+#### Scenario: The message past the hop limit is never stored
+- **GIVEN** a run with a limit of 3 messages and agents that keep messaging each other
+- **WHEN** an action would store the fourth
+- **THEN** the run holds 3 messages, the call is recorded as `hop_limit`, and the run fails naming the hop limit
+
+### Requirement: Parallel calls share the run's GPU-hours
+The calls of one run in a process SHALL charge one pool of the run's remaining GPU-hours as they use them, so calls running at once cannot each spend the whole remainder. A call SHALL stop once the pool is empty.
+
+#### Scenario: Two jobs at once
+- **GIVEN** a run with 1.0 GPU-hour left and two jobs that start together and spend until told to stop
+- **WHEN** both run
+- **THEN** together they spend about 1.0 GPU-hour, not 2.0, and the run fails naming the GPU-hours budget

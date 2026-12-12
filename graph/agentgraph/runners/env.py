@@ -7,8 +7,11 @@ could move a CLI onto paid API billing) and agentgraph's own tokens never reach 
 from __future__ import annotations
 
 import os
-import re
 from collections.abc import Mapping
+
+from agentgraph.core.redaction import SECRET_ENV, redact, register_secret
+
+__all__ = ["ALLOW", "DENY", "child_env", "redact", "register_secret"]
 
 ALLOW = frozenset(
     {
@@ -59,19 +62,7 @@ ALLOW = frozenset(
     }  # fmt: skip
 )
 ALLOW_PREFIXES = ("LC_", "XDG_")
-DENY = frozenset(
-    {
-        "ANTHROPIC_API_KEY",
-        "ANTHROPIC_AUTH_TOKEN",
-        "OPENAI_API_KEY",
-        "GEMINI_API_KEY",
-        "GOOGLE_API_KEY",
-        "MONITOR_TOKEN",
-        "NTFY_TOKEN",
-        "CLAUDECODE",
-        "AGENTGRAPH_CHILD_ENV_ALLOW",
-    }  # fmt: skip
-)
+DENY = SECRET_ENV | {"CLAUDECODE", "AGENTGRAPH_CHILD_ENV_ALLOW"}
 EXTRA_VAR = "AGENTGRAPH_CHILD_ENV_ALLOW"
 
 
@@ -86,40 +77,3 @@ def child_env(parent: Mapping[str, str] | None = None, extra: tuple[str, ...] = 
         if k in ALLOW or k in wanted or k.startswith(ALLOW_PREFIXES):
             env[k] = v
     return env
-
-
-_TOKEN_SHAPES = re.compile(
-    r"(sk-[A-Za-z0-9_\-]{8,}"  # OpenAI / Anthropic style keys
-    r"|(?<=Bearer )[A-Za-z0-9._\-]{8,}"
-    r"|gh[pousr]_[A-Za-z0-9]{20,}"  # GitHub tokens
-    r"|AIza[0-9A-Za-z_\-]{20,}"  # Google API keys
-    r"|xox[abprs]-[A-Za-z0-9\-]{10,}"  # Slack
-    r"|\b[0-9a-f]{48,}\b"  # long hex (not 40-char git SHAs)
-    r"|\b[A-Za-z0-9+/]{48,}={0,2})"  # long base64
-)
-
-
-# Secrets that live in files rather than the environment (the console token), registered by whoever loads them.
-_SECRETS: set[str] = set()
-
-
-def register_secret(value: str) -> None:
-    """Have `redact` replace this value from now on, in this process."""
-    if value and len(value) >= 6:
-        _SECRETS.add(value)
-
-
-def redact(text: str, env: Mapping[str, str] | None = None, limit: int = 500) -> str:
-    """Cut to `limit` characters and replace token-shaped strings and deny-listed values."""
-    env = os.environ if env is None else env
-    out = text
-    for name in DENY | {"MONITOR_TOKEN", "NTFY_TOKEN"}:
-        val = env.get(name)
-        if val and len(val) >= 6:
-            out = out.replace(val, "[redacted]")
-    for val in _SECRETS:
-        out = out.replace(val, "[redacted]")
-    out = _TOKEN_SHAPES.sub("[redacted]", out)
-    if len(out) > limit:
-        out = out[:limit] + f"...[{len(out) - limit} more chars]"
-    return out

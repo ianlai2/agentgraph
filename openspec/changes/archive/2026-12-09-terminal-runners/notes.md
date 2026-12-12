@@ -34,7 +34,7 @@ becomes a check at the highest layer that works, in this phase.
 | C25 | 2026-12-09 | 9.1 full check (local, before push) | `env-dependent-test` | Second occurrence of C17's class: the dogfood rehearsal appended its README section to the repo's live `graph/README.md`; once 8.3 merged the graph's own section, the rehearsal's test read the wrong example and the gate failed. It passed alone before the cherry-pick, so only the full suite after it caught it | Rehearsal now replaces the section instead of appending. **Twice rule:** the check that works for "test depends on state outside its fixtures" is running the whole suite after every change to shared content; that is CI on every push plus the 9.1 run, both of which exist and caught it. No narrower mechanical check found; recorded rather than invented |
 | C26 | 2026-12-09 | CI (windows, 0d10d7e) | `lost-record` | Second occurrence of C19's class: `one_record_per_call` failed (14 records, 15 calls). A second window: the runner had returned, and the workers were stopped while the worker awaited its heartbeat's wind-down in `finally`, so `CancelledError` escaped before `records.append` | `_handle` treats a cancel during the wind-down like one during the call: record, then stop; and when the call's action was already applied, its effects (log, finish, budgets, wakes) complete before the task stops, so a `final` is never lost (advisor review). Mutant `stop-after-apply-drops-the-final`. Deterministic test `test_a_stop_during_call_cleanup_still_records_the_call` (a heartbeat whose cleanup is slow), mutant `stop-during-cleanup-drops-the-record`. **Twice rule:** the check that caught both is verify-graph's `one_record_per_call`, which runs in `test_verify_graph.py` on Linux and Windows CI every push; between the increment and the record there is now no unguarded `await` |
 | C27 | 2026-12-09 | CI (windows, 71b108a) | `windows-portability` | The two dogfood mutants "survived" on Windows because their tests skip there (the gate runs through `sh`) | Marked `platform="posix"`, as the prover already supports. Under the C18 twice-rule check: the Windows CI leg went red on the first push (105ba33), but I did not read CI results for the next three pushes, so it stayed red through fcf1219, 404eb0d and 71b108a. Practice: read the CI result of each push before the next push |
-| C8 | 2026-12-09 | steering review | `doc-fact` | Proposal said all four CLIs were logged in on the user's PC; only `claude` is installed there | Not yet (first occurrence) |
+| C8 | 2026-12-09 | steering review | `doc-fact` | Proposal said all four CLIs were logged in on Windows; only `claude` is installed there | Not yet (first occurrence) |
 
 ## Decisions made while user away
 
@@ -57,7 +57,7 @@ user did not confirm that delegation in this session. So:
 - **D-away-3:** Layout changed to a self-contained `graph/` directory (design
   D1) at steering's request, so Phase 2 can vendor it by copying.
 - **D-away-4:** The real `claude`-CLI run is attempted once in the cloud.
-  Whatever the result, steering will rerun it on the user's PC (`claude`
+  Whatever the result, steering will rerun it on Windows (`claude`
   2.1.303; no codex, gemini, opencode or openspec there).
 
 - **D-away-5:** Task 1.2 split the module after the characterization test
@@ -125,7 +125,7 @@ user did not confirm that delegation in this session. So:
   corrections C12 to C21 logged above.
 - Watch out:
   - uv in this container needs `export UV_SYSTEM_CERTS=1
-    SSL_CERT_FILE=/root/.ccr/ca-bundle.crt` and `unset UV_NATIVE_TLS`. Run from
+    SSL_CERT_FILE=<the container proxy's CA bundle>` and `unset UV_NATIVE_TLS`. Run from
     `graph/`. All checks: `graph/scripts/check.sh`.
   - Core tests use real time with short leases (0.3 s). If one flakes in CI,
     widen the lease; don't re-run.

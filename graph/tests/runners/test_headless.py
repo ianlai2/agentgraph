@@ -5,6 +5,7 @@ import json
 import pytest
 
 from agentgraph.core import InvalidAction, RunnerAuthError, RunnerRateLimited, RunnerTimeout
+from agentgraph.runners.headless import HeadlessRunner
 
 from .conftest import FIX, calls, ctx, fake_runner, inp, scenario
 
@@ -12,7 +13,7 @@ GOOD = {"notes": "planned", "send": [{"to": "coder", "content": "write it"}], "a
 
 
 def test_claude_real_output_shape(tmp_path):
-    r, _ = fake_runner(tmp_path, "claude-cli", scenario(tmp_path, stdout="claude/ok.json"))
+    r, _ = fake_runner(tmp_path, "claude-cli", scenario(tmp_path, stdout="claude/ok.json"), model="opus")
     res = r.run(inp(), ctx(tmp_path))
     assert res.action["final"] == "hello from probe"  # from the real recorded run
     assert res.meta["vendor"] == "anthropic" and res.meta["session_id"] == "ee10c614-9b7d-4fbe-89be-7fbd188f33b8"
@@ -20,17 +21,18 @@ def test_claude_real_output_shape(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("cli", "sc", "vendor"),
+    ("cli", "model", "sc", "vendor"),
     [
-        ("claude-cli", {"stdout": "claude/ok_action.json"}, "anthropic"),
-        ("claude-cli", {"stdout": "claude/prose_around_json.json"}, "anthropic"),
-        ("codex-cli", {"stdout": "codex/ok.stdout.jsonl", "last_message": "codex/ok.last.txt"}, "openai"),
-        ("gemini-cli", {"stdout": "gemini/ok.stdout.json"}, "google"),
-        ("opencode-cli", {"stdout": "opencode/ok.stdout.jsonl"}, "opencode"),
+        ("claude-cli", "opus", {"stdout": "claude/ok_action.json"}, "anthropic"),
+        ("claude-cli", "sonnet", {"stdout": "claude/prose_around_json.json"}, "anthropic"),
+        ("codex-cli", "gpt-5", {"stdout": "codex/ok.stdout.jsonl", "last_message": "codex/ok.last.txt"}, "openai"),
+        ("gemini-cli", "gemini-2.5-pro", {"stdout": "gemini/ok.stdout.json"}, "google"),
+        # the vendor is the model's, not the CLI's: opencode driving an Anthropic model is anthropic
+        ("opencode-cli", "anthropic/claude-sonnet-4-5", {"stdout": "opencode/ok.stdout.jsonl"}, "anthropic"),
     ],
 )
-def test_valid_output_becomes_an_action(tmp_path, cli, sc, vendor):
-    r, _ = fake_runner(tmp_path, cli, scenario(tmp_path, **sc))
+def test_valid_output_becomes_an_action(tmp_path, cli, model, sc, vendor):
+    r, _ = fake_runner(tmp_path, cli, scenario(tmp_path, **sc), model=model)
     res = r.run(inp(), ctx(tmp_path))
     assert res.action == GOOD and res.meta["vendor"] == vendor
     assert res.meta["tokens_in"] and res.meta["tokens_out"]
@@ -167,3 +169,46 @@ def test_real_agent_turns_from_the_first_real_run_parse(tmp_path, fixture, sessi
     assert [s["to"] for s in res.action["send"]] == sends
     assert res.meta["session_id"] == session
     assert res.meta["tokens_in"] > 10_000 and res.meta["tokens_out"] > 500
+
+
+@pytest.mark.parametrize("char", ["&", "%", "^", "!"])
+@pytest.mark.parametrize("shim", ["claude.cmd", "CLAUDE.BAT"])
+def test_a_cmd_shim_is_refused_a_workdir_cmd_would_reparse(tmp_path, char, shim):
+    """Runner hardening 1.5: Windows runs a `.cmd` or `.bat` through cmd.exe, which re-parses `&`, `%`, `^` and
+    `!` in its working directory and arguments. A workdir holding one is refused before anything starts."""
+    from agentgraph.core import RunnerError
+    from agentgraph.runners.procs import ProcResult
+
+    work = tmp_path / f"a{char}b"
+    work.mkdir()
+    started = []
+
+    def fake(*a, **k):  # an ended process, so a start that was not refused runs on to its own error
+        started.append(a)
+        return ProcResult(1, "", "boom", 0.0)
+
+    runner = HeadlessRunner("claude-cli", exe=[str(tmp_path / shim)], cli_version="2.1.340")
+    monkeypatch = pytest.MonkeyPatch()
+    monkeypatch.setattr("agentgraph.runners.headless.run_tree", fake)
+    try:
+        with pytest.raises(RunnerError, match="cmd.exe"):
+            runner.run(inp(), ctx(work))
+    finally:
+        monkeypatch.undo()
+    assert started == []
+
+
+def test_a_cmd_shim_runs_in_an_ordinary_workdir(tmp_path, monkeypatch):
+    from agentgraph.runners.procs import ProcResult
+
+    started = []
+
+    def fake(argv, **kw):
+        started.append(argv)
+        return ProcResult(1, "", "boom", 0.0)
+
+    monkeypatch.setattr("agentgraph.runners.headless.run_tree", fake)
+    runner = HeadlessRunner("claude-cli", exe=[str(tmp_path / "claude.cmd")], cli_version="2.1.340")
+    with pytest.raises(Exception, match="boom"):
+        runner.run(inp(), ctx(tmp_path))
+    assert started

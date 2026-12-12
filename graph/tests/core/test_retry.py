@@ -67,8 +67,7 @@ def test_an_expired_lease_on_the_last_attempt_is_dead_lettered_not_reclaimed(tmp
         kinds = [r["kind"] for r in orc.store.db.execute("SELECT kind FROM events")]
         assert "dead_letter" in kinds  # the dead worker's failure is recorded on the run
     finally:
-        orc.store.close()
-        orc.records.close()
+        orc.close()
 
 
 def test_a_paused_runs_expired_last_lease_waits_for_the_resume(tmp_path):
@@ -76,7 +75,7 @@ def test_a_paused_runs_expired_last_lease_waits_for_the_resume(tmp_path):
     runs, though its SELECT is. A paused run's last lease was dead-lettered by another run's claim. Now it
     waits: once the run is resumed, the next claim dead-letters it.
 
-    A run whose last message is dead-lettered here ends `stalled`, like one dead-lettered by `_fail_batch`
+    A run whose last message is dead-lettered here ends `dead_lettered`, like one dead-lettered by `_fail_batch`
     (item 6): the watchdog reports it, and an instruction from the console revives it."""
     from agentgraph.core import Orchestrator
 
@@ -99,5 +98,59 @@ def test_a_paused_runs_expired_last_lease_waits_for_the_resume(tmp_path):
         status = orc.store.db.execute("SELECT status FROM messages WHERE id=?", (m["id"],)).fetchone()[0]
         assert status == "dead"
     finally:
-        orc.store.close()
-        orc.records.close()
+        orc.close()
+
+
+def test_a_run_dead_lettered_on_the_claim_path_ends_dead_lettered(tmp_path):
+    """Steering's re-verification of 9c7b703, item 4: the choice recorded for item 6, as a test. A run whose only
+    message the claim dead-letters ends `dead_lettered` (run-ends 2.1), the same as one dead-lettered by `_fail_batch`."""
+    import asyncio
+
+    from agentgraph.core import Orchestrator
+
+    from .conftest import StepClock, fast_limits
+
+    clock = StepClock()
+    limits = fast_limits(clock=clock, max_attempts=1, lease_seconds=10.0)
+    orc = Orchestrator([Node("a", FnRunner(lambda i, c: act()), "")], str(tmp_path / "m.db"), limits)
+    try:
+        run = orc.start_run("g", "a")
+        orc._claim("a")  # its worker dies holding the only attempt
+        clock.advance(11.0 + limits.stall_seconds)
+        assert orc._claim("a") == []  # dead-lettered here
+
+        async def go():
+            orc.start()
+            try:
+                return await orc.wait(run, timeout=10)
+            finally:
+                await orc.stop()
+
+        row = asyncio.run(go())
+        assert row["status"] == "dead_lettered" and "1 message(s) dead-lettered, at a;" in row["result"]
+    finally:
+        orc.close()
+
+
+def test_the_record_keeps_a_refusal_whole_and_the_retry_prompt_its_first_500_characters(make_orc):
+    """Steering, after the template's fourth live attempt: a refusal was cut to 500 characters for the retry
+    prompt and the run record alike, so whoever read the record afterwards lost its reason. The record keeps
+    the whole refusal, still redacted; the retry prompt keeps the cut (`PROMPT_ERROR_CHARS`)."""
+    secret = "ghp_" + "A" * 30
+    far = "why " * 225 + f"{secret} the-reason-at-the-end"  # spaced: a long word would read as base64
+
+    def fn(inp, ctx):
+        return act(final="ok") if inp.retry_error else act(send=[(far, "hi")])
+
+    runner = FnRunner(fn)
+    orc = make_orc(
+        [Node("a", runner, "", can_message=["b"], can_finish=True), Node("b", FnRunner(lambda i, c: act()), "")]
+    )
+    row = drive(orc, "g", "a")
+    assert row["status"] == "done"
+    refused = records(orc, row["id"])[0]["detail"]
+    assert "the-reason-at-the-end" in refused and "allowed: ['b']" in refused, refused[-200:]
+    assert secret not in refused and "[redacted]" in refused
+    told = runner.calls[1].retry_error
+    assert told.startswith(refused[:500]) and told.endswith(f"...[{len(refused) - 500} more chars]"), told[-80:]
+    assert secret not in told

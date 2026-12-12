@@ -1,4 +1,4 @@
-# Containment probe: claude 2.1.340 (pin) and 2.1.303 (the user's PC)
+# Containment probe: claude 2.1.340 (pin) and 2.1.303 (a run on Windows)
 
 `graph/scripts/containment_probe.py` runs each `claude` binary against a local stand-in for the Messages API. The stand-in answers with one scripted tool call per case, so the binary's own permission engine decides every call. No model was used. Every model request reached the stand-in: 64 of 64 per run, counted by the stand-in.
 
@@ -34,5 +34,5 @@ A refusal is detected from the engine's wording. Independently of the wording, a
 Raw results: `1.1-probe-before-*.json` and `1.3-probe-after-*.json`, with argv, settings, tool results and exit codes.
 
 **Not covered here:**
-- Windows path forms (the user's PC). Rules are cwd-relative (`./**`), so they need no drive letters, but this is unprobed.
+- Windows path forms (a run on Windows). Rules are cwd-relative (`./**`), so they need no drive letters, but this is unprobed.
 - Codex, Gemini and OpenCode, which are not installed here.

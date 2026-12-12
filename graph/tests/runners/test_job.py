@@ -2,17 +2,19 @@
 
 import json
 import logging
+import os
 import subprocess
 import sys
 import time
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from agentgraph.core import BudgetExceeded, Node, RunContext, RunnerError
 from agentgraph.runners import job as job_mod
-from agentgraph.runners.job import JobRunner, kill_orphan, record_path
-from agentgraph.runners.procs import pid_alive
+from agentgraph.runners.job import JobRunner, LocalBackend, kill_orphan, record_path
+from agentgraph.runners.procs import ProcResult, pid_alive
 from agentgraph.runners.scripted import ScriptedRunner
 from tests.core.conftest import drive, records
 
@@ -36,7 +38,8 @@ def test_successful_job_reports_metrics(tmp_path, make_orc):
         [
             Node("trainer", job, "", ["analyst"], workdir=str(workdir(tmp_path))),
             Node("analyst", analyst, "", can_finish=True),
-        ]
+        ],
+        allow_full=True,  # a job runs code an implementer may have written (round 8, row 5)
     )
     row = drive(orc, "train", "trainer", timeout=30)
     assert row["status"] == "done"
@@ -57,14 +60,19 @@ def test_failed_job_raises_with_exit_code_and_is_retried(tmp_path, make_orc):
             Node("analyst", ScriptedRunner(lambda i: {}), ""),
         ],
         max_attempts=2,
+        allow_full=True,
     )
     row = drive(orc, "train", "trainer", timeout=30)
     assert [r["outcome"] for r in records(orc, row["id"])] == ["runner_error", "runner_error"]
 
 
 def test_gpu_budget_reached_mid_job_kills_it(tmp_path):
-    # 3600 GPUs declared: each wall second is one GPU-hour, so 0.5 GPU-hours left lasts 0.5 s.
-    job = JobRunner([PY, "-c", "import time; time.sleep(30)"], "analyst", gpus=3600, poll=0.05)
+    # 3600 GPUs declared: each wall second is one GPU-hour, so 0.5 GPU-hours left lasts 0.5 s. The job marks
+    # that it finished at 3 s: a budget checked only after the job lets it get there, caught on that state
+    # rather than by waiting out a long job (audit, 1).
+    done = tmp_path / "finished"
+    script = f"import pathlib, time; time.sleep(3); pathlib.Path({str(done)!r}).write_text('x')"
+    job = JobRunner([PY, "-c", script], "analyst", gpus=3600, poll=0.05)
     t0 = time.monotonic()
     with pytest.raises(BudgetExceeded):
         job.run(
@@ -73,7 +81,116 @@ def test_gpu_budget_reached_mid_job_kills_it(tmp_path):
                 "r", "trainer", workdir=str(tmp_path), state_dir=str(tmp_path / "state"), gpu_hours_remaining=0.5
             ),
         )
+    assert not done.exists(), "the job ran to its end: the budget was not checked while it ran"
     assert time.monotonic() - t0 < 10
+
+
+class CountingContext(RunContext):
+    charges = 0  # set on the instance by its first charge
+
+    def charge_gpu(self, hours: float) -> bool:
+        self.charges += 1
+        return super().charge_gpu(hours)
+
+
+class _PollingBackend(LocalBackend):
+    """Polls `cancelled` as `run_tree` does, every `step` seconds of a scripted clock, for `seconds`."""
+
+    name = "polling"
+
+    def __init__(self, clock: list[float], seconds: float, step: float):
+        self.clock, self.seconds, self.step = clock, seconds, step
+
+    def run(self, argv, *, cwd, env, timeout, cancelled, cap, on_start):  # pyright: ignore[reportIncompatibleMethodOverride]
+        end = self.clock[0] + self.seconds
+        while self.clock[0] < end:
+            self.clock[0] += self.step
+            if cancelled():
+                return ProcResult(None, "", "", self.seconds, cancelled=True)
+        return ProcResult(0, "", "", self.seconds)
+
+
+def test_a_running_job_charges_the_run_once_a_second_not_on_every_poll(tmp_path):
+    """Item E: each charge is a write to the mailbox, shared by every process on it, so a job polling every
+    10 ms must not write 100 times a second. Codex round 9, row 8: it ran a real 0.6 s child and counted
+    charges, so it hung on how fast the machine scheduled; the job now reads a scripted clock and the
+    backend polls it in 16 ms steps. Cannot observe: how long a write takes under contention."""
+    clock = [1024.0]  # binary-exact, as is the step, so the count does not drift
+    job = JobRunner([PY, "-c", "pass"], "analyst", gpus=1, poll=0.01, clock=lambda: clock[0])
+    job.backend = _PollingBackend(clock, seconds=6.5, step=1 / 64)
+    ctx = CountingContext("r", "trainer", workdir=str(tmp_path), state_dir=str(tmp_path / "state"))
+    job.run(inp(), ctx)
+    # one charge a second while it ran (416 polls), and the last one when it ended
+    assert ctx.charges == 7, f"{ctx.charges} charges in 6.5 s of 16 ms polls"
+    assert ctx.gpu_charged == pytest.approx(6.5 / 3600)
+
+
+class SpentContext(RunContext):
+    def charge_gpu(self, hours: float) -> bool:
+        super().charge_gpu(hours)
+        return False  # the run has no GPU-hours left
+
+
+def test_a_job_whose_last_charge_spends_the_budget_is_over_it(tmp_path):
+    """Codex round 7, row 7: the charge when the job ends could say the budget is used up, and the job
+    still returned its result. A job short enough never to charge while running is the case."""
+    job = JobRunner([PY, "-c", "pass"], "analyst", gpus=1, poll=0.01)
+    with pytest.raises(BudgetExceeded):
+        job.run(inp(), SpentContext("r", "trainer", workdir=str(tmp_path), state_dir=str(tmp_path / "state")))
+
+
+class _FailingBackend(LocalBackend):
+    name = "failing"
+
+    def run(self, *a, **k):  # pyright: ignore[reportIncompatibleMethodOverride]
+        raise RuntimeError("the backend failed")
+
+
+def test_a_job_whose_backend_fails_still_charges_what_it_used(tmp_path):
+    """Codex round 8, row 7: the last charge came after the `try/finally` around the backend, so a backend
+    that raised skipped it and the run kept GPU-hours the job had used."""
+    job = JobRunner([PY, "-c", "pass"], "analyst", gpus=3600, poll=0.01, backend=_FailingBackend())
+    ctx = CountingContext("r", "trainer", workdir=str(tmp_path), state_dir=str(tmp_path / "state"))
+    with pytest.raises(RuntimeError, match="the backend failed"):
+        job.run(inp(), ctx)
+    # the charge is counted, not its size: on Windows the clock can read no time passed (C84)
+    assert ctx.charges == 1, "the job's GPU-hours were not charged"
+
+
+def test_a_job_whose_record_cannot_be_deleted_still_charges_what_it_used(tmp_path, monkeypatch):
+    """Codex round 9, row 6: the last charge came after the record's deletion in the same `finally`, so a
+    deletion that raised skipped it. The charge is made whether or not the record is deleted."""
+
+    def refuses(path):
+        raise PermissionError("the record is held open elsewhere")
+
+    monkeypatch.setattr(job_mod, "remove_file", refuses)
+    job = JobRunner([PY, "-c", "pass"], "analyst", gpus=3600, poll=0.01)
+    ctx = CountingContext("r", "trainer", workdir=str(tmp_path), state_dir=str(tmp_path / "state"))
+    with pytest.raises(PermissionError):
+        job.run(inp(), ctx)
+    assert ctx.charges == 1, "the job's GPU-hours were not charged"
+
+
+@pytest.mark.parametrize("fails", ["record-removal", "backend"])
+def test_an_error_after_the_last_charge_never_hides_that_the_budget_is_spent(tmp_path, monkeypatch, fails):
+    """Codex round 10, row 3: the last charge is made in a `finally`, so an error from deleting the job's
+    record, or from the backend, carried on past it and the job ended with that error, not over budget:
+    a budget kill could be retried. When the last charge spends the budget the job is over it whatever else
+    failed, and the other error is kept as its cause."""
+
+    def refuses(path):
+        raise PermissionError("the record is held open elsewhere")
+
+    backend = None
+    if fails == "record-removal":
+        monkeypatch.setattr(job_mod, "remove_file", refuses)
+    else:
+        backend = _FailingBackend()
+    job = JobRunner([PY, "-c", "pass"], "analyst", gpus=1, poll=0.01, backend=backend)
+    with pytest.raises(BudgetExceeded) as caught:
+        job.run(inp(), SpentContext("r", "trainer", workdir=str(tmp_path), state_dir=str(tmp_path / "state")))
+    assert isinstance(caught.value.__cause__, (PermissionError, RuntimeError))
 
 
 def test_gpu_budget_exceeded_outcome_is_recorded(tmp_path, make_orc):
@@ -85,6 +202,7 @@ def test_gpu_budget_exceeded_outcome_is_recorded(tmp_path, make_orc):
         ],
         max_gpu_hours=0.5,
         max_attempts=1,
+        allow_full=True,
     )
     row = drive(orc, "train", "trainer", timeout=30)
     assert records(orc, row["id"])[0]["outcome"] == "budget_exceeded"
@@ -125,7 +243,8 @@ needs_start_time = pytest.mark.skipif(
 @needs_start_time
 def test_orphan_is_killed_before_the_retry_starts(tmp_path):
     orphan = _spawn_orphan()
-    _write_record(tmp_path, orphan.pid, start_time=job_mod._start_time(orphan.pid))
+    # as JobRunner records it: the image path matters on Windows, the command line on Linux
+    _write_record(tmp_path, orphan.pid, start_time=job_mod._start_time(orphan.pid), image=job_mod._image(orphan.pid))
     check = (
         "import json; from agentgraph.runners.procs import pid_alive; "
         f"json.dump({{'orphan_alive': pid_alive({orphan.pid})}}, open('metrics.json', 'w'))"
@@ -144,15 +263,24 @@ def test_orphan_is_killed_before_the_retry_starts(tmp_path):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups; see the Windows test below")
-def test_orphan_with_another_start_time_is_not_killed(tmp_path):
-    """The pid is alive and runs the recorded argv, but it started at another time: a reused pid."""
+@needs_start_time
+def test_orphan_with_another_start_time_is_not_killed(tmp_path, caplog):
+    """The pid is alive and runs the recorded argv, but it started at another time: a reused pid.
+
+    It is left alone for that reason only: no warning says it could not be held or checked, and the
+    same process under an accurate record is killed (a control: CI run 48863676521's vendored job saw
+    this test pass with the start-time check removed)."""
     orphan = _spawn_orphan()
     _write_record(tmp_path, orphan.pid, start_time=-1)  # no real process starts at -1
     try:
-        assert kill_orphan(rec(tmp_path)) is False
+        with caplog.at_level(logging.WARNING, logger=job_mod.log.name):
+            assert kill_orphan(rec(tmp_path)) is False
+        assert not caplog.records, [r.getMessage() for r in caplog.records]
         time.sleep(0.5)
         assert pid_alive(orphan.pid) and orphan.poll() is None
         assert not rec(tmp_path).exists()
+        _write_record(tmp_path, orphan.pid, start_time=job_mod._start_time(orphan.pid))
+        assert kill_orphan(rec(tmp_path)) is True  # the control: this process could be held and killed
     finally:
         _reap(orphan)
 
@@ -172,7 +300,8 @@ def test_unverifiable_orphan_is_left_alone(tmp_path, monkeypatch, caplog, record
     _write_record(tmp_path, orphan.pid, **extra)
     monkeypatch.setattr(job_mod, "_cmdline", lambda pid: None)  # as off Linux: no command line either
     if reader == "none":
-        monkeypatch.setattr(job_mod, "_start_time", lambda pid: None, raising=False)
+        monkeypatch.setattr(job_mod, "_proc_start_time", lambda pid: None)  # Linux reader
+        monkeypatch.setattr(job_mod._WinProcess, "start_time", lambda self: None)  # Windows reader
     try:
         with caplog.at_level(logging.WARNING, logger="agentgraph.runners.job"):
             killed = kill_orphan(rec(tmp_path))
@@ -184,7 +313,7 @@ def test_unverifiable_orphan_is_left_alone(tmp_path, monkeypatch, caplog, record
         _reap(orphan)
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="Windows reader: OpenProcess + GetProcessTimes")
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows reader: OpenProcess, GetProcessTimes, image name")
 def test_windows_orphan_needs_its_creation_time(tmp_path):
     orphan = _spawn_orphan()
     try:
@@ -193,7 +322,15 @@ def test_windows_orphan_needs_its_creation_time(tmp_path):
         _write_record(tmp_path, orphan.pid, start_time=real + 1)  # tampered
         assert kill_orphan(rec(tmp_path)) is False
         assert pid_alive(orphan.pid) and orphan.poll() is None
-        _write_record(tmp_path, orphan.pid, start_time=real)  # accurate
+        image = job_mod._image(orphan.pid)
+        assert image and image.endswith(".exe")
+        _write_record(tmp_path, orphan.pid, start_time=real, image="c:\\elsewhere\\python.exe")  # another program
+        assert kill_orphan(rec(tmp_path)) is False
+        assert pid_alive(orphan.pid) and orphan.poll() is None
+        _write_record(tmp_path, orphan.pid, start_time=real)  # no image recorded: can't be told apart
+        assert kill_orphan(rec(tmp_path)) is False
+        assert pid_alive(orphan.pid) and orphan.poll() is None
+        _write_record(tmp_path, orphan.pid, start_time=real, image=image)  # accurate
         assert kill_orphan(rec(tmp_path)) is True
         orphan.wait(timeout=10)
         assert not pid_alive(orphan.pid)
@@ -212,3 +349,169 @@ def test_the_orphan_record_is_kept_out_of_the_jobs_working_directory(tmp_path):
     assert json.loads((work / "seen.json").read_text()) == []  # nothing of agentgraph's in the workdir
     with pytest.raises(RunnerError, match="state directory"):
         JobRunner([PY, "-c", "pass"], "analyst").run(inp(), RunContext("r", "trainer", workdir=str(work)))
+
+
+class _FakeHeld(job_mod._Held):
+    def __init__(self, log: list[str], start: int | None, image: str | None, strict: bool = True):
+        self.log, self._start, self._image, self.strict = log, start, image, strict
+
+    def start_time(self):
+        return self._start
+
+    def identity(self):
+        return "image", self._image
+
+    def kill_tree(self):
+        self.log.append("kill")
+
+    def close(self):
+        self.log.append("close")
+
+
+@pytest.mark.parametrize(
+    ("held", "record", "killed"),
+    [
+        ((7, "c:\\py\\python.exe"), {"start_time": 7, "image": "c:\\py\\python.exe"}, True),
+        ((7, "c:\\py\\python.exe"), {"start_time": 7, "image": "c:\\other\\tool.exe"}, False),  # another program
+        ((7, "c:\\py\\python.exe"), {"start_time": 7}, False),  # no image recorded: can't be told apart
+        ((7, None), {"start_time": 7, "image": "c:\\py\\python.exe"}, False),  # image unreadable
+        ((8, "c:\\py\\python.exe"), {"start_time": 7, "image": "c:\\py\\python.exe"}, False),  # reused pid
+        (None, {"start_time": 7, "image": "c:\\py\\python.exe"}, False),  # this OS can't hold a process
+    ],
+)
+def test_an_orphan_is_checked_and_killed_while_it_is_held(tmp_path, held, record, killed):
+    """Runner hardening 2.4: the orphan was checked by pid and then killed by pid, so between the two
+    the pid could pass to another process; on Windows only its start time was checked. Now the process
+    is held open (pidfd, process handle) from the check through the kill, and Windows also checks the
+    image path. Anything unverifiable is left alone."""
+    log: list[str] = []
+    _write_record(tmp_path, os.getpid(), **record)  # a live pid; the fake never signals it
+    hold = (lambda pid: None) if held is None else (lambda pid: _FakeHeld(log, *held))
+    assert kill_orphan(rec(tmp_path), hold=hold) is killed
+    assert log == ([] if held is None else ["kill", "close"] if killed else ["close"])
+    assert not rec(tmp_path).exists()
+
+
+@pytest.mark.skipif(not hasattr(os, "pidfd_open"), reason="Linux pidfds")
+def test_a_linux_orphan_leader_is_stopped_before_its_group_is_killed(tmp_path, monkeypatch):
+    """A stopped leader can't exit, so its pid (the group id) can't be reused while the group is killed."""
+    assert sys.platform != "win32"  # skipped there; this narrows the type checker to POSIX
+    orphan = _spawn_orphan()
+    states: list[str] = []
+    real = os.killpg
+
+    def killpg(pgid, sig):
+        states.append(Path(f"/proc/{pgid}/stat").read_text().rsplit(")", 1)[1].split()[0])
+        return real(pgid, sig)
+
+    monkeypatch.setattr(job_mod.os, "killpg", killpg)
+    try:
+        _write_record(tmp_path, orphan.pid, start_time=job_mod._start_time(orphan.pid))
+        assert kill_orphan(rec(tmp_path)) is True
+        assert states == ["T"]  # stopped
+        orphan.wait(timeout=10)
+    finally:
+        _reap(orphan)
+
+
+def test_metrics_are_capped_redacted_and_read_only_from_a_regular_file(tmp_path):
+    """Runner hardening 2.5: metrics.json was read whole, unredacted, and through a symlink, then sent on
+    in a message: a job (or an agent sharing its workdir) could ship any readable file or a token."""
+    m = tmp_path / "metrics.json"
+    token = "sk-" + "a1b2c3d4" * 4
+    m.write_text(json.dumps({"loss": 0.1, "note": f"key {token}"}))
+    got = job_mod.read_metrics(m, tmp_path)
+    assert isinstance(got, dict) and got["loss"] == 0.1 and token not in json.dumps(got)
+    m.write_text(json.dumps({"pad": "x" * (job_mod.METRICS_CAP + 1)}))
+    assert "over" in json.dumps(job_mod.read_metrics(m, tmp_path))
+    secret = tmp_path / "elsewhere.txt"
+    secret.write_text('{"stolen": true}')
+    m.unlink()
+    try:
+        m.symlink_to(secret)
+    except OSError:
+        pytest.skip("this platform won't create a symlink without privileges")
+    assert job_mod.read_metrics(m, tmp_path) == {"refused": "metrics.json is not a regular file"}
+    if sys.platform != "win32":  # a pipe would block a plain read forever
+        m.unlink()
+        os.mkfifo(m)
+        assert job_mod.read_metrics(m, tmp_path) == {"refused": "metrics.json is not a regular file"}
+
+
+def test_metrics_are_never_read_through_a_hard_link_or_a_link_swapped_in_after_the_check(tmp_path, monkeypatch):
+    """Item E, the Windows link race (job.py read_metrics): Windows has no O_NOFOLLOW, so a link swapped in
+    between the check and the open was followed; and a hard link to a file elsewhere on the volume (no
+    privilege needed) is a regular file to every check. The file opened must be the one checked, with no
+    other name. Cannot observe: a junction (it cannot point at a file)."""
+    secret = tmp_path / "elsewhere.txt"
+    secret.write_text('{"stolen": true}')
+    m = tmp_path / "metrics.json"
+    os.link(secret, m)
+    assert job_mod.read_metrics(m, tmp_path) == {"refused": "metrics.json is not a regular file"}, (
+        "a hard link was read"
+    )
+    m.unlink()
+    m.write_text('{"loss": 0.1}')
+    monkeypatch.delattr(os, "O_NOFOLLOW", raising=False)  # as on Windows: the open follows a link
+    real_open = os.open
+
+    def swap_then_open(path, flags, *a):
+        if Path(path) == m and m.exists() and not m.is_symlink():
+            m.unlink()
+            try:
+                m.symlink_to(secret)
+            except OSError:
+                pytest.skip("this platform won't create a symlink without privileges")
+        return real_open(path, flags, *a)
+
+    monkeypatch.setattr(os, "open", swap_then_open)
+    assert job_mod.read_metrics(m, tmp_path) == {"refused": "metrics.json is not a regular file"}, (
+        "a swapped link was read"
+    )
+
+
+def test_a_finished_job_keeps_its_result_while_a_recovery_reads_its_record(tmp_path, monkeypatch):
+    """The C75 sweep (advisor's read): a recovering process may read a job's orphan record while the job
+    deletes it, and Windows refuses that delete (WinError 32). In the run's `finally` the refusal replaced
+    the finished job's result with an error. The delete is retried until the reader lets go; the refusal is
+    made to happen here, so every system proves it."""
+    from pathlib import Path
+
+    work = workdir(tmp_path)
+    ctx = RunContext("r", "trainer", workdir=str(work), state_dir=str(tmp_path / "state"))
+    real = Path.unlink
+    refusals = iter([True, True])
+
+    def shared(self, missing_ok=False):
+        if self.suffix == ".json" and "state" in self.parts and next(refusals, False):
+            raise PermissionError(32, "The process cannot access the file because it is being used")
+        return real(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", shared)
+    JobRunner([PY, "-c", "pass"], "analyst").run(inp(), ctx)
+    assert next(refusals, None) is None, "the record was never deleted"
+
+
+def _dir_link(link: Path, target: Path) -> None:
+    """A directory link anyone can make: a junction on Windows (no privilege needed), a symlink elsewhere."""
+    if sys.platform == "win32":
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], check=True, capture_output=True)
+    else:
+        link.symlink_to(target, target_is_directory=True)
+
+
+def test_metrics_are_never_read_through_a_folder_that_leads_outside_the_workdir(tmp_path):
+    """Codex round 6, row 3: `read_metrics` checked only the file itself, so a metrics path whose folder is
+    a link or a junction to elsewhere read a file outside the job's workdir. Every folder on the path must
+    be the workdir's own; the junction case runs on Windows, the symlink case everywhere else."""
+    work, outside = tmp_path / "work", tmp_path / "outside"
+    work.mkdir()
+    outside.mkdir()
+    (outside / "metrics.json").write_text('{"stolen": true}')
+    _dir_link(work / "out", outside)
+    refused = {"refused": "metrics.json is not a regular file"}
+    assert job_mod.read_metrics(work / "out" / "metrics.json", work) == refused
+    assert job_mod.read_metrics(work / ".." / "outside" / "metrics.json", work) == refused
+    (work / "real").mkdir()
+    (work / "real" / "metrics.json").write_text('{"loss": 0.1}')
+    assert job_mod.read_metrics(work / "real" / "metrics.json", work) == {"loss": 0.1}

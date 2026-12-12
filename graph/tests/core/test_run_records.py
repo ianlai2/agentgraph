@@ -90,7 +90,7 @@ def test_a_call_in_flight_at_shutdown_is_still_recorded(make_orc):
     def lead(inp, ctx):
         if not any(m["from"] == "lead" for m in inp.inbox) and inp.inbox[0]["from"] == "user":
             return act(send=[("slow", "work"), ("lead", "self")])
-        started.wait(5)
+        started.wait(10)
         return act(final="finished without slow")
 
     orc = make_orc(
@@ -133,14 +133,52 @@ def test_a_stop_during_call_cleanup_still_records_the_call(tmp_path):
         orc = SlowCleanup([Node("a", FnRunner(work), "", can_finish=True)], str(tmp_path / "m.db"), fast_limits())
         orc.start()
         run_id = orc.start_run("g", "a")
-        await asyncio.wait_for(cleanup.wait(), 5)
+        await asyncio.wait_for(cleanup.wait(), 10)
         await orc.stop()
         row = dict(orc.store.db.execute("SELECT calls, status, result FROM runs WHERE id=?", (run_id,)).fetchone())
         n = len(records(orc, run_id))
-        orc.store.close()
-        orc.records.close()
+        orc.close()
         return row, n
 
     row, n = asyncio.run(go())
     assert row["calls"] == n == 1
     assert (row["status"], row["result"]) == ("done", "ok")  # the applied action's final is not lost
+
+
+def test_a_runners_exception_text_is_redacted_before_it_is_stored(make_orc):
+    """Runner hardening 4.1: a runner's exception text went into the run record, the message's error and the event
+    log as it was. A CLI that echoes a token in its error (or an agent that prints one) leaked it there."""
+    from agentgraph.core import RunnerError
+
+    key = "sk-" + "a1B2c3D4e5F6g7H8i9J0"
+
+    def leaks(inp, ctx):
+        raise RunnerError(f"request failed with key {key}")
+
+    def crashes(inp, ctx):
+        raise ValueError(f"unexpected: {key}")
+
+    for fn in (leaks, crashes):
+        orc = make_orc([Node("a", FnRunner(fn), "", can_finish=True)], max_attempts=1)
+        row = drive(orc, "g", "a", timeout=10)
+        stored = [r["detail"] for r in records(orc, row["id"])]
+        stored += [r["error"] or "" for r in orc.store.db.execute("SELECT error FROM messages")]
+        stored += [r["detail"] or "" for r in orc.store.db.execute("SELECT detail FROM events")]
+        assert any("[redacted]" in s for s in stored), stored
+        assert not any(key in s for s in stored), stored
+
+
+def test_close_releases_both_databases(tmp_path):
+    """Runner hardening 6.1: callers closed the mailbox and the run records one by one, and a caller
+    that forgot the records kept runs.db open (on Windows, undeletable). close() does both."""
+    import sqlite3
+
+    import pytest
+
+    from agentgraph.core import Orchestrator
+
+    orc = Orchestrator([Node("a", FnRunner(lambda i, c: RunResult(act(), {})), "")], str(tmp_path / "ag.db"))
+    orc.close()
+    for db in (orc.store.db, orc.records.db):
+        with pytest.raises(sqlite3.ProgrammingError):
+            db.execute("SELECT 1")

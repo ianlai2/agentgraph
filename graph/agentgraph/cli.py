@@ -57,6 +57,9 @@ def mode(args) -> str:
     return m
 
 
+LOOPBACK = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
 def db_path(args) -> str:
     return os.path.abspath(args.db or os.environ.get("AGENTGRAPH_DB") or "data/agentgraph.db")
 
@@ -89,6 +92,7 @@ def limits_from(args) -> Limits:
         allow_same_vendor=allow_sv,
         allow_full=bool(getattr(args, "allow_full", False)),
         allow_unprobed=bool(getattr(args, "allow_unprobed", False)),
+        dogfood=bool(getattr(args, "dogfood", False)),
     )
 
 
@@ -99,6 +103,10 @@ def validated(args) -> tuple[list[Node], Limits]:
         check_graph(nodes, limits)
     except ValueError as e:
         raise CliError(str(e)) from None
+    if limits.allow_unprobed:
+        from agentgraph.runners.headless import grant_unprobed
+
+        grant_unprobed(nodes)
     entry = getattr(args, "entry", None)
     if entry is not None and entry not in {n.name for n in nodes}:
         raise CliError(f"unknown entry agent {entry!r}; agents: {sorted(n.name for n in nodes)}")
@@ -294,9 +302,20 @@ def cmd_serve(args) -> int:
         limits.lease_seconds = args.lease_seconds
     if args.max_calls is not None:
         limits.max_calls = args.max_calls
+    limits.max_run_seconds = args.max_run_seconds
     if args.dry_run:
         print_plan(plan(nodes), args.json, f"serve on {args.host}:{args.port}")
         return 0
+    from agentgraph.core.redaction import MIN_TOKEN
+
+    token = os.environ.get("MONITOR_TOKEN")
+    if token is not None and len(token) < MIN_TOKEN:  # never echoed
+        raise CliError(f"MONITOR_TOKEN has {len(token)} characters; use at least {MIN_TOKEN}")
+    if args.host not in LOOPBACK and not token:  # runner hardening 3.5
+        raise CliError(
+            f"serving on {args.host} reaches beyond this machine, so it needs MONITOR_TOKEN set to a secret of at "
+            f"least {MIN_TOKEN} characters (on Fly: fly secrets set MONITOR_TOKEN=...); or use --host 127.0.0.1"
+        )
     asyncio.run(serve(args, nodes, limits))
     return 0
 
@@ -313,11 +332,8 @@ async def serve(args, nodes: list[Node], limits: Limits) -> None:
     server = Console(path, token).serve(args.host, args.port, background=True)
     shown = os.environ.get("PUBLIC_URL") or f"http://{args.host}:{server.server_address[1]}"
     print(f"agentgraph [{mode(args)}] db={path}", flush=True)
-    print(
-        f"console: {shown}   (sign in with the token"
-        + (" in MONITOR_TOKEN)" if os.environ.get("MONITOR_TOKEN") else f": {token})"),
-        flush=True,
-    )
+    where = "MONITOR_TOKEN" if os.environ.get("MONITOR_TOKEN") else os.path.join(os.path.dirname(path), "console_token")
+    print(f"console: {shown}   (sign in with the token in {where})", flush=True)  # never the token (hardening 3.4)
     tasks = []
     notifier = Notifier.from_env(path)
     if notifier:
@@ -337,8 +353,7 @@ async def serve(args, nodes: list[Node], limits: Limits) -> None:
             t.cancel()
         server.shutdown()
         await orc.stop()  # in-flight runners are told to stop; their messages are retried after restart
-        orc.store.close()
-        orc.records.close()
+        orc.close()
         print("stopped", flush=True)
 
 
@@ -361,10 +376,23 @@ def parser() -> argparse.ArgumentParser:
         p.add_argument(
             "--mode", choices=sorted(GRAPHS), help="scripted or live demo graph (default: AGENTGRAPH_MODE or scripted)"
         )
-        p.add_argument("--allow-same-vendor", action="store_true", help="let a verifier share its implementer's vendor")
+        p.add_argument(
+            "--allow-same-vendor",
+            action="store_true",
+            help="let a verifier, judge or auditor share its implementer's vendor; its pass then counts only "
+            "as 'inconclusive (same vendor)' and the run ends inconclusive",
+        )
         p.add_argument("--allow-full", action="store_true", help="permit agents with full permission")
         p.add_argument(
-            "--allow-unprobed", action="store_true", help="permit edit/full on a CLI whose flags have no probe evidence"
+            "--dogfood",
+            action="store_true",
+            help="agentgraph's own dogfood only (needs --allow-full): a passing test gate that is not isolated is "
+            "accepted as 'inconclusive (gate not isolated), accepted for dogfood', never as a pass",
+        )
+        p.add_argument(
+            "--allow-unprobed",
+            action="store_true",
+            help="run a CLI whose flags have no probe evidence (codex, gemini, opencode, an unprobed claude version), at any level",
         )
         p.add_argument("--json", action="store_true", help="with --dry-run: print the plan as JSON")
 
@@ -389,6 +417,16 @@ def parser() -> argparse.ArgumentParser:
         p.add_argument("run")
         p.set_defaults(fn=cmd_set(status, verb))
 
+    p = sub.add_parser(
+        "accept", help="the human gate: accept a run whose test gate passed but is not isolated", parents=[common]
+    )
+    p.add_argument("run")
+    p.set_defaults(fn=lambda args: _steer(args, "accept", lambda c: c.accept(args.run)))
+    p = sub.add_parser("reject", help="the human gate: reject a run whose test gate is not isolated", parents=[common])
+    p.add_argument("run")
+    p.add_argument("--why", default="")
+    p.set_defaults(fn=lambda args: _steer(args, "reject", lambda c: c.reject(args.run, args.why)))
+
     p = sub.add_parser("status", help="show runs", parents=[common])
     p.add_argument("run", nargs="?")
     p.add_argument("--json", action="store_true")
@@ -400,6 +438,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--port", type=int, help="default: PORT or 8765; 0 picks a free port")
     p.add_argument("--lease-seconds", type=float, default=300.0, help="live mode lease (default 300)")
     p.add_argument("--max-calls", type=int, help=f"agent calls per run (default {Limits().max_calls})")
+    p.add_argument("--max-run-seconds", type=float, help="wall clock for each whole run (default: none)")
     p.set_defaults(fn=cmd_serve)
     return ap
 

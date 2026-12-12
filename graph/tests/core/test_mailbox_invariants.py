@@ -8,20 +8,24 @@ the spec delta after every step. Derandomized, so CI sees the same examples ever
 from __future__ import annotations
 
 import asyncio
+import os
 import shutil
 import tempfile
 from pathlib import Path
 
 import pytest
-from hypothesis import HealthCheck, settings
+from hypothesis import HealthCheck, seed, settings
 from hypothesis import event as _event
 from hypothesis import strategies as st
+from hypothesis.database import DirectoryBasedExampleDatabase
 from hypothesis.errors import InvalidArgument
 from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, precondition, rule
 
 from agentgraph.core import Node, Orchestrator, RunResult
 
 from .conftest import FnRunner, StepClock, act, fast_limits
+
+SEARCH_SEED = 0  # the machine's search; every `mbx-*` mutant is killed with it (checked when it changes)
 
 
 def event(label: str) -> None:
@@ -35,7 +39,7 @@ def event(label: str) -> None:
 AGENTS = ["a", "b"]
 STATUSES = {"queued", "leased", "done", "dead", "cancelled"}
 TERMINAL = {"done", "dead", "cancelled"}
-LIVE = {"running", "paused", "stalled"}
+LIVE = {"running", "paused", "stalled", "dead_lettered"}
 MAX_ATTEMPTS = 3
 LEASE = 10.0
 MAX_CALLS = 5  # small budgets, so the machine reaches every budget branch of `_handle` (review, item 3)
@@ -43,11 +47,10 @@ MAX_TOKENS = 250
 MAX_GPU = 1.0
 COSTS = {"free": {}, "tokens": {"tokens_in": 100, "tokens_out": 50}, "gpu": {"gpu_hours": 0.4}}  # per call
 # Run transitions, written by hand from the spec (orchestration-core, "Operators steer runs"), not copied from
-# `core/control.py` (verification of 153ff60, item 7). The spec says an operator can pause, resume or cancel a
-# run, and that steering an ended run is refused. It does not say whether a stalled run can be resumed or a
-# paused one paused again, so neither answer is asserted (sent to steering as a gap in the spec).
-SPEC_ALLOWS = {"paused": {"running"}, "running": {"paused"}, "cancelled": LIVE}  # must succeed from these
-ENDED = {"done", "failed", "cancelled"}  # must be refused from these
+# `core/control.py` (verification of 153ff60, item 7): only a running run can be paused; resuming sets a paused
+# or quiet (stalled or dead_lettered, run-ends 2.1) run running; any live run can be cancelled; steering an ended run is refused. Every other
+# transition must be refused (re-verification of 9c7b703, item 3).
+SPEC_ALLOWS = {"paused": {"running"}, "running": {"paused", "stalled", "dead_lettered"}, "cancelled": LIVE}
 
 
 class Mailbox(RuleBasedStateMachine):
@@ -98,8 +101,7 @@ class Mailbox(RuleBasedStateMachine):
             db.execute("PRAGMA synchronous=OFF")
 
     def teardown(self):
-        self.orc.store.close()
-        self.orc.records.close()
+        self.orc.close()
         shutil.rmtree(self.dir, ignore_errors=True)
 
     # ---- helpers ------------------------------------------------------------
@@ -152,7 +154,7 @@ class Mailbox(RuleBasedStateMachine):
             assert before not in SPEC_ALLOWS[status], f"{before} -> {status} was refused"
             assert self.run_status(run) == before
         else:
-            assert before not in ENDED, f"{before} -> {status} was allowed"
+            assert before in SPEC_ALLOWS[status], f"{before} -> {status} was allowed"
             assert self.run_status(run) == status
 
     @rule()
@@ -161,8 +163,7 @@ class Mailbox(RuleBasedStateMachine):
         may report it late, after the restart (verification of 153ff60, item 3), so the batches stay in `held`
         and `complete` or `fail` may replay them: fencing must hold across the restart, exactly once."""
         self.pre_crash |= {tuple(fence) for _, _, fence in self.held}
-        self.orc.store.close()
-        self.orc.records.close()
+        self.orc.close()
         self.open()
         self.restarts += 1
         event("crash and reopen")
@@ -385,11 +386,16 @@ class Mailbox(RuleBasedStateMachine):
         assert live == 0
 
 
+# The search is pinned by a fixed seed, not `derandomize` (which forbids an example database). Speed item 2: a
+# mutant run names its own example database, so the failure found on its last run is replayed first; any other
+# run keeps none, so every run without one searches exactly the same way.
+_examples = os.environ.get("AGENTGRAPH_EXAMPLE_DB")
+seed(SEARCH_SEED)(Mailbox)
 Mailbox.TestCase.settings = settings(
     max_examples=200,
     stateful_step_count=40,
     deadline=None,
-    derandomize=True,
+    database=DirectoryBasedExampleDatabase(_examples) if _examples else None,
     suppress_health_check=[HealthCheck.too_slow],
 )
 TestMailboxInvariants = Mailbox.TestCase
@@ -428,8 +434,8 @@ def test_a_failure_after_the_run_is_cancelled_changes_nothing():
 
 
 def test_a_message_is_dead_only_after_its_last_attempt():
-    """Retried failures dead-letter on attempt MAX_ATTEMPTS, not one before (pinned: the derandomized search
-    depends on this file's source, so it may stop reaching a case after an unrelated edit)."""
+    """Retried failures dead-letter on attempt MAX_ATTEMPTS, not one before (pinned: the seeded search
+    may stop reaching a case when the machine's rules change)."""
     m = Mailbox()
     try:
         m.start("a")
@@ -503,5 +509,18 @@ def test_a_spending_budget_is_checked_before_the_call():
             m.time_passes(3.0)  # past the retry's backoff
         run = m.db.execute("SELECT calls, tokens, status FROM runs").fetchone()
         assert tuple(run) == (2, 300, "failed")
+    finally:
+        m.teardown()
+
+
+def test_a_paused_run_cannot_be_paused_again():
+    """Only the spec's transitions succeed (re-verification of 9c7b703, item 3; pinned, C40)."""
+    m = Mailbox()
+    try:
+        m.start("a")
+        m.steer(0, "paused")
+        m.steer(0, "paused")  # asserts the refusal, and that a success would be outside the spec's table
+        m.steer(0, "running")
+        assert m.run_status(m.runs[0]) == "running"
     finally:
         m.teardown()

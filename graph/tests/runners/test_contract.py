@@ -10,7 +10,7 @@ from .conftest import fake_runner, scenario
 def test_scripted_and_headless_interchangeable(tmp_path, make_orc):
     # planner is a headless claude (fake CLI replaying an Action that messages `coder`);
     # coder is scripted and finishes the run.
-    planner, _ = fake_runner(tmp_path, "claude-cli", scenario(tmp_path, stdout="claude/ok_action.json"))
+    planner, _ = fake_runner(tmp_path, "claude-cli", scenario(tmp_path, stdout="claude/ok_action.json"), model="opus")
     coder = ScriptedRunner(lambda inp: {"final": "built"}, latency=(0, 0))
     orc = make_orc([Node("planner", planner, "Plan.", ["coder"]), Node("coder", coder, "Code.", can_finish=True)])
     row = drive(orc, "train a baseline", "planner", timeout=30)

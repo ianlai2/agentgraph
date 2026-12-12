@@ -10,3 +10,6 @@ __pycache__/
 
 # Agent tool worktrees (subagents)
 .claude/worktrees/
+
+# Mutant times and Hypothesis examples kept between CI runs (speed items 1 and 2)
+.prove-cache/

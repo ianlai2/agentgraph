@@ -20,7 +20,24 @@ def files(inv) -> dict[str, str]:
 
 
 def argv(cli, **kw):
+    kw.setdefault("platform", "linux")  # the Windows-only flags have their own test
     return [posix(a) for a in build(cli, exe=[SPECS[cli].exe], scratch=S, workdir=W, **kw).argv]
+
+
+@pytest.mark.parametrize(("perm", "sid"), [("read-only", None), ("edit", None), ("edit", SID), ("full", None)])
+def test_codex_on_windows_runs_in_the_elevated_sandbox(perm, sid):
+    """Order C (the user's decision): without `windows.sandbox`, codex 0.175.0 runs Windows commands unsandboxed.
+    Every contained level asks for the elevated sandbox; `full` bypasses the sandbox and asks for nothing."""
+    win = argv("codex-cli", permission=perm, session_id=sid, platform="win32")
+    other = argv("codex-cli", permission=perm, session_id=sid)
+    flag = ["-c", "windows.sandbox=elevated"]
+    has = any(win[i : i + 2] == flag for i in range(len(win)))
+    assert has == (perm != "full"), win
+    assert not any(other[i : i + 2] == flag for i in range(len(other)))
+    if has:
+        i = next(i for i in range(len(win)) if win[i : i + 2] == flag)
+        win = win[:i] + win[i + 2 :]
+    assert win == other  # nothing else differs
 
 
 CASES = {
@@ -53,11 +70,11 @@ CASES = {
     ],
     ("gemini-cli", "read-only", SID): [
         "gemini", "-p", "Follow the instructions on stdin.", "-o", "json", "-e", "none",
-        "--allowed-mcp-server-names", "none", "--skip-trust", "--approval-mode", "plan",
+        "--allowed-mcp-server-names", "none", "--approval-mode", "plan",
     ],
     ("gemini-cli", "edit", None): [
         "gemini", "-p", "Follow the instructions on stdin.", "-o", "json", "-e", "none",
-        "--allowed-mcp-server-names", "none", "--skip-trust", "--approval-mode", "auto_edit",
+        "--allowed-mcp-server-names", "none", "--approval-mode", "auto_edit",
     ],
     ("opencode-cli", "read-only", None): [
         "opencode", "run", "--pure", "--format", "json", "--dir", "/w", "--agent", "plan",
@@ -121,3 +138,25 @@ def test_unknown_cli_and_permission():
         build("cursor-cli", exe=["x"], scratch=S, workdir=W)
     with pytest.raises(ValueError, match="permission"):
         build("claude-cli", exe=["x"], scratch=S, workdir=W, permission="admin")
+
+
+def test_gemini_trusts_its_folder_only_with_the_unprobed_opt_in(tmp_path):
+    """Runner hardening 1.1: `--skip-trust` makes gemini load the folder's own settings and keep the approval mode
+    in a folder nobody trusted. That is part of running an unprobed CLI, so it needs --allow-unprobed."""
+    from agentgraph.core import Node
+    from agentgraph.core.types import RunContext
+    from agentgraph.runners import cli_specs
+    from agentgraph.runners.handoff import VerifierHandoff
+    from agentgraph.runners.headless import HeadlessRunner, grant_unprobed
+
+    def argv(**kw):
+        return cli_specs.build("gemini-cli", exe=["gemini"], scratch=str(tmp_path), workdir=str(tmp_path), **kw).argv
+
+    assert "--skip-trust" not in argv()
+    assert "--skip-trust" in argv(trust_workdir=True)
+    inner = HeadlessRunner("gemini-cli", exe=["gemini"])
+    node = Node("v", VerifierHandoff(inner, change_id="c"), "")
+    ctx = RunContext("r", "v", 1, str(tmp_path))
+    assert "--skip-trust" not in inner.command(ctx, str(tmp_path)).argv
+    grant_unprobed([node])  # what `--allow-unprobed` does, through the wrapper
+    assert "--skip-trust" in inner.command(ctx, str(tmp_path)).argv

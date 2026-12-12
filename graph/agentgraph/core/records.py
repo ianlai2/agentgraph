@@ -20,6 +20,7 @@ OUTCOMES = (
     "precondition_missing",
     "cancelled",
     "lease_lost",
+    "hop_limit",
 )
 
 RECORDS_SQL = """
@@ -74,7 +75,7 @@ class RunRecords:
                 *(m.get(k) for k in _META),
                 round(wall_seconds, 3),
                 outcome,
-                detail[:500],
+                detail,  # whole: the reason a call was refused, for whoever reads the record afterwards
                 int(same_vendor_override),
             ),
         )
