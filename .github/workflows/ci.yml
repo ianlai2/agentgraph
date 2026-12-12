@@ -1,0 +1,36 @@
+name: ci
+# report-from-base: the judging scripts' tests, the report workflow's guard and the workflow lint, and the
+# OpenSpec change. The runner work, with its own jobs, comes on top of this.
+on:
+  push:
+    branches: [main]
+  pull_request:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  judges:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # the claims and public-text tests read history
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - name: the judging scripts, the report workflow's guard and the workflow lint
+        run: uv run --no-project --with pytest==9.2.0 --with pyyaml==6.0.2 pytest -q -p no:cacheprovider tests/repo
+
+  openspec:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: validate changes and specs
+        run: npx -y @fission-ai/openspec@2.3.0 validate --all --strict --no-interactive

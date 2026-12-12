@@ -1,0 +1,21 @@
+name: ci
+on:
+  push:
+    branches: [main, terminal-runners]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  graph:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - name: install
+        working-directory: graph
+        run: uv sync --locked
+      - name: checks (ruff, format, pyright, import-linter, pytest, mutants)
+        run: graph/scripts/check.sh

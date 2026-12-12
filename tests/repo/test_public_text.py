@@ -1,0 +1,82 @@
+"""Public text: what a PR adds, and its body, carry no local user path, email address or reference to whose
+machine ran something (scripts/check_public_text.py). The repo is public.
+
+The patterns below are built from pieces, so this file does not itself contain what it looks for.
+
+What this cannot observe: names of people or machines, an owner's words paraphrased or quoted without a marker,
+anything in binary files, commit messages, comments on the PR, and history before the PR's base.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import subprocess
+
+from conftest import ROOT
+
+_spec = importlib.util.spec_from_file_location("check_public_text", ROOT / "scripts" / "check_public_text.py")
+assert _spec and _spec.loader
+cpt = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(cpt)
+
+HOME = "/ho" + "me/alice/src"
+MAC = "/Us" + "ers/alice/src"
+WIN = "C:" + "\\Users\\alice\\src"
+ROOTHOME = "/ro" + "ot/.config"
+MAIL = "alice" + "@" + "example-mail.com"
+PHRASES = ("my " + "PC", "on your " + "PC", "Your " + "PC's version", "the user's " + "PC", "the user’s " + "PC", "My " + "pc")
+
+
+def test_each_kind_of_private_text_is_found():
+    for text in (HOME, MAC, WIN, ROOTHOME, MAIL, *PHRASES):
+        assert cpt.problems(f"a line with {text} in it", "body"), text
+
+
+def test_ordinary_text_passes():
+    # the control: these look close and are fine
+    ok = (
+        "a run on Windows",
+        "C:\\codex-probe",
+        "/home/runner/work (a CI runner)",
+        "noreply@anthropic.com",
+        "git@github.com:org/repo",
+        "x@example.com",
+        "t@example.invalid",
+        "npx -y @fission-ai/openspec@2.3.0",
+        "C:" + "\\Users\\someone\\.codex",
+        "/ho" + "me/u/.codex/bin",
+        "the PC's fan",
+        "",
+    )
+    for text in ok:
+        assert cpt.problems(text, "body") == [], text
+
+
+def test_the_diff_is_read_for_added_lines_only(tmp_path):
+    def git(*a: str) -> str:
+        return subprocess.run(["git", *a], cwd=tmp_path, check=True, capture_output=True, text=True).stdout.strip()
+
+    git("init", "-q")
+    git("config", "user.email", "t@example.com")
+    git("config", "user.name", "t")
+    (tmp_path / "a.md").write_text(f"old {HOME}\n")
+    git("add", ".")
+    git("commit", "-qm", "base")
+    base = git("rev-parse", "HEAD")
+    (tmp_path / "a.md").write_text(f"new line\nadded {MAIL}\n")  # the old path is removed, the mail is added
+    git("commit", "-qam", "head")
+    found = cpt.check_diff(base, "HEAD", cwd=tmp_path)
+    assert len(found) == 1 and "a.md" in found[0] and "email" in found[0]
+    assert cpt.check_diff(base, base, cwd=tmp_path) == []
+
+
+def test_no_change_document_names_whose_machine_ran_something():
+    """Steering, after probe run 3: six archived change documents still said whose machine things ran on,
+    because the diff check reads only the lines a PR adds. Every tracked file under openspec/ is read whole.
+    Cannot observe: text outside openspec/ (the README addresses its reader as "you", which is not a record
+    of whose machine ran something), or a phrase broken across two lines."""
+    files = subprocess.run(
+        ["git", "ls-files", "openspec"], cwd=ROOT, capture_output=True, text=True, check=True
+    ).stdout.split()
+    found = [p for f in files for p in cpt.problems((ROOT / f).read_text(encoding="utf-8", errors="replace"), f)]
+    assert not found, found
