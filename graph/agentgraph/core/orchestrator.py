@@ -418,7 +418,7 @@ class Orchestrator:
             await self.limits.sleep(every)
             started = self.clock()
             try:  # in a thread: SQLite can block for its busy timeout (re-verification of 9c7b703, item 2)
-                renewed, ended = await asyncio.wait_for(  # never past the lease it renews (item E)
+                renewed, ended = await self.limits.deadline(  # never past the lease it renews (item E)
                     asyncio.to_thread(self._renew, run_id, fence), max(0.0, valid_until - started)
                 )
             except Exception as e:  # noqa: BLE001 - a lease we cannot renew is a lease we may have lost (review, 2)
