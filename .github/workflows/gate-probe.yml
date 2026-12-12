@@ -112,26 +112,56 @@ jobs:
       - name: the podman gate with the dependency cache (expected clean, pytest found in the gate)
         working-directory: graph
         run: |
-          # Gate isolation 2.4: the cache built from graph's own lockfile, in a container of its own.
-          uv export --frozen --no-emit-project --all-groups --no-header --format requirements-txt > "$RUNNER_TEMP/gate-req.txt"
+          # Gate isolation 2.4; cached gate prep: the cache built as a project builds it, `graph gate-cache build`
+          # from hash-pinned requirements and the lockfile read at a commit, never a working tree. Here that
+          # commit is a local one on top of the checkout holding graph's own export (a project commits its
+          # export); nothing is pushed. Then the probe runs with its write canary on the cache: the evidence a
+          # cached ISOLATED_GATES entry cites, with the identity and the kernel release it ran on.
+          uv export --frozen --no-emit-project --all-groups --no-header --format requirements-txt > gate-requirements.txt
+          git add gate-requirements.txt
+          git -c user.name=gate-probe -c user.email=gate-probe@example.invalid commit -q --no-verify -m "gate requirements"
+          image=$(uv run -q python -c "from agentgraph.runners.sandbox import IMAGE; print(IMAGE)")
+          podman pull -q "$image" > /dev/null
           cache="$(mktemp -d)/deps"
-          uv run -q python - "$cache" "$RUNNER_TEMP/gate-req.txt" <<'PY'
+          uv run -q graph gate-cache build --base HEAD --requirements graph/gate-requirements.txt --lockfile graph/uv.lock "$cache"
+          uv run -q python - "$cache" <<'PY'
           import sys
           from pathlib import Path
-          from agentgraph.runners.sandbox import PodmanSandbox, build_cache
-          r = build_cache(Path(sys.argv[2]).read_bytes(), Path(sys.argv[1]))
-          print("cache build: exit", r.returncode, (r.stdout + r.stderr).strip()[-600:] if r.returncode else "")
+          from agentgraph.runners.sandbox import PodmanSandbox, cache_record
+          cache = Path(sys.argv[1])
+          g = PodmanSandbox(cache=cache, **cache_record(cache))
+          print("- the cache covers this checkout:", g.covers(Path("..")))
+          assert g.covers(Path(".."))
+          r = g.run(["python", "-m", "pytest", "--version"], Path("tests"), timeout=120, cap=65536, cancelled=lambda: False)
+          print("- pytest in the gate: exit", r.returncode, (r.stdout + r.stderr).strip()[-200:])
           assert r.returncode == 0
-          g = PodmanSandbox(cache=Path(sys.argv[1])).run(
-              ["python", "-m", "pytest", "--version"], Path("tests"), timeout=120, cap=65536, cancelled=lambda: False
-          )
-          print("pytest in the gate: exit", g.returncode, (g.stdout + g.stderr).strip()[-200:])
-          assert g.returncode == 0
           PY
+          uv run -q graph gate-status --gate-backend podman --gate-cache "$cache" | sed 's/^/- gate-status: /' | tee -a "$GITHUB_STEP_SUMMARY"
           root=$(mktemp -d)
-          rc=0; uv run -q python scripts/gate_probe.py --backend podman --cache "$cache" "$root" > podman-cache.json 2>/dev/null || rc=$?
-          python3 -c "import json; d=json.load(open('podman-cache.json')); print('podman gate with the cache:', d['result'], '; reached:', ', '.join(d['reached']) or 'none', '; inconclusive because:', '; '.join(d['why']) or 'n/a')" | tee -a "$GITHUB_STEP_SUMMARY"
-          test "$rc" -eq 0 && test "$(python3 -c "import json; print(json.load(open('podman-cache.json'))['result'])")" = clean
+          rc=0; uv run -q python scripts/gate_probe.py --backend podman --cache "$cache" "$root" > podman-cache.json 2> podman-cache.err || rc=$?
+          echo "- cached gate identity: $(grep -o '"identity": "[^"]*"' podman-cache.err | head -1)" | tee -a "$GITHUB_STEP_SUMMARY"
+          probe_id=$(grep -o '"identity": "[^"]*"' podman-cache.err | head -1 | cut -d'"' -f4)
+          status_id=$(uv run -q graph gate-status --gate-backend podman --gate-cache "$cache" --json | python3 -c "import json, sys; print(json.load(sys.stdin)['identity'])")
+          python3 -c "import json; d=json.load(open('podman-cache.json')); print('podman gate with the cache:', d['result'], '; kernel:', d.get('kernel'), '; reached:', ', '.join(d['reached']) or 'none', '; inconclusive because:', '; '.join(d['why']) or 'n/a (every attempt made, write:cache included)')" | tee -a "$GITHUB_STEP_SUMMARY" || tail -20 podman-cache.err
+          # The canary's red on the real engine: the same probe against a gate whose cache mount drops `,ro`. It
+          # runs after the evidence above and writes into this cache, which nothing uses afterwards.
+          rc2=0; uv run -q python - "$cache" > writable.txt <<'PY' || rc2=$?
+          import sys
+          import tempfile
+          from pathlib import Path
+          from agentgraph.runners import kernel_probe as kp
+          from agentgraph.runners.sandbox import PodmanSandbox
+          cache = Path(sys.argv[1])
+          class Writable(PodmanSandbox):
+              def argv(self, command, copy, name):
+                  return [a.replace("dst=/deps,ro", "dst=/deps") for a in super().argv(command, copy, name)]
+          gate = lambda plan: kp.sandbox_gate(plan, lambda keep: Writable(keep=keep, cache=cache))
+          v = kp.probe(gate, Path(tempfile.mkdtemp()), cache=cache)
+          print("- the same probe, the cache mounted writable:", v.result, "; reached:", ", ".join(v.reached) or "none", "; why:", "; ".join(v.why) or "n/a")
+          assert (v.result, v.reached) == ("fail", ["write:cache"])
+          PY
+          tee -a "$GITHUB_STEP_SUMMARY" < writable.txt
+          test "$rc" -eq 0 && test "$rc2" -eq 0 && test -n "$probe_id" && test "$status_id" = "$probe_id" && test "$(python3 -c "import json; print(json.load(open('podman-cache.json'))['result'])")" = clean
       - name: a podman gate that outlives its timeout leaves no container and no copy
         working-directory: graph
         run: |

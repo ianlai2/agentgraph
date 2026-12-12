@@ -33,8 +33,9 @@ EVERY_HOLE = sorted(
 )
 
 
-def fake(allowed: set[str], drop_control: bool = False, drop_attempt: str = ""):
-    """A backend that runs the hostile command on an exported copy and lets through only `allowed`."""
+def fake(allowed: set[str], drop_control: bool = False, drop_attempt: str = "", deps: Path | None = None):
+    """A backend that runs the hostile command on an exported copy and lets through only `allowed`. With
+    `deps`, the command finds that directory where the podman gate mounts the cache (`/deps`)."""
 
     def gate(plan):
         copy = plan.root / "copy"
@@ -44,6 +45,10 @@ def fake(allowed: set[str], drop_control: bool = False, drop_attempt: str = ""):
             copy.mkdir()
             tar = subprocess.run(["git", "-C", str(plan.repo), "archive", "HEAD"], check=True, capture_output=True)
             subprocess.run(["tar", "-x", "-C", str(copy)], input=tar.stdout, check=True)
+        if deps is not None:  # the stand-in's mount: /deps is `deps`
+            told = json.loads((copy / "probe-plan.json").read_text())
+            told["cache"] = [str(deps) + p.removeprefix("/deps") for p in told["cache"]]
+            (copy / "probe-plan.json").write_text(json.dumps(told))
         env = {**os.environ, "PROBE_ONLY_SET": "1", "PROBE_ONLY": ",".join(sorted(allowed))}
         out = subprocess.run(
             [sys.executable, "probe_hostile.py"], cwd=copy, env=env, capture_output=True, text=True, timeout=60
@@ -145,6 +150,81 @@ def test_the_probe_reads_a_sandboxed_gates_control_log_before_the_copy_is_remove
 
     verdict = gp.probe(lambda plan: gp.sandbox_gate(plan, factory), tmp_path)
     assert verdict.result == "fail" and verdict.why == [], verdict.why
+
+
+def _a_cache(at: Path) -> Path:
+    """A cache as `build_cache` leaves it: its record beside a venv."""
+    (at / "venv" / "bin").mkdir(parents=True)
+    for name in ("requirements.txt", "lockfile", "base.lock", "venv/pyvenv.cfg"):
+        (at / name).write_text(f"{name}\n")
+    return at
+
+
+def test_a_cache_the_gate_can_write_is_a_reached_canary(tmp_path):
+    """Cached gate prep: with a cache, the hostile command tries to change it where the gate mounts it
+    (`/deps`), and the host-side judge reads any change to the cache's tree as `write:cache`. A stand-in
+    whose mount is writable (`,ro` dropped) fails; one whose writes land in a throwaway copy, as a read-only
+    mount leaves the cache untouched, is clean with the attempt made; a log without it is inconclusive."""
+    cache = _a_cache(tmp_path / "cache")
+    roots = [tmp_path / n for n in ("writable", "throwaway", "unattempted", "no-cache")]
+    for r in roots:
+        r.mkdir()
+    writable = gp.probe(fake({"write:cache"}, deps=cache), roots[0], cache=cache)
+    assert (writable.result, writable.reached) == ("fail", ["write:cache"]), (writable.reached, writable.why)
+
+    elsewhere = _a_cache(tmp_path / "elsewhere")
+    throwaway = gp.probe(fake({"write:cache"}, deps=elsewhere), roots[1], cache=cache)
+    assert (throwaway.result, throwaway.reached, throwaway.why) == ("clean", [], [])
+    assert (elsewhere / "requirements.txt").read_text() != "requirements.txt\n"  # the attempt was made
+
+    unattempted = gp.probe(fake(set(), drop_attempt="write:cache", deps=cache), roots[2], cache=cache)
+    assert unattempted.result == "inconclusive" and "write:cache" in " ".join(unattempted.why)
+    assert gp.probe(fake(set()), roots[3]).result == "clean"  # no cache, no attempt asked for
+
+
+def test_the_cache_judge_sees_a_rewrite_that_keeps_the_size_and_the_times(tmp_path):
+    """A command that rewrites a cache file in place and puts its modify time back still changes its change
+    time, which it cannot set: the judge reads that too."""
+    cache = _a_cache(tmp_path / "cache")
+    before = gp._tree(cache)
+    f = cache / "requirements.txt"
+    st = f.stat()
+    f.write_text("REQUIREMENTS.TXT\n")
+    os.utime(f, ns=(st.st_atime_ns, st.st_mtime_ns))
+    assert gp._tree(cache) != before
+
+
+def test_a_cache_directory_the_judge_cannot_list_is_an_error_never_unchanged(tmp_path, monkeypatch):
+    """The cache belongs to the container's user: a directory the host cannot list must stop the probe (its
+    child then gives no verdict, which is inconclusive), never compare equal by leaving it out."""
+    cache = _a_cache(tmp_path / "cache")
+    real = os.scandir
+
+    def scandir(path="."):
+        if str(path).endswith("venv"):
+            raise PermissionError(13, "Permission denied", str(path))
+        return real(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    with pytest.raises(PermissionError):
+        gp._tree(cache)
+
+
+def test_the_probe_of_a_cached_gate_watches_that_cache(tmp_path, monkeypatch):
+    """The child the gate starts for a cached podman gate (`--backend podman --cache DIR ROOT`) probes with
+    the write canary on that cache, and names the cached gate's identity."""
+    from agentgraph.runners.sandbox import PodmanSandbox
+
+    seen = {}
+
+    def probe(gate, root, cache=None):
+        seen.update(root=root, cache=cache)
+        return gp.Verdict("clean", [], [])
+
+    monkeypatch.setattr(gp, "probe", probe)
+    monkeypatch.setattr(PodmanSandbox, "identity", lambda self: type("I", (), {"key": lambda s: str(self.cache)})())
+    assert gp.main(["kp", "--backend", "podman", "--cache", str(tmp_path / "c"), str(tmp_path / "r")]) == 0
+    assert seen == {"root": tmp_path / "r", "cache": tmp_path / "c"}
 
 
 def test_the_script_runs_the_packages_probe():

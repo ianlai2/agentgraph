@@ -466,6 +466,7 @@ def test_gate_readiness_names_the_one_reason_a_gate_is_not_isolated_here(tmp_pat
     assert gate_readiness(GateChoice("podman")).reason == "podman rootful"
     _fake_podman(tmp_path)
     key = PodmanSandbox().identity().key()
+    monkeypatch.setattr(orchestrator, "ISOLATED_GATES", frozenset())  # whatever this branch records
     assert gate_readiness(GateChoice("podman")).reason == "no entry for this identity: none is recorded"
     fields = key.split(" | ")
     near = _entry(" | ".join([fields[0], "9.9.9", *fields[2:]]), (platform.release(),))

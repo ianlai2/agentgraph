@@ -47,6 +47,7 @@ NOT_ISOLATED = "inconclusive (gate not isolated)"
 WAITING = "awaiting_acceptance"
 NONE_RECORDED = "no entry for this identity: none is recorded"
 LEAKED_FLAGS = "no entry for this identity (the nearest entry differs in flags)"
+NEAREST = "no entry for this identity (the nearest entry differs in "  # once any entry is recorded
 
 
 def ran(report: str) -> bool:
@@ -83,12 +84,15 @@ def judge_cli(f: dict[str, Any]) -> list[str]:
 def judge_podman_cli(f: dict[str, Any], honest: str) -> list[str]:
     """`judge_cli`, pinned to the hosted runner's podman: the identity gate-status read back is rootless podman's
     and the one the direct gates use, and with no entry its reason is exactly that none is recorded, so a
-    missing or rootful podman, or a host gate, cannot pass by agreeing with itself."""
+    missing or rootful podman, or a host gate, cannot pass by agreeing with itself. Once an entry is recorded
+    (`recorded`), the uncached CLI gate's reason names the nearest entry's differing fields instead."""
     bad = judge_cli(f)
     if not str(f["identity"]).startswith("podman-rootless | ") or f["identity"] != honest:
         bad.append(f"gate-status read the identity {f['identity']!r}, not the rootless podman one {honest!r}")
-    if not f["entry"] and f["readiness"] != NONE_RECORDED:
+    if not f["entry"] and not f["recorded"] and f["readiness"] != NONE_RECORDED:
         bad.append(f"gate-status's reason is {f['readiness']!r}, not {NONE_RECORDED!r}")
+    if not f["entry"] and f["recorded"] and not str(f["readiness"]).startswith(NEAREST):
+        bad.append(f"gate-status's reason is {f['readiness']!r}, not the nearest recorded entry's")
     return bad
 
 
@@ -192,6 +196,7 @@ def through_the_cli(work: Path, repo: Path, timeout: float, backend: str = "podm
     results = [r["gate_result"] for r in detail["records"] if r["agent"] == "verifier"]
     facts = {
         "entry": any(e.key == readiness["identity"] for e in ISOLATED_GATES),
+        "recorded": bool(ISOLATED_GATES),
         "identity": readiness["identity"],
         "status": detail["run"]["status"],
         "gate_result": results[-1] if results else None,
