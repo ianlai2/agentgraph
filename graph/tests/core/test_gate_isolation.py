@@ -129,6 +129,20 @@ def test_only_a_gate_proven_isolated_passes(make_orc, monkeypatch):
     assert [r["gate_result"] for r in records(orc, row["id"]) if r["agent"] == "v"][-1] == GATE_ISOLATED_PASS
 
 
+def test_a_runner_cannot_name_its_own_pass_isolated_or_dogfood(make_orc):
+    """Codex's whole-PR read of PR 5, row 1.4: only the exact string `pass` was read as a passing gate and
+    replaced by what it counts as, so a runner reporting `pass (isolated)` itself, or the dogfood label, kept
+    it, and its run ended `done` with no isolation proof recorded. Each passing label is the orchestrator's to
+    give: whatever passing label a runner reports, its gate counts as this graph's passing gate does."""
+    from agentgraph.core.orchestrator import GATE_DOGFOOD
+
+    for claimed in (GATE_ISOLATED_PASS, GATE_DOGFOOD, GATE_NOT_ISOLATED):
+        orc = graph(make_orc, verifier("pass", gate=claimed), finish_when_told)
+        row = drive(orc, "g", "c")
+        assert row["status"] == "awaiting_acceptance", (claimed, row["status"], row["result"])
+        assert [r["gate_result"] for r in records(orc, row["id"]) if r["agent"] == "v"][-1] == GATE_NOT_ISOLATED
+
+
 def test_a_plain_pass_in_the_record_counts_as_not_isolated(make_orc):
     """A record written before this change says `pass` without saying whether the gate was isolated; it is
     read as not isolated, so the human decides (the conservative reading)."""

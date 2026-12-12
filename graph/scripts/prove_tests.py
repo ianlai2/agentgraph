@@ -2163,6 +2163,11 @@ MUTANTS += [
             )
         ],
     ),
+    Mutant(  # codex's whole-PR read of PR 5, row 1.4: a runner names its own pass isolated
+        "a-runner-names-its-own-pass-isolated",
+        "tests/core/test_gate_isolation.py::test_a_runner_cannot_name_its_own_pass_isolated_or_dogfood",
+        [(ORC, 'if meta.get("gate_result") in PASSING:', 'if meta.get("gate_result") == "pass":')],
+    ),
     Mutant(  # codex's whole-PR read of PR 5, row 2.1: the audit sees no path given to a child
         "the-gate-audit-skips-a-childs-path-arguments",
         "tests/test_gate_reads.py::test_a_path_given_to_a_child_is_found_in_either_form_of_a_process_event",
@@ -3119,7 +3124,7 @@ MUTANTS += [
     Mutant(
         "a-gate-not-isolated-counts-as-a-pass",
         "tests/core/test_gate_isolation.py::test_a_passing_gate_that_is_not_isolated_waits_for_the_human",
-        [(ORC, 'if meta.get("gate_result") == "pass":  # what it counts as', "if False:  # what it counts as")],
+        [(ORC, 'if meta.get("gate_result") in PASSING:  # what it counts as', "if False:  # what it counts as")],
     ),
     Mutant(
         "a-named-isolation-proof-counts-unrecorded",

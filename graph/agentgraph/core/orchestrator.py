@@ -83,6 +83,7 @@ GATE_NOT_ISOLATED = "inconclusive (gate not isolated)"
 GATE_DOGFOOD = "inconclusive (gate not isolated), accepted for dogfood"
 DOGFOOD_END = f"[{GATE_DOGFOOD}]"
 PASSABLE = ("pass", GATE_ISOLATED_PASS, GATE_NOT_ISOLATED, GATE_DOGFOOD, *NO_GATE_RAN)  # gates a final may follow
+PASSING = ("pass", GATE_ISOLATED_PASS, GATE_NOT_ISOLATED, GATE_DOGFOOD)  # a runner's report of any is a plain pass
 
 
 def check_graph(nodes: list[Node], limits: Limits) -> None:
@@ -459,8 +460,8 @@ class Orchestrator:
             capped = node.name in self.same_vendor and meta.get("verdict") == "pass"
             if capped:  # at most inconclusive: in the record, the final gate and the verdict artifact
                 meta["verdict"] = SAME_VENDOR_VERDICT
-            if meta.get("gate_result") == "pass":  # what it counts as, in the record and the final gate
-                meta["gate_result"] = self._gate_pass(node)
+            if meta.get("gate_result") in PASSING:  # what it counts as, in the record and the final gate: a
+                meta["gate_result"] = self._gate_pass(node)  # passing label is the orchestrator's (row 1.4)
             action = self._validate(node, res.action, run_id, meta)
             if capped:
                 action = _cap_verdict_artifact(action)

@@ -40,6 +40,7 @@ Each: a test seen failing first, the smallest change that passes, and a named mu
 - [x] 3.18 Whole-PR read, row 3.6: a template read with fewer than the pinned copy's 34 checklist items fails every body (`test_an_empty_or_unreadable_template_fails_every_body`)
 - [x] 3.19 Whole-PR read, row 3.4: a named `uses:` step is a checking step like a named run step, and an unnamed one must be a set-up action, refused otherwise by the report check and the workflow lint (`test_a_uses_step_that_may_check_something_is_named_and_counts_as_a_check`, lint mutant `an unnamed uses: step that is not a set-up action`)
 - [x] 3.20 Whole-PR read, row 3.5: a claimed run backs a claim only when it is a run of ci.yml (`test_a_claim_is_backed_only_by_a_run_of_ci_yml`)
+- [x] 3.21 Whole-PR read, row 1.4: any passing label a runner reports (`pass`, `pass (isolated)`, the not-isolated or dogfood label) is replaced by what this graph's gate counts as (`test_a_runner_cannot_name_its_own_pass_isolated_or_dogfood`, mutant `a-runner-names-its-own-pass-isolated`)
 
 ## 4. Codex round 18, rows 1 to 4, as the owner decided
 
