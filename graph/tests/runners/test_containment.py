@@ -131,14 +131,31 @@ def test_no_contained_runner_bypasses_its_sandbox_or_allows_unscoped_tools(
     assert inv.resumed == resume
     assert not BYPASS & set(inv.argv), f"{cli} {permission}: {sorted(BYPASS & set(inv.argv))}"
     assert not ALLOW_FLAGS & set(inv.argv), f"{cli} {permission}: {sorted(ALLOW_FLAGS & set(inv.argv))}"
-    rules = []
-    for content in inv.files.values():
+    rules, problems = [], []
+    for path, content in inv.files.items():
         try:
             rules += _allow_rules(json.loads(content))
-        except ValueError:
-            continue
-    problems = [p for p in map(scope_problems, rules) if p]
+        except ValueError:  # PR 3's codex review, row 10: a file this check cannot read was skipped, unchecked
+            problems.append(f"{path}: a file given to the CLI that this check cannot read, so its rules go unchecked")
+    problems += [p for p in map(scope_problems, rules) if p]
     assert not problems, "\n".join(problems)
+
+
+def test_a_file_given_to_a_cli_that_the_scope_check_cannot_read_fails_it(tmp_path, monkeypatch):
+    """PR 3's codex review, row 10: the scope check skipped any generated file that is not JSON, so a config
+    in another format (a TOML file, say) carried its allow rules past it unchecked. Such a file fails it."""
+    real = cli_specs.build
+
+    def with_toml(*a, **k):
+        inv = real(*a, **k)
+        inv.files[str(tmp_path / "config.toml")] = 'allow = ["Bash(python -c:*)"]\n'
+        return inv
+
+    monkeypatch.setattr(cli_specs, "build", with_toml)
+    with pytest.raises(AssertionError, match="cannot read"):
+        test_no_contained_runner_bypasses_its_sandbox_or_allows_unscoped_tools(
+            tmp_path, "claude-cli", "edit", None, False
+        )
 
 
 def test_full_is_what_the_bypass_check_catches(tmp_path):

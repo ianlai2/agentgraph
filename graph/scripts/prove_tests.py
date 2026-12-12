@@ -2163,6 +2163,17 @@ MUTANTS += [
             )
         ],
     ),
+    Mutant(  # PR 3's codex review, row 10: a generated file the scope check cannot read is skipped
+        "the-scope-check-skips-a-file-it-cannot-read",
+        "tests/runners/test_containment.py::test_a_file_given_to_a_cli_that_the_scope_check_cannot_read_fails_it",
+        [
+            (
+                "tests/runners/test_containment.py",
+                '            problems.append(f"{path}: a file given to the CLI that this check cannot read, so its rules go unchecked")',
+                "            continue",
+            )
+        ],
+    ),
     Mutant(  # codex's whole-PR read of PR 5, row 2.2: the real-interpreter check's inline code can never print
         "the-interpreter-check-sees-nothing-run",
         "tests/runners/test_containment.py::test_the_real_interpreter_check_sees_inline_code_that_runs",
