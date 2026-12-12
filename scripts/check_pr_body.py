@@ -31,8 +31,8 @@ METRICS = ("Review comments", "CI failures by class", "Gate rejections", "Revert
 SEP = " | Answer:"
 PINNED_ITEMS = 34  # items 1 to 34, agentic-starter's canonical copy at its pinned commit
 LOG = "docs/banned-patterns.md"
-# F53: what judges a PR. report.yml runs the base's copies (report-from-base), so a change here judges the PRs
-# after it, not its own; a PR that changes one still names it here.
+# F53: what judges a PR. report.yml runs the default branch's copies (report-from-base), so a change here judges
+# PRs only once it is on the default branch, never its own; a PR that changes one still names it here.
 JUDGES = frozenset(
     {
         ".github/workflows/report.yml",

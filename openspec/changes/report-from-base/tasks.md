@@ -1,7 +1,7 @@
-## 1. The workflow judged from the base
+## 1. The workflow judged from the default branch
 
 - [x] 1.1 The guard test, failing first on the workflow as it was (`pull_request`, credentials kept): `tests/repo/test_report_from_base.py`
-- [x] 1.2 The report workflow on `pull_request_target`: the base checked out, no credentials kept, the head fetched as git data, read-only permissions, no secrets, event fields through `env` only, concurrency keyed on the PR
+- [x] 1.2 The report workflow on `pull_request_target`: the default branch checked out, no credentials kept, the head fetched as git data, read-only permissions, no secrets, event fields through `env` only, concurrency keyed on the PR
 - [x] 1.3 The guard's mutants: each rule, each way to check out or run the head
 - [x] 1.4 The run of the workflow's commands on a scratch history, shown to fail on a workflow that checks out the head
 

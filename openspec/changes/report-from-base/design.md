@@ -4,9 +4,9 @@ The report workflow is the only check that reads a PR's body. On `pull_request` 
 
 ## Decisions
 
-### D1: `pull_request_target`, the base checked out, the head as git data
-The workflow runs from the base: GitHub takes this event's workflow file from the base branch, and the default checkout is the base branch. The head is fetched with `git fetch origin refs/pull/<n>/head` (which works for a fork as well) and read only through `git diff`, `git show` and `git cat-file`.
-Rejected: checking out the head beside the base (any later step could run it); reading the head through the API only (the scripts read diffs through git, and a rewrite of them to the API would be a larger change with its own risks).
+### D1: `pull_request_target`, the default branch checked out, the head as git data
+The workflow runs from the default branch: since its change of 2025-11-07, GitHub takes this event's workflow file and default checkout from the repository's default branch, whatever the PR's base. Every command names the PR's base and head by commit (`BASE_SHA`, `HEAD_SHA`) and the checkout fetches every branch, so a stacked PR's diff is still read against its own base. The head is fetched with `git fetch origin refs/pull/<n>/head` (which works for a fork as well) and read only through `git diff`, `git show` and `git cat-file`.
+Rejected: checking out the head beside the base (any later step could run it); reading the head through the API only (the scripts read diffs through git, and a rewrite of them to the API would be a larger change with its own risks); checking out the PR's base commit by `ref`, so a stacked PR is judged by its base PR's scripts (it would run code not yet on the default branch, and the guard would have to allow a `ref`: the owner's call, not taken here).
 
 ### D2: read-only, no secrets, no credentials kept
 `pull_request_target` can be given a write token; this workflow asks for `contents`, `actions` and `pull-requests` read only, names no secret, and the checkout keeps no credentials, so even a command that ran the head's code would hold nothing to write with.
@@ -16,7 +16,7 @@ Rejected: the default permissions (they depend on a repository setting).
 A PR's title, body and branch name are the author's text. No `${{ }}` expression sits inside a `run` command; each command is one of a fixed list.
 
 ### D4: the guard is an allowlist and a run
-The guard parses the workflow and refuses anything not on its allowlist (the trigger, the permissions, one action and its two settings, the commands). Each rule has a mutant, among them each way to check out or run the head (`ref:` of the head, `repository:`, `git checkout`, `switch`, `worktree`, `merge`, `pull`, piping a head file to Python). A run of the workflow's own commands on a scratch history, where the head's judging scripts write a canary, shows no canary and HEAD still the base.
+The guard parses the workflow and refuses anything not on its allowlist (the trigger, the permissions, one action and its two settings, the commands). Each rule has a mutant, among them each way to check out or run the head (`ref:` of the head, `repository:`, `git checkout`, `switch`, `worktree`, `merge`, `pull`, piping a head file to Python). A run of the workflow's own commands on a scratch history, where the head's judging scripts write a canary, shows no canary and HEAD still the default branch.
 Rejected: a list of forbidden patterns alone (a new way to run the head would pass it).
 
 ### D5: the stack's `ci.yml` history as test fixtures
@@ -25,4 +25,6 @@ Rejected: weakening the history test to the main branch's one revision.
 
 ## Risks
 
-- The workflow does not run on this change's own PR: GitHub runs a `pull_request_target` workflow from the base, and the main branch has none yet. The guard test and its run of the commands stand in for it until it is on the main branch.
+- The workflow does not run on this change's own PR, nor on a PR based on it: GitHub runs a `pull_request_target` workflow from the default branch, which has none yet. A throwaway PR based on this branch got no such run. The guard test and its run of the commands stand in for it until it is on the main branch.
+- A stacked PR is judged by the default branch's scripts and PR template, so a base PR's change to them judges nothing until it is merged.
+- GitHub's default block of `pull_request_target` in public repositories (from 2026-12-02, unless an Actions event policy allows it) would stop the workflow from running at all; allowing it is a repository setting.

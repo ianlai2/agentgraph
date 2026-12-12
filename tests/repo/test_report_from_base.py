@@ -1,15 +1,17 @@
-"""report-from-base: the report workflow judges a PR with the base branch's scripts, never the PR's.
+"""report-from-base: the report workflow judges a PR with the default branch's scripts, never the PR's.
 
-`pull_request_target` runs the workflow file and the scripts of the PR's base. The guard reads the parsed
-workflow against an allowlist: that trigger only; every permission read; no secrets; one checkout, of the
-base (no `ref`, no `repository`), keeping no credentials; no other action; each `run` one of a fixed set of
-whole commands, none with an expression in it (an event field reaches a command only through `env`). Each
-rule has mutants. A run of the workflow's own commands on a scratch history, where the head replaces a
-judging script with one that writes a canary, shows the head's code never runs and HEAD stays the base.
+`pull_request_target` runs the workflow file and the scripts of the default branch, whatever the PR's base. The
+guard reads the parsed workflow against an allowlist: that trigger only; every permission read; no secrets; one
+checkout, of the default branch (no `ref`, no `repository`), keeping no credentials; no other action; each `run`
+one of a fixed set of whole commands, none with an expression in it (an event field reaches a command only
+through `env`). Each rule has mutants. A run of the workflow's own commands on a scratch history, where the head
+replaces a judging script with one that writes a canary, shows the head's code never runs, HEAD stays the
+default branch, and a stacked PR's base is still there to diff against.
 
-Cannot observe: that GitHub takes this event's workflow file and default checkout from the base (its
-documented behaviour, seen here only once the workflow is on the main branch); `actions/checkout` itself (the
-scratch run clones the base instead); a command that runs the head through a tool this machine lacks.
+Cannot observe: that GitHub takes this event's workflow file and default checkout from the default branch (its
+documented behaviour; a throwaway PR based on this change's branch got no run, as it says); whether an Actions
+event policy lets the event run; `actions/checkout` itself (the scratch run clones the default branch instead);
+a command that runs the head through a tool this machine lacks.
 """
 
 from __future__ import annotations
@@ -141,9 +143,10 @@ def _git(cwd: Path, *args: str) -> str:
 
 @pytest.mark.skipif(shutil.which("git") is None or shutil.which("bash") is None, reason="needs git and bash")
 def test_the_workflows_commands_never_run_the_heads_code(tmp_path):
-    """The base holds the real judging scripts; the head replaces each with one that writes a canary. Every
-    command of the workflow runs, as its step would, in a clone of the base whose origin holds the head as
-    `refs/pull/1/head`. No canary is written, and HEAD is still the base."""
+    """The default branch holds the real judging scripts. The PR is stacked: its base is another branch, and its
+    head replaces each script with one that writes a canary. Every command of the workflow runs, as its step
+    would, in a clone of the default branch whose origin holds the head as `refs/pull/1/head`. No canary is
+    written, HEAD is still the default branch, and the PR's base and head are both there as commits."""
     origin = tmp_path / "origin"
     (origin / "scripts").mkdir(parents=True)
     _git(origin, "init", "-q", "-b", "main")
@@ -152,6 +155,11 @@ def test_the_workflows_commands_never_run_the_heads_code(tmp_path):
     shutil.copytree(ROOT / ".github", origin / ".github")
     _git(origin, "add", "-A")
     _git(origin, "commit", "-q", "-m", "base")
+    main = _git(origin, "rev-parse", "HEAD")
+    _git(origin, "switch", "-q", "-c", "stack")
+    (origin / "stacked.txt").write_text("the base PR's change\n", encoding="utf-8")
+    _git(origin, "add", "stacked.txt")
+    _git(origin, "commit", "-q", "-m", "base PR")
     base = _git(origin, "rev-parse", "HEAD")
     canary = tmp_path / "canary"
     for name in JUDGES:
@@ -160,15 +168,17 @@ def test_the_workflows_commands_never_run_the_heads_code(tmp_path):
     head = _git(origin, "rev-parse", "HEAD")
     _git(origin, "update-ref", "refs/pull/1/head", head)
     _git(origin, "reset", "-q", "--hard", base)
+    _git(origin, "switch", "-q", "main")
     work = tmp_path / "work"
     _git(tmp_path, "clone", "-q", str(origin), str(work))
     env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "GITHUB_"))}
     env |= {"PR_NUMBER": "1", "PR_BODY": "Ready to merge: no\n", "BASE_SHA": base, "HEAD_SHA": head,
-            "BASE_REF": "main", "GITHUB_TOKEN": "", "PATH": f"{Path(sys.executable).parent}{os.pathsep}{env['PATH']}"}
+            "BASE_REF": "stack", "GITHUB_TOKEN": "", "PATH": f"{Path(sys.executable).parent}{os.pathsep}{env['PATH']}"}
     steps = [s for j in yaml.safe_load(TEXT)["jobs"].values() for s in j["steps"] if "run" in s]
     assert len(steps) == len(RUNS), "every command of the workflow runs here"
     for s in steps:
         subprocess.run(["bash", "-c", s["run"]], cwd=work, env=env, capture_output=True, text=True, timeout=60)
     assert not canary.exists(), f"the head's code ran: {canary.read_text()}"
-    assert _git(work, "rev-parse", "HEAD") == base, "the checkout moved off the base"
+    assert _git(work, "rev-parse", "HEAD") == main, "the checkout moved off the default branch"
+    assert _git(work, "cat-file", "-t", base) == "commit", "the stacked PR's base is there to diff against"
     assert _git(work, "cat-file", "-t", head) == "commit", "the head was fetched as git data"

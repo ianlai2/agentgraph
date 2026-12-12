@@ -3,8 +3,9 @@ name: report
 # The same job checks the body's checklist, retro and metrics, public text, and claimed results against CI.
 # Its own workflow (C59): an edit of the PR text reruns this check only, and creates no check run named like
 # a ci.yml job, so a body edit can never show a red head as green.
-# Judged from the base (report-from-base): this file and the scripts it runs are the base branch's, never the
-# PR's. The base is checked out; the PR's head is fetched as git data only (diffs and files read with git),
+# Judged from the default branch (report-from-base): GitHub runs this event's file, and checks out, the default
+# branch whatever the PR's base, so the scripts are the default branch's, never the PR's. The commands name the
+# PR's base and head by commit; the PR's head is fetched as git data only (diffs and files read with git),
 # never checked out or run. The token is read-only and the job uses no secrets.
 # tests/repo/test_report_from_base.py holds this file to that, with mutants.
 on:
