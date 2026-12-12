@@ -45,6 +45,9 @@ WORKFLOW = ".github/workflows/ci.yml"
 # set-up ran and whose checks were skipped by a step-level condition is "not run". A required job with no
 # named run step is refused: nothing would show it checked anything.
 NOT_REQUIRED = frozenset({"changes"})
+# Actions that only set a job up (or keep its evidence): the only ones a step may use unnamed. Any other
+# action may check something, so it is named and counted as a checking step (row 3.4).
+SETUP_ACTIONS = frozenset({"actions/checkout", "astral-sh/setup-uv", "actions/setup-node", "actions/setup-python", "actions/cache", "actions/upload-artifact"})
 COMMIT = re.compile(r"[0-9a-f]{40}")
 Need = Mapping[str, "tuple[str, ...]"]  # required job name -> its checking steps
 
@@ -175,7 +178,7 @@ def workflow_jobs(text: str) -> list[tuple[str, str, tuple[str, ...]]]:
     (tests/repo/test_check_report.py)."""
     out = []
     for job_id, j in parse_jobs(text).items():
-        named = tuple(_value(s["name"], job_id) for s in j["steps"] if "name" in s and "run" in s)
+        named = tuple(_value(s["name"], job_id) for s in j["steps"] if "name" in s and ("run" in s or "uses" in s))
         combos = [dict(zip(j["matrix"], vals, strict=True)) for vals in itertools.product(*j["matrix"].values())]
         for combo in combos:
             shown = j["name"] or job_id
@@ -205,6 +208,10 @@ def name_problems(text: str, only: frozenset[str] | None = None) -> list[str]:
         out += [f"two steps of job {job_id!r} share the name {n!r}" for n in sorted({n for n in names if names.count(n) > 1})]
         if any("run" in st and "name" not in st for st in j["steps"]):
             out.append(f"a run step with no name in job {job_id!r}")
+        for st in j["steps"]:  # codex's whole-PR read of PR 5, row 3.4: a checking action is named, so counted
+            action = _value(st["uses"], job_id).split("@")[0] if "uses" in st and "name" not in st else None
+            if action is not None and action not in SETUP_ACTIONS:
+                out.append(f"job {job_id!r}: an unnamed `uses:` step that is not a set-up action ({action}): name it, so it counts as a check")
     return out
 
 
@@ -215,7 +222,7 @@ def required_jobs(text: str) -> dict[str, tuple[str, ...]]:
         raise WorkflowError(f"{'; '.join(bad)}: jobs and steps are checked by name (scripts/lint_workflows.py)")
     need = {name: steps for job_id, name, steps in workflow_jobs(text) if job_id not in NOT_REQUIRED}
     if not need or not all(need.values()):
-        raise WorkflowError(f"a required job with no named run step: {sorted(n for n, s in need.items() if not s)}")
+        raise WorkflowError(f"a required job with no named checking step: {sorted(n for n, s in need.items() if not s)}")
     return need
 
 

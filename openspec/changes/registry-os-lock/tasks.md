@@ -38,6 +38,7 @@ Each: a test seen failing first, the smallest change that passes, and a named mu
 - [x] 3.16 Whole-PR read, row 1.6: mutant `notify-misses-an-inconclusive-run` drops `inconclusive` from both the placeholders and the values, so the query still runs and only the `inconclusive` case fails, by its assertion
 - [x] 3.17 Whole-PR read, row 3.7: runner-hardening 6.3 and runner-containment 6.2 ticked (their notes, evidence log and PR 3's retro and metrics show them done); a repo test fails on any open task in an archived change (`test_every_archived_change_has_every_task_ticked`)
 - [x] 3.18 Whole-PR read, row 3.6: a template read with fewer than the pinned copy's 34 checklist items fails every body (`test_an_empty_or_unreadable_template_fails_every_body`)
+- [x] 3.19 Whole-PR read, row 3.4: a named `uses:` step is a checking step like a named run step, and an unnamed one must be a set-up action, refused otherwise by the report check and the workflow lint (`test_a_uses_step_that_may_check_something_is_named_and_counts_as_a_check`, lint mutant `an unnamed uses: step that is not a set-up action`)
 
 ## 4. Codex round 18, rows 1 to 4, as the owner decided
 

@@ -196,7 +196,7 @@ def _yaml_jobs(text: str) -> list[tuple[str, str, tuple[str, ...]]]:
 
     out = []
     for job_id, job in yaml.safe_load(text)["jobs"].items():
-        named = tuple(st["name"] for st in job.get("steps") or [] if "run" in st and "name" in st)
+        named = tuple(st["name"] for st in job.get("steps") or [] if ("run" in st or "uses" in st) and "name" in st)
         matrix = (job.get("strategy") or {}).get("matrix") or {}
         for vals in itertools.product(*matrix.values()):
             combo = dict(zip(matrix, vals, strict=True))
@@ -205,6 +205,38 @@ def _yaml_jobs(text: str) -> list[tuple[str, str, tuple[str, ...]]]:
                 name = name and name.replace("${{ matrix." + k + " }}", v)
             out.append((job_id, name or (f"{job_id} ({', '.join(combo.values())})" if combo else job_id), named))
     return out
+
+
+USES_WF = """on: pull_request
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: tests
+        run: echo ok
+STEP
+"""
+
+
+def test_a_uses_step_that_may_check_something_is_named_and_counts_as_a_check():
+    """Codex's whole-PR read of PR 5, row 3.4: only named `run` steps were checking steps, so a checking
+    action (`uses:`) skipped by a condition left its job green. A named `uses:` step is a checking step like a
+    run step; an unnamed one must be a set-up action (checkout, set-up, cache, upload), or the workflow is
+    refused, by the report check and by the workflow lint."""
+    named = USES_WF.replace("STEP", "      - name: scan\n        uses: github/codeql-action/analyze@v3")
+    assert check_report.required_jobs(named) == {"scan": ("tests", "scan")}
+    run = {"head_sha": HEAD, "conclusion": "success", "path": CI, "run_attempt": 1}
+    for bad in ("skipped", "success"):
+        jobs = [{"name": "scan", "conclusion": "success", "steps": [{"name": "tests", "conclusion": "success"}, {"name": "scan", "conclusion": bad}]}]
+        found = problems("Full CI: run 123, green.\n\nReady to merge: yes.", run, jobs, HEAD, need=check_report.required_jobs(named))
+        assert bool(found) == (bad == "skipped"), (bad, found)
+    unnamed = USES_WF.replace("STEP", "      - uses: github/codeql-action/analyze@v3")
+    with pytest.raises(check_report.WorkflowError, match="set-up action"):
+        check_report.required_jobs(unnamed)
+    assert any("set-up action" in p for p in check_report.name_problems(unnamed))
+    for setup in ("actions/checkout@v4", "astral-sh/setup-uv@v6", "actions/setup-node@v4", "actions/cache@v4", "actions/upload-artifact@v4"):
+        assert not check_report.name_problems(USES_WF.replace("STEP", f"      - uses: {setup}")), setup
 
 
 def test_the_workflow_reader_reads_every_revision_of_ci_yml_as_a_yaml_parser_does():
@@ -287,8 +319,8 @@ def test_the_required_jobs_are_ci_ymls_at_the_runs_commit(tmp_path):
     (tmp_path / CI).write_text(head, encoding="utf-8")  # the working tree has dropped it again
     assert check_report.jobs_at(before, repo=str(tmp_path)) == {"a": ("a checks",)}
     assert check_report.jobs_at(after, repo=str(tmp_path)) == {"a": ("a checks",), "slow": ("slow checks",)}
-    unchecked = "jobs:\n  changes:\n    steps:\n      - run: x\n  a:\n    steps:\n      - uses: x\n" + job.format("b")
-    with pytest.raises(check_report.WorkflowError, match="no named run step"):  # nothing shows it checked
+    unchecked = "jobs:\n  changes:\n    steps:\n      - run: x\n  a:\n    steps:\n      - uses: actions/checkout@v4\n" + job.format("b")
+    with pytest.raises(check_report.WorkflowError, match="no named checking step"):  # nothing shows it checked
         check_report.required_jobs(unchecked)
     for bad in (after[:12], after.upper(), "f" * 40, None):
         with pytest.raises(check_report.WorkflowError):
