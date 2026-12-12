@@ -131,7 +131,6 @@ REAL_TIME: dict[str, dict[str, int]] = {
     "tests/fakes/spawner.py": {"sleep": 1},  # fake CLIs: their own timing is what the runner tests observe
     "tests/runners/test_job.py": {"clock": 2, "sleep": 2, "timed-wait": 2},  # real processes and GPU-hours by wall time
     "tests/runners/test_procs.py": {"clock": 4, "poll": 1, "sleep": 1},  # real process trees
-    "tests/runners/test_worktree.py": {"sleep": 1},
     "tests/test_demo_scripted.py": {"timed-wait": 2},
     "tests/test_notify.py": {"sleep": 2},
 }

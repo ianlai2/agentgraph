@@ -100,29 +100,36 @@ def test_cleanup_never_removes_a_path_outside_the_worktrees_dir(repo, tmp_path):
     assert (outside / "keep.txt").read_text() == "mine"
 
 
-def test_registry_writes_from_many_threads_are_not_lost(repo, monkeypatch):
+def test_a_registry_write_made_while_another_holds_it_is_not_lost(repo, monkeypatch):
     """Two handoffs at once each read, add and write the list: without the lock one entry is lost, and its
-    worktree is never cleaned up (runner hardening 1.3)."""
-    import threading
-    import time
-
+    worktree is never cleaned up (runner hardening 1.3). Codex's whole-PR read of PR 5, row 2.4: the race was
+    widened by a sleep, so whether the writes overlapped was the scheduler's choice. Here the second write is
+    made at a fixed point, between the first's read and its write: the lock must refuse it then (asked not to
+    wait), and the write made once the first is done keeps both entries."""
     from agentgraph.runners import worktree
 
-    real = worktree.json.loads
-
-    def slow_loads(text):  # widen the read-modify-write window
-        time.sleep(0.01)
-        return real(text)
-
-    monkeypatch.setattr(worktree.json, "loads", slow_loads)
     wt = Worktrees(repo, repo.parent / "state")
-    paths = [repo / ".worktrees" / f"v{i}" for i in range(8)]
-    threads = [threading.Thread(target=wt._remember, args=(p,)) for p in paths]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
-    assert sorted(wt._created()) == sorted(str(p) for p in paths)
+    first, second = repo / ".worktrees" / "v1", repo / ".worktrees" / "v2"
+    real_loads, real_locked = worktree.json.loads, worktree._locked
+    refused: list[str] = []
+
+    def loads(text):  # the first write has read the list and not yet written it back
+        worktree.json.loads = real_loads
+        worktree._locked = lambda path: real_locked(path, wait=-1.0, clock=lambda: 0.0)  # never waits
+        try:
+            wt._remember(second)
+        except TimeoutError as e:  # the lock is held by the first write
+            refused.append(str(e))
+        finally:
+            worktree._locked = real_locked
+        return real_loads(text)
+
+    wt._remember(first)  # the list exists, so the next write reads it
+    monkeypatch.setattr(worktree.json, "loads", loads)
+    wt._remember(first)
+    assert refused, "a second write went ahead while the first held the registry"
+    wt._remember(second)  # made once the first is done
+    assert sorted(set(wt._created())) == sorted({str(first), str(second)})
 
 
 def test_git_stderr_is_redacted_in_errors(repo):

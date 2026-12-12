@@ -44,6 +44,7 @@ Each: a test seen failing first, the smallest change that passes, and a named mu
 - [x] 3.22 Whole-PR read, row 1.5: the probe's ACL check reads only allow and deny entries (plain or object) and fails closed on any other type (`test_the_acl_check_fails_on_output_it_cannot_read`, mutant `the-acl-check-reads-any-entry-type`)
 - [x] 3.23 Whole-PR read, row 1.7: a job's report reaches the next agent after a label saying its metrics were written by the code the job ran, untrusted data, the report one line of JSON (`test_successful_job_reports_metrics`, mutant `a-jobs-metrics-reach-the-next-agent-unlabelled`)
 - [x] 3.24 Whole-PR read, row 2.3: the two tests that count a job's charges run on a clock that stands still, so only the final charge is made whatever the job's start-up time; their mutants (`a-failed-backend-skips-the-last-charge`, `a-job-charges-last-only-if-its-record-is-deleted`) still killed
+- [x] 3.25 Whole-PR read, row 2.4: the registry race is made at a fixed point (a second write between the first's read and its write, asked not to wait), not widened by a sleep (`test_a_registry_write_made_while_another_holds_it_is_not_lost`, mutant `worktree-registry-unlocked`); test_worktree's fixed-sleep budget goes from 1 to 0
 
 ## 4. Codex round 18, rows 1 to 4, as the owner decided
 

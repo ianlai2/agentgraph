@@ -2426,7 +2426,7 @@ MUTANTS += [
     ),
     Mutant(
         "worktree-registry-unlocked",
-        "tests/runners/test_worktree.py::test_registry_writes_from_many_threads_are_not_lost",
+        "tests/runners/test_worktree.py::test_a_registry_write_made_while_another_holds_it_is_not_lost",
         [
             (
                 WT,
