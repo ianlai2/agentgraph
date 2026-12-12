@@ -32,7 +32,7 @@ def test_long_run_keeps_its_lease_and_runs_once(make_orc):
     r = FnRunner(slow)
     orc = make_orc([Node("a", r, "", can_finish=True, concurrency=2)], lease_seconds=120.0, clock=clock, sleep=beats)
     row = drive(orc, "g", "a")
-    assert row["status"] == "done"
+    assert row["status"] == "ungated"
     assert len(r.calls) == 1
     assert beats.asked == [40.0] * 6
 
@@ -49,7 +49,7 @@ def test_crashed_workers_messages_are_retried(make_orc):
     assert [m["id"] for m in again] == [m["id"] for m in crashed]  # reclaimed
     asyncio.run(orc._handle(orc.nodes["a"], again))
     status = orc.store.db.execute("SELECT status FROM runs WHERE id=?", (run_id,)).fetchone()["status"]
-    assert status == "done"
+    assert status == "ungated"
     assert len(r.calls) == 1
 
 
@@ -82,14 +82,29 @@ def test_lost_lease_cancels_the_runner(make_orc):
     clock = StepClock()  # moves only when the test moves it, so the heartbeat cannot renew past the steal
 
     noticed = threading.Event()  # set once the worker has seen the cancel
+    wake = Wake()
+    beats: dict = {"n": 0}
+
+    async def beat(seconds):
+        # The heartbeat's sleep, scripted (audit, 1): the first renewal comes once the lease is stolen, and a
+        # heartbeat that renews on after it fires the wake, so a mutant ends at the assertions, not a 10 s cap.
+        beats["n"] += 1
+        if beats["n"] == 1:
+            await beats["stolen"].wait()
+            return
+        wake.fire()
+        await asyncio.Event().wait()  # never set: the heartbeat is cancelled when the runner ends
 
     def waits(inp, ctx):
+        wake.register(ctx.cancel)
         running.set()
         seen["cancelled"] = _until(ctx.cancel)  # the cancel is an event: wait on it, not on a clock
         noticed.set()
         return act(final="too late")
 
-    orc = make_orc([Node("a", FnRunner(waits), "", can_finish=True)], lease_seconds=0.3, max_attempts=2, clock=clock)
+    orc = make_orc(
+        [Node("a", FnRunner(waits), "", can_finish=True)], lease_seconds=0.3, max_attempts=2, clock=clock, sleep=beat
+    )
 
     async def steal(orc, run_id):
         # [flaky-test] C41: a fixed sleep raced the claim on slow CI; the steal then bumped a queued message.
@@ -103,8 +118,10 @@ def test_lost_lease_cancels_the_runner(make_orc):
         # worker's still has lease left, so only the renewal's count can tell it that it lost the lease (the
         # renewal's deadline, item E, would otherwise answer first: CI run 48519835156 on d29ae32).
         clock.advance(-(orc.limits.lease_seconds + 1))
+        beats["stolen"].set()
 
     async def go():
+        beats["stolen"] = asyncio.Event()
         orc.start()
         try:
             run_id = orc.start_run("g", "a")
@@ -117,6 +134,7 @@ def test_lost_lease_cancels_the_runner(make_orc):
 
     run_id = asyncio.run(go())
     assert seen["noticed_before_shutdown"] and seen["cancelled"] is True
+    assert not wake.fired, "the heartbeat renewed on after losing the lease; only the scripted wake stopped it"
     assert records(orc, run_id)[-1]["outcome"] == "lease_lost"
     assert orc.store.db.execute("SELECT status FROM runs WHERE id=?", (run_id,)).fetchone()["status"] != "done"
 
@@ -277,7 +295,7 @@ def test_one_failed_renewal_while_the_lease_is_still_valid_does_not_cancel(make_
     # the wake fired after four renewals, the heartbeat renewing on after its one failure, and found the runner
     # not yet told to stop: only the scripted wake stopped it (codex row 2 on 2e55e73)
     assert wake.were_set == [False] and len(calls) == 4
-    assert row["status"] == "done"
+    assert row["status"] == "ungated"
     assert [r["outcome"] for r in records(orc, row["id"])] == ["ok"]  # never stopped as a lost lease
 
 
@@ -334,7 +352,7 @@ def test_the_renewal_runs_off_the_event_loop(make_orc):
         return real(run_id, fence)
 
     orc._renew = spy
-    assert drive(orc, "g", "a")["status"] == "done"
+    assert drive(orc, "g", "a")["status"] == "ungated"
     assert threads and not any(threads), "a renewal ran on the event loop's thread"
 
 
@@ -374,3 +392,11 @@ def test_a_renewal_that_never_returns_cancels_the_runner_when_the_lease_runs_out
     assert deadline.given == [pytest.approx(0.1)]  # bounded by what was left of the lease
     assert seen["cancelled"] is True and not wake.fired  # the heartbeat stopped it; the renewal never got through
     assert records(orc, row["id"])[0]["outcome"] == "lease_lost"
+
+
+def test_a_renewals_deadline_is_asyncios_unless_a_test_scripts_it():
+    """Item E's seam: the test above scripts the renewal's deadline, so only this one shows that a run left
+    with the default bounds its renewal by asyncio's real one."""
+    from agentgraph.core import Limits
+
+    assert Limits(clock=lambda: 0.0).deadline is asyncio.wait_for

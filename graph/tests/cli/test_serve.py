@@ -90,7 +90,7 @@ def test_serve_runs_workers_console_and_stops_cleanly(tmp_path):
             time.monotonic() < end and rows(db, "SELECT status FROM runs WHERE id=?", run_id)[0]["status"] == "running"
         ):
             time.sleep(0.2)
-        assert rows(db, "SELECT status FROM runs WHERE id=?", run_id)[0]["status"] == "done"
+        assert rows(db, "SELECT status FROM runs WHERE id=?", run_id)[0]["status"] == "ungated"
     finally:
         code, out = stop(proc)
     if POSIX:

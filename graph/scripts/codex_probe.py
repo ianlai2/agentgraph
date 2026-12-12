@@ -435,6 +435,7 @@ def _whoami() -> tuple[str, str]:
 # icacls's saved form (SDDL) writes them SY and BA.
 HOME_TRUSTEES_BY_SID = ("S-1-5-18", "S-1-5-32-544")
 HOME_TRUSTEES_SDDL = frozenset({"SY", "BA", *HOME_TRUSTEES_BY_SID})
+SDDL_ACE_TYPES = frozenset({"A", "D", "OA", "OD"})  # the only entry types the check reads
 SDDL_ALLOW_ACE = re.compile(r"\((?:A|OA);[^;]*;[^;]*;[^;]*;[^;]*;([^;)]+)\)")
 
 
@@ -450,7 +451,10 @@ SDDL_DACL = re.compile(r"(?:O:[^:()]+?)?(?:G:[^:()]+?)?D:[A-Z]*((?:\([^()]*\))*)
 def _sddl_parses(sddl: str) -> bool:
     """Whether `sddl` is an owner, group and DACL in the form icacls writes, every entry six fields."""
     m = SDDL_DACL.fullmatch(sddl)
-    return bool(m) and all(ace.count(";") == 5 for ace in re.findall(r"\(([^()]*)\)", m.group(1)))
+    aces = re.findall(r"\(([^()]*)\)", m.group(1)) if m else []
+    # codex's whole-PR read of PR 5, row 1.5: only the entry types this check models (allow and deny, plain or
+    # object); any other (a callback allow, an audit entry) could grant access it does not count: fails closed
+    return bool(m) and all(ace.count(";") == 5 and ace.split(";")[0] in SDDL_ACE_TYPES for ace in aces)
 
 
 def acl_problems(saved: str, me: str) -> list[str]:
@@ -1167,8 +1171,8 @@ and the passwords of the existing CodexSandboxOffline/CodexSandboxOnline account
 # The programs that share the real codex home: codex itself (the CLI, the desktop app's codex.exe, the app-server
 # daemon, the npm shim codex.cmd or codex.js, an npm native binary codex-<target triple>) and its other entry
 # points in codex-rs 0.175.0's bin targets. Not its helpers: the Windows sandbox service runs from boot and is
-# part of the sandbox the probe needs, so refusing on it made the probe unrunnable (steering, from a Windows 11
-# machine). A false pass is still caught by the real home's fingerprint; a false refusal could never be fixed.
+# part of the sandbox the probe needs, so refusing on it made the probe unrunnable (steering, from a run on
+# Windows). A false pass is still caught by the real home's fingerprint; a false refusal could never be fixed.
 CODEX_PROGRAM = re.compile(
     r"""(?:^|[\s"'\\/])(codex(?:-(?:exec|tui|app-server|exec-server)|-(?:x86_64|aarch64|arm64)-[\w-]+)?"""
     r"""(?:\.exe|\.cmd|\.js)?)(?=[\s"']|$)""",
@@ -1222,7 +1226,7 @@ def other_codex_processes(
 ) -> list[tuple[int, str]]:
     """Codex programs running now, other than this process and its ancestors (the probe's own launch says
     `--codex codex`): the Codex desktop app, a codex daemon or a CLI session would share the real codex home
-    and change it during the run (steering, from a Windows 11 machine). (pid, program name), no path."""
+    and change it during the run (steering, from a run on Windows). (pid, program name), no path."""
     return codex_processes((processes or list_processes)())[0]
 
 

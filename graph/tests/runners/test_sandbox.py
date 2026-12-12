@@ -13,6 +13,7 @@ import pytest
 from agentgraph.core.orchestrator import ISOLATED_GATES
 from agentgraph.core.types import RunContext, RunnerError
 from agentgraph.runners.handoff import VerifierHandoff
+from agentgraph.runners.job import JOB_OUTPUT_LABEL
 from agentgraph.runners.procs import ProcResult
 from agentgraph.runners.sandbox import (
     FIXED_ENV,
@@ -48,6 +49,12 @@ class _Recording:
     def run(self, command, checkout_copy, *, timeout, cap, cancelled, collect=None):
         self.calls.append((list(command), Path(checkout_copy), timeout, cap))
         return self.result
+
+
+def _report(content: str) -> dict:
+    """A job's report, after the label that marks its metrics as untrusted data (row 1.7)."""
+    assert content.startswith(JOB_OUTPUT_LABEL + "\n"), content[:80]
+    return json.loads(content[len(JOB_OUTPUT_LABEL) + 1 :])
 
 
 def test_the_host_sandbox_runs_in_the_copy_with_a_throwaway_home(tmp_path):
@@ -372,7 +379,7 @@ def test_a_job_reads_what_it_wrote_where_the_backend_ran_it(tmp_path):
     pm = _WritingPodman()
     job = JobRunner(["python", "train.py"], "analyst", sandbox=PodmanSandbox(call=pm.call, run=pm.run))
     res = job.run(inp(), RunContext("r", "trainer", workdir=str(co), state_dir=state))
-    assert json.loads(res.action["send"][0]["content"])["metrics"] == {"acc": 0.5}
+    assert _report(res.action["send"][0]["content"])["metrics"] == {"acc": 0.5}
     assert res.meta["job_isolation"] == PodmanSandbox(call=pm.call, run=pm.run).identity().key()
     assert not (co / "metrics.json").exists(), "the job wrote the checkout, not its copy"
     # the host reads the copy after the container's user owns it (G4's class); Windows reports 0o777 here
@@ -380,4 +387,4 @@ def test_a_job_reads_what_it_wrote_where_the_backend_ran_it(tmp_path):
     write = "import json; json.dump({'acc': 0.7}, open('metrics.json', 'w'))"
     host = JobRunner([sys.executable, "-c", write], "analyst", sandbox=HostSandbox())
     res = host.run(inp(), RunContext("r", "trainer", workdir=str(co), state_dir=state))
-    assert json.loads(res.action["send"][0]["content"])["metrics"] == {"acc": 0.7}
+    assert _report(res.action["send"][0]["content"])["metrics"] == {"acc": 0.7}

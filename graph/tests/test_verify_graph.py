@@ -24,21 +24,21 @@ def verify(tmp_path: Path, *args: str) -> tuple[int, dict, str]:
 def test_scripted_run_writes_the_evidence_fields(tmp_path):
     fake_tests = f'"{sys.executable}" -c "print(\'== 3 passed, 1 skipped in 0.1s ==\')"'
     code, ev, out = verify(tmp_path, "--tests", fake_tests)
-    assert code == 0, out
+    assert code == 1, out  # the scripted graph has no verifier, so its run ends ungated, never done (row 1.2)
     assert ev["schema"] == 1 and ev["mode"] == "scripted"
     assert ev["git_sha"] is None or len(ev["git_sha"]) == 40
     assert {c["cli"] for c in ev["clis"]} == {"claude-cli", "codex-cli", "gemini-cli", "opencode-cli"}
     assert all({"exe", "version", "pinned", "matches_pin"} <= c.keys() for c in ev["clis"])
     run = ev["run"]
-    assert run["outcome"] == "done" and run["calls"] >= 4 and run["asks"] == []
-    assert run["trace"][0]["kind"] == "start" and any(e["kind"] == "done" for e in run["trace"])
+    assert run["outcome"] == "ungated" and run["calls"] >= 4 and run["asks"] == []
+    assert run["trace"][0]["kind"] == "start" and any(e["kind"] == "ungated" for e in run["trace"])
     assert len(run["records"]) == run["calls"]
     assert {r["outcome"] for r in run["records"]} <= {"ok", "timeout", "cancelled"}
     assert ev["tests"]["passed"] == 3 and ev["tests"]["failed"] == 0 and ev["tests"]["exit_code"] == 0
     assert [c["name"] for c in ev["checks"]] == [
         "run_done", "one_record_per_call", "nobody_answered_for_the_human", "tests_pass"
     ]  # fmt: skip
-    assert all(c["ok"] for c in ev["checks"])
+    assert [c["name"] for c in ev["checks"] if not c["ok"]] == ["run_done"]
 
 
 def test_a_question_for_the_human_stops_the_drive_unanswered(tmp_path):
@@ -56,9 +56,9 @@ def test_failing_tests_fail_the_verification(tmp_path):
     code, ev, _ = verify(
         tmp_path, "--tests", f'"{sys.executable}" -c "import sys; print(\'2 passed, 1 failed\'); sys.exit(1)"'
     )
-    assert code == 1 and ev["run"]["outcome"] == "done"
+    assert code == 1 and ev["run"]["outcome"] == "ungated"
     assert ev["tests"]["failed"] == 1 and ev["tests"]["exit_code"] == 1
-    assert [c["name"] for c in ev["checks"] if not c["ok"]] == ["tests_pass"]
+    assert [c["name"] for c in ev["checks"] if not c["ok"]] == ["run_done", "tests_pass"]
 
 
 def test_the_mailbox_is_removed_unless_kept(tmp_path):

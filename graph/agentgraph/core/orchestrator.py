@@ -65,6 +65,8 @@ NO_GATE = "_ended_without_a_test_gate"  # set by _validate on an accepted `final
 # runner hardening). Only `fail` and NULL block `final`; a run that ends inconclusive says so in its result.
 NO_GATE_RAN = ("inconclusive", "none")
 INCONCLUSIVE = "[inconclusive: no test gate ran]"
+# A graph with no verifier: nothing checked the final, so it ends ungated, never done (codex, PR 5 row 1.2)
+NO_VERIFIER = "[inconclusive: no verifier in the graph]"
 # A checker (verifier, judge or auditor) from the same vendor as an implementer gives at most this, with or
 # without --allow-same-vendor (the amendment of 2026-12-09); a run that ends on it ends `inconclusive`.
 CHECKERS = ("verifier", "judge", "auditor")
@@ -135,6 +137,7 @@ GATE_DOGFOOD = "inconclusive (gate not isolated), accepted for dogfood"
 JOB_NOT_ISOLATED = "job not isolated"
 DOGFOOD_END = f"[{GATE_DOGFOOD}]"
 PASSABLE = ("pass", GATE_ISOLATED_PASS, GATE_NOT_ISOLATED, GATE_DOGFOOD, *NO_GATE_RAN)  # gates a final may follow
+PASSING = ("pass", GATE_ISOLATED_PASS, GATE_NOT_ISOLATED, GATE_DOGFOOD)  # a runner's report of any is a plain pass
 
 
 def check_graph(nodes: list[Node], limits: Limits) -> None:
@@ -511,8 +514,9 @@ class Orchestrator:
             capped = node.name in self.same_vendor and meta.get("verdict") == "pass"
             if capped:  # at most inconclusive: in the record, the final gate and the verdict artifact
                 meta["verdict"] = SAME_VENDOR_VERDICT
-            if meta.get("gate_result") == "pass":  # what it counts as, in the record and the final gate
-                meta["gate_result"] = self._gate_pass(meta)
+            if meta.get("gate_result") in PASSING:  # what it counts as, in the record and the final gate: a
+                meta["gate_result"] = self._gate_pass(meta, meta["gate_result"])  # passing label is the
+                # orchestrator's (row 1.4), never stronger than the runner reported
             action = self._validate(node, res.action, run_id, meta)
             if capped:
                 action = _cap_verdict_artifact(action)
@@ -596,6 +600,9 @@ class Orchestrator:
             if mark == SAME_VENDOR_END:
                 self.store.log(run_id, "orchestrator", "note", "final accepted on a same-vendor checker's verdict")
                 return self._finish(run_id, "inconclusive", f"{SAME_VENDOR_END} {action['final']}")
+            if mark == NO_VERIFIER:
+                self.store.log(run_id, "orchestrator", "note", "final accepted with no verifier in the graph")
+                return self._finish(run_id, "ungated", f"{NO_VERIFIER} {action['final']}")
             if mark == INCONCLUSIVE:
                 self.store.log(
                     run_id, "orchestrator", "note", "final accepted without a test gate (verifier had no test command)"
@@ -709,7 +716,7 @@ class Orchestrator:
         the finishing action leaves it, its own artifacts applied (codex round 9, row 3)."""
         verifiers = [n for n in self.nodes.values() if _role(n) == "verifier"]
         if not verifiers:
-            return "", None
+            return "", NO_VERIFIER
         if node in verifiers and meta.get("verdict"):  # a verifier finishing on its own verdict
             got = {k: meta.get(k) for k in ("verdict", "gate_result", "sha")}
         else:
@@ -761,10 +768,12 @@ class Orchestrator:
             return DOGFOOD_END
         return AWAITING
 
-    def _gate_pass(self, meta: dict) -> str:
+    def _gate_pass(self, meta: dict, reported: str) -> str:
         """What a passing test gate counts as: a pass only when the identity this run's gate ran under is
-        a recorded entry's (a substituted engine's key never is: it carries a suffix no entry has)."""
-        if gate_isolated(meta.get("gate_isolation"), meta.get("gate_kernel"), meta.get("gate_kernel_probe")):
+        a recorded entry's (a substituted engine's key never is: it carries a suffix no entry has), and only
+        when its runner reported a pass; a runner that reported its gate not isolated never gets more."""
+        proven = gate_isolated(meta.get("gate_isolation"), meta.get("gate_kernel"), meta.get("gate_kernel_probe"))
+        if proven and reported in ("pass", GATE_ISOLATED_PASS):
             return GATE_ISOLATED_PASS
         return GATE_DOGFOOD if self.limits.dogfood else GATE_NOT_ISOLATED
 

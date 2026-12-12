@@ -11,7 +11,7 @@ from agentgraph import Limits, Orchestrator
 from agentgraph.examples import demo_graph as demo
 
 
-def test_scripted_demo_runs_to_done(tmp_path):
+def test_scripted_demo_runs_to_its_end(tmp_path):
     random.seed(7)
     nodes = demo.scripted_graph()
     for n in nodes:
@@ -27,7 +27,7 @@ def test_scripted_demo_runs_to_done(tmp_path):
         return row
 
     row = asyncio.run(go())
-    assert row["status"] == "done"
+    assert row["status"] == "ungated"
     assert "RateLimiter" in row["result"]
 
 
@@ -49,6 +49,6 @@ def test_the_demo_shows_a_retry_and_always_finishes(tmp_path):
             return row
 
         row = asyncio.run(go())
-        assert row["status"] == "done"
+        assert row["status"] == "ungated"
         outcomes = [r["outcome"] for r in orc.records.db.execute("SELECT outcome FROM run_records WHERE agent='coder'")]
         assert "timeout" in outcomes and "ok" in outcomes  # a coder call in flight at the end is "cancelled"

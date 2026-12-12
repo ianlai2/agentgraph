@@ -29,6 +29,7 @@ TEMPLATE = ROOT / ".github" / "pull_request_template.md"
 ANSWERS = ("pass", "fail", "inconclusive", "n/a")
 METRICS = ("Review comments", "CI failures by class", "Gate rejections", "Reverts", "Time and tokens per task")
 SEP = " | Answer:"
+PINNED_ITEMS = 34  # items 1 to 34, agentic-starter's canonical copy at its pinned commit
 LOG = "docs/banned-patterns.md"
 # F53: what judges a PR, run by report.yml from the PR's own checkout. A PR that changes one names it here.
 JUDGES = frozenset(
@@ -64,7 +65,13 @@ def problems(
 ) -> list[str]:
     out = []
     lines = [line.strip() for line in body.splitlines()]
-    for n, item in enumerate(items(template), 1):
+    checklist = items(template)
+    if len(checklist) < PINNED_ITEMS:  # codex's whole-PR read of PR 5, row 3.6: no items read is no check
+        out.append(
+            f"the template's checklist was not read whole: {len(checklist)} items, fewer than the pinned"
+            f" canonical copy's {PINNED_ITEMS}; nothing can pass against it"
+        )
+    for n, item in enumerate(checklist, 1):
         line = next((x for x in lines if x.startswith(f"- {item}{SEP}")), None)
         if line is None:
             head = item[:40]

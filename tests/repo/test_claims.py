@@ -69,6 +69,18 @@ def test_each_false_claim_fails():
     assert cc.check(cc.claims("CI run 1 on d52188d: green, 286/286 mutants")[0], no_log)
 
 
+def test_a_claim_is_backed_only_by_a_run_of_ci_yml():
+    """Codex's whole-PR read of PR 5, row 3.5: a green claim was checked against the jobs ci.yml had at the
+    run's commit, but not that the run was of ci.yml: another workflow at the same commit with jobs of the
+    same names backed it. A run of any other workflow, or one that names none, backs no claim."""
+    for path in (".github/workflows/other.yml", None, ".github/workflows/report.yml"):
+        other = recorded({**GREEN, "path": path})
+        for line in ("CI run 1 on d52188d: green", "CI run 1 on d52188d: green, 286/286 mutants"):
+            found = cc.check(cc.claims(line)[0], other)
+            assert any("not a run of .github/workflows/ci.yml" in p for p in found), (path, line, found)
+    assert cc.check(cc.claims("CI run 1 on d52188d: green, 286/286 mutants")[0], recorded(GREEN)) == []
+
+
 def test_a_failure_claim_needs_a_job_that_ran_and_failed():
     """Codex round 8, row 8 (checklist item 31): a "failed" claim was accepted for any run that did not
     succeed, a cancelled run whose jobs ran no step included, so a claim of a failure nobody saw passed. A job
