@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import contextlib
+import functools
 import hashlib
 import json
 import os
@@ -87,7 +88,8 @@ def _set_writable(root: Path, writable: bool) -> None:
             _win_set_writable(Path(dirpath, name), writable)
 
 
-def _k32():  # Windows only
+@functools.cache
+def _k32():  # Windows only; built once, not once per file walked
     import ctypes
     from ctypes import wintypes
 
