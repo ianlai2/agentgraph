@@ -36,6 +36,7 @@ Each: a test seen failing first, the smallest change that passes, and a named mu
 - [x] 3.14 Whole-PR read, row 3.2: the shard audit credits a step with the suite only where check.sh is a whole command of its own (set-up lines aside), in plain bash (the step's, its job's and the workflow's shell), with no `if` and neither it nor its job allowed to fail; any other step naming check.sh is refused (nine workflow mutants in `test_each_rule_fails_on_its_mutant`: behind `||`, under a false branch, echoed, skipped, allowed to fail, a parse-only shell on the step, the job or the workflow, the job allowed to fail)
 - [x] 3.15 Whole-PR read, row 3.3: the report check reads the commit the base held when the cited run ran from the base's pushes and refuses a run whose merged base the head lacks, a run during which the base moved, a value it cannot read, and a PR whose base changed since (`test_a_run_whose_base_moved_or_was_reset_backs_no_ready`); the report job may read the PR's events
 - [x] 3.16 Whole-PR read, row 1.6: mutant `notify-misses-an-inconclusive-run` drops `inconclusive` from both the placeholders and the values, so the query still runs and only the `inconclusive` case fails, by its assertion
+- [x] 3.17 Whole-PR read, row 3.7: runner-hardening 6.3 and runner-containment 6.2 ticked (their notes, evidence log and PR 3's retro and metrics show them done); a repo test fails on any open task in an archived change (`test_every_archived_change_has_every_task_ticked`)
 
 ## 4. Codex round 18, rows 1 to 4, as the owner decided
 
