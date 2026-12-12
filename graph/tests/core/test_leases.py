@@ -374,3 +374,12 @@ def test_a_renewal_that_never_returns_cancels_the_runner_when_the_lease_runs_out
     assert deadline.given == [pytest.approx(0.1)]  # bounded by what was left of the lease
     assert seen["cancelled"] is True and not wake.fired  # the heartbeat stopped it; the renewal never got through
     assert records(orc, row["id"])[0]["outcome"] == "lease_lost"
+
+
+def test_a_renewals_deadline_is_asyncios_unless_a_test_scripts_it():
+    """Item E's seam: the test above scripts the renewal's deadline, so only this one shows that a run left
+    with the default bounds its renewal by asyncio's real one."""
+    from agentgraph.core import Limits
+
+    assert Limits().deadline is asyncio.wait_for
+

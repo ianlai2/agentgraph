@@ -135,3 +135,7 @@ What would name it next time: every mutant not killed (survived, not caught, or 
 - Failing first: the harness test failed on the old harness with `TypeError: prove() got an unexpected keyword argument 'evidence'`; the workflow rule, on the committed ci.yml and check.sh, gave five problems (check.sh passes nothing on; neither job sets the folder or uploads it).
 - Proven: the four harness mutants (no evidence for a survivor, none for a mutant not counted, a passing test's output not kept, no exit status) and ten workflow mutants (each job's upload gone, only on success, another folder, before the checks, one name for both systems, a name two jobs share, no folder given to either job, check.sh not passing it on, Windows not passing it on).
 
+## 2026-12-12: the renewal deadline's default, tested
+
+Found in a review of row 1's fix: no test ran the seam's default, so a default that awaits the renewal with no deadline would pass. `test_a_renewals_deadline_is_asyncios_unless_a_test_scripts_it` asserts the default is `asyncio.wait_for`; its mutant `the-default-renewal-deadline-is-none` is killed by AssertionError at test_leases.py:384, with no wait.
+

@@ -1648,6 +1648,17 @@ MUTANTS += [
         "tests/runners/test_procs.py::test_output_over_the_limit_written_between_polls_is_still_caught",
         [("agentgraph/runners/procs.py", "overflowed = overflowed or written > max_output", "overflowed = overflowed")],
     ),
+    Mutant(  # item E's seam: by default the renewal is awaited with no deadline at all
+        "the-default-renewal-deadline-is-none",
+        "tests/core/test_leases.py::test_a_renewals_deadline_is_asyncios_unless_a_test_scripts_it",
+        [
+            (
+                "agentgraph/core/types.py",
+                "Awaitable[Any]] = asyncio.wait_for\n",
+                "Awaitable[Any]] = lambda renewal, timeout: renewal\n",
+            )
+        ],
+    ),
     Mutant(  # item E: a renewal awaited however long it takes
         "a-renewal-has-no-deadline",
         "tests/core/test_leases.py::test_a_renewal_that_never_returns_cancels_the_runner_when_the_lease_runs_out",
