@@ -72,13 +72,67 @@ SAME_VENDOR_VERDICT = "inconclusive (same vendor)"
 SAME_VENDOR_END = "[inconclusive: same vendor]"
 # Item E, the owner's rule: a test gate gives pass or fail only when it is isolated (it cannot write the
 # trusted tree, registry, evidence or scoring code; no user credentials, no network), proven by a probe with
-# canaries. A runner names its proof as `gate_isolation`; it counts only once recorded here, and none is until
-# F2. Any other passing gate is "inconclusive (gate not isolated)" and the human gate decides, except under
-# the operator's `--dogfood` (behind --allow-full), where it is accepted as such and never called a pass.
-ISOLATED_GATES: frozenset[str] = frozenset()
+# canaries. A verifier reports, for each run, the identity its gate ran under (`gate_isolation` in its
+# result); it counts only when that identity is an entry recorded here (gate isolation D4, 3.2), and none is
+# until an entry lands in its own PR with the probe's evidence and the owner's review. Any other passing
+# gate is "inconclusive (gate not isolated)" and the human gate decides, except under the operator's
+# `--dogfood` (behind --allow-full), where it is accepted as such and never called a pass.
+
+
+@dataclasses.dataclass(frozen=True)
+class GateEntry:
+    """D4: the backend's identity (as `agentgraph.runners.sandbox.Identity` names it, one format: core
+    cannot import the runners) and the evidence the entry rests on: the probe's version, the CI run and
+    the commit it ran at, and the kernel releases its clean probes ran on. The release is evidence, not
+    identity (the kernel rule): on a release outside `kernels`, the gate counts only if the short probe ran
+    first in the same job and was clean."""
+
+    backend: str
+    version: str
+    os: str
+    image: str
+    flags: str
+    probe: str
+    ci_run: str
+    commit: str
+    kernels: tuple[str, ...] = ()
+
+    @property
+    def key(self) -> str:
+        return " | ".join((self.backend, self.version, self.os, self.image, self.flags))
+
+
+ISOLATED_GATES: frozenset[GateEntry] = frozenset()
+KERNEL_PROBE_CLEAN = "clean"
+
+
+def _entry(key: object) -> GateEntry | None:
+    return next((e for e in ISOLATED_GATES if e.key == key), None)
+
+
+def kernel_unseen(key: object, kernel: object) -> bool:
+    """The kernel rule: the identity is an entry's, but no clean probe of that entry ran on this kernel
+    release, so the verifier must run the short probe first, in the same job."""
+    entry = _entry(key)
+    return entry is not None and not (isinstance(kernel, str) and kernel and kernel in entry.kernels)
+
+
+def gate_isolated(key: object, kernel: object, probe: object) -> bool:
+    """A gate is isolated only when its identity is an entry's and its kernel release is one the entry's
+    evidence covers or the short probe, run first in the same job, found clean. Nothing else stands in."""
+    if _entry(key) is None:
+        return False
+    return not kernel_unseen(key, kernel) or probe == KERNEL_PROBE_CLEAN
+
+
 GATE_ISOLATED_PASS = "pass (isolated)"
 GATE_NOT_ISOLATED = "inconclusive (gate not isolated)"
 GATE_DOGFOOD = "inconclusive (gate not isolated), accepted for dogfood"
+# Gate isolation 3.5: a job node runs agent-written code as a gate does. Its run record names the identity
+# its backend reported only when that identity is a recorded entry; any other job, a failed or local one
+# included, is "job not isolated". A record only: it changes neither what a job needs (--allow-full) nor
+# how a run ends.
+JOB_NOT_ISOLATED = "job not isolated"
 DOGFOOD_END = f"[{GATE_DOGFOOD}]"
 PASSABLE = ("pass", GATE_ISOLATED_PASS, GATE_NOT_ISOLATED, GATE_DOGFOOD, *NO_GATE_RAN)  # gates a final may follow
 
@@ -458,7 +512,7 @@ class Orchestrator:
             if capped:  # at most inconclusive: in the record, the final gate and the verdict artifact
                 meta["verdict"] = SAME_VENDOR_VERDICT
             if meta.get("gate_result") == "pass":  # what it counts as, in the record and the final gate
-                meta["gate_result"] = self._gate_pass(node)
+                meta["gate_result"] = self._gate_pass(meta)
             action = self._validate(node, res.action, run_id, meta)
             if capped:
                 action = _cap_verdict_artifact(action)
@@ -478,6 +532,10 @@ class Orchestrator:
             self._inflight.discard(ctx)
         wall = time.monotonic() - t0
         meta.setdefault("vendor", getattr(node.runner, "vendor", None))
+        if getattr(node.runner, "reports_job_isolation", False):  # what a job's isolation counts as (3.5)
+            meta["job_isolation"] = self._job_isolation(meta)
+        else:  # only a job's is recorded
+            meta.pop("job_isolation", None)
 
         woken: set[str] = set()
         hops = run["hops"]
@@ -703,11 +761,20 @@ class Orchestrator:
             return DOGFOOD_END
         return AWAITING
 
-    def _gate_pass(self, node: Node) -> str:
-        """What a passing test gate counts as: a pass only from a gate whose isolation proof is recorded."""
-        if getattr(node.runner, "gate_isolation", None) in ISOLATED_GATES:
+    def _gate_pass(self, meta: dict) -> str:
+        """What a passing test gate counts as: a pass only when the identity this run's gate ran under is
+        a recorded entry's (a substituted engine's key never is: it carries a suffix no entry has)."""
+        if gate_isolated(meta.get("gate_isolation"), meta.get("gate_kernel"), meta.get("gate_kernel_probe")):
             return GATE_ISOLATED_PASS
         return GATE_DOGFOOD if self.limits.dogfood else GATE_NOT_ISOLATED
+
+    def _job_isolation(self, meta: dict) -> str:
+        """Gate isolation 3.5: the identity a job's backend reported, only if it is a recorded entry's; a job
+        runs no probe, so only a kernel release the entry's evidence covers counts (the kernel rule)."""
+        ident = meta.get("job_isolation")
+        return (
+            ident if isinstance(ident, str) and gate_isolated(ident, meta.get("job_kernel"), None) else JOB_NOT_ISOLATED
+        )
 
     def _await_acceptance(self, run_id: str, final: str) -> None:
         """Stop the run and ask the human whether to accept it: nothing is claimed while it waits, and only

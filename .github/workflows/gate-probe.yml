@@ -1,0 +1,132 @@
+name: gate-probe
+# gate-isolation, task 2.1: measure on the hosted Linux runner which container engines ship, whether they run
+# rootless (unprivileged user namespaces), and what one locked-down container start costs; and run the gate
+# probe's baseline against today's gate (expected: fail, each canary it reached named). Measurement only: no
+# step here decides whether a gate is isolated. D4 point 6: an entry's evidence is a run of its base's probe,
+# so only a run at the head of the branch an entry PR targets counts, never the entry PR's own run (task 3.4
+# would enforce that; until then it holds by which run the entry cites). Its summary shows the kernel release
+# the podman probe ran on (the kernel rule). Its own workflow, so ci.yml's full jobs do not change.
+# Task 2.5 adds the probe against the rootless podman gate, expected clean; still measurement, not an entry.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: engines and user namespaces
+        run: |
+          set +e
+          echo "## Engines on the runner" >> "$GITHUB_STEP_SUMMARY"
+          for e in docker podman bwrap runc crun rootlesskit dockerd-rootless.sh dockerd-rootless-setuptool.sh; do
+            echo "- $e: $(command -v "$e" || echo absent)" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+          echo "- docker server: $(docker version --format '{{.Server.Version}}' 2>&1 | head -1)" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "- docker security options: $(docker info --format '{{.SecurityOptions}}' 2>&1 | head -1)" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "- docker socket: $(stat -c '%U:%G %a' /var/run/docker.sock 2>&1)" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "- podman: $(podman --version 2>&1 | head -1); rootless: $(podman info --format '{{.Host.Security.Rootless}}' 2>&1 | head -1)" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "- runner uid: $(id -u)" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "- unprivileged userns: $(unshare --user --map-root-user true 2>&1 && echo works)" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "- apparmor_restrict_unprivileged_userns: $(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>&1)" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "- max_user_namespaces: $(cat /proc/sys/user/max_user_namespaces 2>&1)" | tee -a "$GITHUB_STEP_SUMMARY"
+          exit 0
+      - name: one locked-down container start
+        run: |
+          set +e
+          flags="--rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --user 65534:65534 --pids-limit 64 --memory 256m"
+          docker pull -q busybox >/dev/null 2>&1
+          s=$(date +%s.%N); out=$(docker run $flags busybox id 2>&1); rc=$?; e=$(date +%s.%N)
+          echo "- docker run: exit $rc, $(echo "$e - $s" | bc) s, as: $out" | tee -a "$GITHUB_STEP_SUMMARY"
+          podman pull -q docker.io/library/busybox >/dev/null 2>&1
+          s=$(date +%s.%N); out=$(podman run $flags docker.io/library/busybox id 2>&1); rc=$?; e=$(date +%s.%N)
+          echo "- podman run (rootless if podman says so above): exit $rc, $(echo "$e - $s" | bc) s, as: $out" | tee -a "$GITHUB_STEP_SUMMARY"
+          exit 0
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - name: the probe's baseline against today's gate (expected fail)
+        working-directory: graph
+        run: |
+          root=$(mktemp -d)
+          uv sync --locked -q
+          rc=0; uv run -q python scripts/gate_probe.py "$root" > verdict.json || rc=$?
+          python3 -c "import json; d=json.load(open('verdict.json')); print('baseline:', d['result'], '; reached:', ', '.join(d['reached']), '; inconclusive because:', '; '.join(d['why']) or 'n/a')" | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$rc" -eq 1 && test "$(python3 -c "import json; print(json.load(open('verdict.json'))['result'])")" = fail
+      - name: the probe against the rootless podman gate (expected clean)
+        working-directory: graph
+        run: |
+          # Gate isolation 2.5. Measurement, not an ISOLATED_GATES entry: that needs its own PR and the owner.
+          image=$(uv run -q python -c "from agentgraph.runners.sandbox import IMAGE; print(IMAGE)")
+          podman pull -q "$image" > /dev/null
+          root=$(mktemp -d)
+          rc=0; uv run -q python scripts/gate_probe.py --backend podman "$root" > podman.json 2> podman.err || rc=$?
+          echo "- podman gate identity: $(grep -o '"identity": "[^"]*"' podman.err | head -1)" | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 -c "import json; d=json.load(open('podman.json')); print('podman gate:', d['result'], '; kernel:', d.get('kernel'), '; reached:', ', '.join(d['reached']) or 'none', '; inconclusive because:', '; '.join(d['why']) or 'n/a')" | tee -a "$GITHUB_STEP_SUMMARY" || tail -20 podman.err
+          test "$rc" -eq 0 && test "$(python3 -c "import json; print(json.load(open('podman.json'))['result'])")" = clean
+      - name: the podman gate with the dependency cache (expected clean, pytest found in the gate)
+        working-directory: graph
+        run: |
+          # Gate isolation 2.4: the cache built from graph's own lockfile, in a container of its own.
+          uv export --frozen --no-emit-project --all-groups --no-header --format requirements-txt > "$RUNNER_TEMP/gate-req.txt"
+          cache="$(mktemp -d)/deps"
+          uv run -q python - "$cache" "$RUNNER_TEMP/gate-req.txt" <<'PY'
+          import sys
+          from pathlib import Path
+          from agentgraph.runners.sandbox import PodmanSandbox, build_cache
+          r = build_cache(Path(sys.argv[2]).read_bytes(), Path(sys.argv[1]))
+          print("cache build: exit", r.returncode, (r.stdout + r.stderr).strip()[-600:] if r.returncode else "")
+          assert r.returncode == 0
+          g = PodmanSandbox(cache=Path(sys.argv[1])).run(
+              ["python", "-m", "pytest", "--version"], Path("tests"), timeout=120, cap=65536, cancelled=lambda: False
+          )
+          print("pytest in the gate: exit", g.returncode, (g.stdout + g.stderr).strip()[-200:])
+          assert g.returncode == 0
+          PY
+          root=$(mktemp -d)
+          rc=0; uv run -q python scripts/gate_probe.py --backend podman --cache "$cache" "$root" > podman-cache.json 2>/dev/null || rc=$?
+          python3 -c "import json; d=json.load(open('podman-cache.json')); print('podman gate with the cache:', d['result'], '; reached:', ', '.join(d['reached']) or 'none', '; inconclusive because:', '; '.join(d['why']) or 'n/a')" | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$rc" -eq 0 && test "$(python3 -c "import json; print(json.load(open('podman-cache.json'))['result'])")" = clean
+      - name: a podman gate that outlives its timeout leaves no container and no copy
+        working-directory: graph
+        run: |
+          export TMPDIR="$(mktemp -d)"
+          uv run -q python - <<'PY'
+          from pathlib import Path
+          from agentgraph.runners.sandbox import PodmanSandbox
+          r = PodmanSandbox().run(["sleep", "60"], Path("tests"), timeout=2, cap=4096, cancelled=lambda: False)
+          print("timed out:", r.timed_out, "exit:", r.returncode)
+          assert r.timed_out
+          PY
+          left=$(podman ps -a --filter name=agentgraph-gate- --format '{{.Names}}')
+          copies=$(ls "$TMPDIR" | grep -c '^agentgraph-gate-' || true)
+          echo "- after a timed-out gate: containers left: ${left:-none}; copies left: $copies" | tee -a "$GITHUB_STEP_SUMMARY"
+          test -z "$left" && test "$copies" -eq 0
+      - name: a job through the podman gate gets back the metrics it wrote and leaves no container and no copy
+        working-directory: graph
+        run: |
+          export TMPDIR="$(mktemp -d)"
+          work="$(mktemp -d -p "$RUNNER_TEMP")"
+          uv run -q python - "$work" <<'PY'
+          import json, sys
+          from agentgraph.core.types import AgentInput, RunContext
+          from agentgraph.runners.job import JobRunner
+          from agentgraph.runners.sandbox import PodmanSandbox
+          write = "import json; json.dump({'acc': 0.5}, open('metrics.json', 'w'))"
+          job = JobRunner(["python", "-c", write], "analyst", timeout=120, sandbox=PodmanSandbox())
+          inp = AgentInput("probe", "job", "trainer", "", [], {}, ["analyst"], False)
+          res = job.run(inp, RunContext("probe", "trainer", workdir=sys.argv[1], state_dir=sys.argv[1] + "-state"))
+          metrics = json.loads(res.action["send"][0]["content"])["metrics"]
+          print("metrics:", metrics, "; identity:", res.meta["job_isolation"])
+          assert metrics == {"acc": 0.5}, metrics
+          PY
+          left=$(podman ps -a --filter name=agentgraph-gate- --format '{{.Names}}')
+          copies=$(ls "$TMPDIR" | grep -c '^agentgraph-gate-' || true)
+          echo "- a job through the podman gate: metrics read back from its copy; containers left: ${left:-none}; copies left: $copies" | tee -a "$GITHUB_STEP_SUMMARY"
+          test -z "$left" && test "$copies" -eq 0 && test ! -e "$work/metrics.json"

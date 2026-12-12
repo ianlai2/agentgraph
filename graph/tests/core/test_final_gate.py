@@ -14,6 +14,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from agentgraph.core import Node, RunResult
+from agentgraph.core.orchestrator import GateEntry
 
 from .conftest import FnRunner, act, drive, records
 
@@ -24,9 +25,18 @@ def handoff(sha: str) -> str:
 
 @dataclass
 class Verifier(FnRunner):
+    """Reports the recorded test entry as its gate's identity unless its result names one (G6: these tests
+    are about when a final may go, so a passing gate here counts as isolated, as it did before 3.2)."""
+
     role: str = "verifier"
     requires: dict[str, list[str]] = field(default_factory=lambda: {"handoff": ["branch", "sha"]})
-    gate_isolation: str = "test-proof"  # counts only where a test records it (here; see test_gate_isolation)
+
+    def run(self, inp, ctx):
+        res = super().run(inp, ctx)
+        if isinstance(res, RunResult):
+            res.meta.setdefault("gate_isolation", PROOF.key)
+            res.meta.setdefault("gate_kernel", PROOF.kernels[0])  # a release the entry's evidence covers
+        return res
 
 
 @pytest.fixture(autouse=True)
@@ -34,13 +44,26 @@ def isolated_gates(monkeypatch):
     """These tests are about when a final may go, not about isolation: their gate is taken as proven."""
     from agentgraph.core import orchestrator
 
-    monkeypatch.setattr(orchestrator, "ISOLATED_GATES", frozenset({"test-proof"}))
+    monkeypatch.setattr(orchestrator, "ISOLATED_GATES", frozenset({PROOF}))
 
 
-def verifier(verdict: str, gate: str | None = "pass", sha: str | None = None):
+# A recorded entry for these tests only; the verifier below reports its key unless told otherwise.
+PROOF = GateEntry("test", "1", "test", "image", "flags", "test", "0", "0" * 40, kernels=("test-kernel",))
+
+
+def verifier(
+    verdict: str,
+    gate: str | None = "pass",
+    sha: str | None = None,
+    isolation: str | None = PROOF.key,
+    kernel: str = "test-kernel",
+    probe: str | None = None,
+):
     def run(inp, ctx):
         seen = json.loads(inp.artifacts["handoff"])["sha"]
-        return RunResult(act(send=[("c", verdict)]), {"verdict": verdict, "gate_result": gate, "sha": sha or seen})
+        meta = {"verdict": verdict, "gate_result": gate, "sha": sha or seen, "gate_isolation": isolation}
+        meta |= {"gate_kernel": kernel, "gate_kernel_probe": probe}
+        return RunResult(act(send=[("c", verdict)]), meta)
 
     return Verifier(run)
 

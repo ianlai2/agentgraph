@@ -524,3 +524,20 @@ def test_an_old_style_lock_with_a_live_holder_is_refused_by_name(tmp_path):
     with worktree._locked(target):
         pass
     assert old.read_text() == str(gone.pid)
+
+
+def test_a_lock_that_cannot_be_deleted_says_so(tmp_path, monkeypatch):
+    """The release's retry (C75) gives up after its time with an error naming the lock and the wait, so a
+    lock left behind is never a silent cause of a later wait."""
+    from agentgraph.runners import procs
+
+    lock = tmp_path / "registry.json.lock"
+    lock.write_text("1")
+
+    def refuse(self, missing_ok=False):
+        raise PermissionError(32, "The process cannot access the file because it is being used")
+
+    monkeypatch.setattr(Path, "unlink", refuse)
+    with pytest.raises(PermissionError) as kept:
+        procs.remove_file(lock, within=0.0)
+    assert str(lock) in str(kept.value) and "could not be deleted within 0.0 s" in str(kept.value), kept.value

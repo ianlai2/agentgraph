@@ -61,6 +61,27 @@ def test_core_layering(tmp_path):
         assert "BROKEN" in r.stdout
 
 
+def test_every_test_of_a_module_skipped_on_windows_is_declared():
+    """G8: a test added to a module that skips on Windows as a whole (its `pytestmark`) passed every Linux
+    run and failed only the Windows leg, as an undeclared skip. Each test function of such a module is
+    declared for win32 in tests/strict_skips.py, checked here on any system."""
+    import ast
+
+    from tests.strict_skips import EXPECTED
+
+    missing = []
+    for path in sorted((GRAPH / "tests").rglob("test_*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        marks = [n for n in tree.body if isinstance(n, ast.Assign) and any(
+            isinstance(t, ast.Name) and t.id == "pytestmark" for t in n.targets)]  # fmt: skip
+        if not any("win32" in ast.unparse(m.value) for m in marks):
+            continue
+        rel = path.relative_to(GRAPH).as_posix()
+        tests = [fn.name for fn in tree.body if isinstance(fn, ast.FunctionDef) and fn.name.startswith("test_")]
+        missing += [f"{rel}::{t}" for t in tests if "win32" not in EXPECTED.get(f"{rel}::{t}", ())]
+    assert not missing, f"skipped on Windows by their module, and not declared: {missing}"
+
+
 def test_an_undeclared_skip_fails_the_run(tmp_path):
     """C46: Windows CI failed a test no Linux run could reach, and 8 tests skipped there unremarked. A skip
     means a platform never ran the test, so `--strict-skips` (used by check.sh) fails on any skip not

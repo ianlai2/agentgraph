@@ -16,7 +16,7 @@ from agentgraph.runners import job as job_mod
 from agentgraph.runners.job import JobRunner, LocalBackend, kill_orphan, record_path
 from agentgraph.runners.procs import ProcResult, pid_alive
 from agentgraph.runners.scripted import ScriptedRunner
-from tests.core.conftest import drive, records
+from tests.core.conftest import StepClock, drive, records
 
 from .conftest import inp
 
@@ -510,3 +510,97 @@ def test_metrics_are_never_read_through_a_folder_that_leads_outside_the_workdir(
     (work / "real").mkdir()
     (work / "real" / "metrics.json").write_text('{"loss": 0.1}')
     assert job_mod.read_metrics(work / "real" / "metrics.json", work) == {"loss": 0.1}
+
+
+class _JobBox:
+    """A sandbox that runs the job in a copy of its workdir it then deletes, as the podman backend does: what
+    the job wrote is only in the copy, and is read through the hook the job hands it."""
+
+    def __init__(self, tmp_path: Path, covers: bool = True, metrics: str = '{"acc": 0.5}', code: int = 0,
+                 kernel: str = "seen"):  # fmt: skip
+        self.tmp_path, self._covers, self.metrics, self.code, self.kernel = tmp_path, covers, metrics, code, kernel
+
+    def identity(self):
+        from agentgraph.runners.sandbox import Identity
+
+        return Identity("box", "1", "test", "image", "flags", kernel=self.kernel)
+
+    def covers(self, checkout):
+        return self._covers
+
+    def run(self, command, checkout_copy, *, timeout, cap, cancelled, collect=None):
+        import shutil
+
+        copy = self.tmp_path / "box-copy"
+        shutil.copytree(checkout_copy, copy)
+        try:
+            (copy / "metrics.json").write_text(self.metrics)
+            if collect is not None:
+                collect(copy)
+            return ProcResult(self.code, "", "boom" if self.code else "", 0.1)
+        finally:
+            shutil.rmtree(copy)
+
+
+def test_a_job_through_a_sandbox_reads_its_metrics_from_the_sandbox_and_reports_its_identity(tmp_path):
+    """Gate isolation 3.5: a job runs through the backend it is given; its metrics are the ones the job wrote
+    in the backend's copy, never a file already in the host workdir, and it reports the backend's identity
+    for this run, none when the backend does not cover the workdir."""
+    w = workdir(tmp_path)
+    (w / "metrics.json").write_text('{"acc": 0.99}')  # left by whoever wrote the workdir, not by this job
+    for covers, expected in ((True, "box | 1 | test | image | flags"), (False, None)):
+        job = JobRunner([PY, "train.py"], "analyst", sandbox=_JobBox(tmp_path, covers=covers))
+        res = job.run(inp(), RunContext("r", "trainer", workdir=str(w), state_dir=str(tmp_path / "state")))
+        assert json.loads(res.action["send"][0]["content"])["metrics"] == {"acc": 0.5}
+        assert res.meta["job_isolation"] == expected
+    assert not (tmp_path / "box-copy").exists()
+    local = JobRunner([PY, "-c", "pass"], "analyst")
+    res = local.run(inp(), RunContext("r", "trainer", workdir=str(w), state_dir=str(tmp_path / "state")))
+    assert res.meta["job_isolation"] is None
+
+
+def test_a_gpu_job_cannot_run_through_a_sandbox(tmp_path):
+    """Gate isolation 3.5: the first backend passes no device through, so a GPU job is refused one rather than
+    run without its GPU; it stays a local job, not isolated."""
+    with pytest.raises(ValueError, match="GPU"):
+        JobRunner([PY, "train.py"], "analyst", gpus=1, sandbox=_JobBox(tmp_path))
+
+
+def test_a_job_is_recorded_not_isolated_unless_its_backends_identity_is_a_recorded_entry(tmp_path, make_orc,
+                                                                                        monkeypatch):  # fmt: skip
+    """Gate isolation 3.5: the orchestrator, not the job, decides what a job's isolation counts as: the
+    identity it reports only if it is an `ISOLATED_GATES` entry, else "job not isolated", a failed job and a
+    local one included."""
+    from agentgraph.core import orchestrator
+    from agentgraph.core.orchestrator import JOB_NOT_ISOLATED, GateEntry
+
+    entry = GateEntry("box", "1", "test", "image", "flags", "test", "0", "0" * 40, kernels=("seen",))
+
+    def recorded(job: JobRunner) -> list:
+        analyst = ScriptedRunner(lambda i: {"final": "ok"}, latency=(0, 0))
+        clock = StepClock()
+        clock.tick = 0.01  # time moves by each read, not by a loaded runner: a failed job's run still goes quiet
+        orc = make_orc(
+            [
+                Node("trainer", job, "", ["analyst"], workdir=str(workdir(tmp_path))),
+                Node("analyst", analyst, "", can_finish=True),
+            ],
+            allow_full=True,
+            max_attempts=1,
+            clock=clock,
+        )
+        row = drive(orc, "train", "trainer", timeout=30)
+        return [r["job_isolation"] for r in records(orc, row["id"]) if r["agent"] == "trainer"]
+
+    assert recorded(JobRunner([PY, "train.py"], "analyst", sandbox=_JobBox(tmp_path))) == [JOB_NOT_ISOLATED]
+    monkeypatch.setattr(orchestrator, "ISOLATED_GATES", frozenset({entry}))
+    assert recorded(JobRunner([PY, "train.py"], "analyst", sandbox=_JobBox(tmp_path))) == [entry.key]
+    # the kernel rule: a job runs no probe, so a release the entry's evidence does not cover is not isolated
+    assert recorded(JobRunner([PY, "train.py"], "analyst", sandbox=_JobBox(tmp_path, kernel="unseen"))) == [
+        JOB_NOT_ISOLATED
+    ]
+    assert recorded(JobRunner([PY, "train.py"], "analyst", sandbox=_JobBox(tmp_path, covers=False))) == [
+        JOB_NOT_ISOLATED
+    ]
+    assert recorded(JobRunner([PY, "-c", "pass"], "analyst")) == [JOB_NOT_ISOLATED]
+    assert recorded(JobRunner([PY, "train.py"], "analyst", sandbox=_JobBox(tmp_path, code=1))) == [JOB_NOT_ISOLATED]

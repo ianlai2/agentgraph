@@ -135,16 +135,6 @@ def repo(tmp_path):
     return r
 
 
-def _record(fn):
-    global _LOG
-    _LOG = []
-    try:
-        fn()
-        return list(_LOG)
-    finally:
-        _LOG = None
-
-
 def _drive(orc: Orchestrator, goal: str, entry: str, under: Path) -> dict:
     """Drive a run on a scripted clock: a loaded runner cannot outlive a lease or end the run early, so the
     cap only bounds a hang. A run that does not end says what it did: its events, its calls and any lock
@@ -165,7 +155,17 @@ def _drive(orc: Orchestrator, goal: str, entry: str, under: Path) -> dict:
         ) from None
 
 
-def _handoff_run(repo: Path, tmp_path: Path):
+def _record(fn):
+    global _LOG
+    _LOG = []
+    try:
+        fn()
+        return list(_LOG)
+    finally:
+        _LOG = None
+
+
+def _handoff_run(repo: Path, tmp_path: Path, sandbox=None):
     """Implementer -> verifier with a test gate -> final; returns (what was read, the implementer's workdir)."""
 
     def write(wd: Path):
@@ -177,6 +177,7 @@ def _handoff_run(repo: Path, tmp_path: Path):
         Agent("other", action={"artifacts": [{"key": VERDICT, "content": "pass: W is 2"}], "final": "verified"}),
         test_command=[sys.executable, "check.py"],
         change_id="feat",
+        sandbox=sandbox,
     )
     nodes = [
         Node("implementer", ImplementerHandoff(inner, "feat"), "", ["verifier"], workdir=str(repo), permission="edit"),
@@ -249,6 +250,37 @@ def test_no_gate_reads_what_the_implementer_can_write(repo, tmp_path):
     # listing is a ceiling, and the reads every run must make keep the check from passing on an empty log.
     assert seen <= READS, sorted(seen - READS)
     assert seen >= ALWAYS, sorted(ALWAYS - seen)
+
+
+def test_the_sandboxed_gate_adds_no_host_read_beyond_the_listed_ones(repo, tmp_path):
+    """Gate isolation 3.3 (D4 point 3): through the podman backend, agentgraph's own reads on the host are
+    still only the listed kinds, none under the implementer's roots: it copies the fresh verifier checkout
+    and hands the copy to the engine. The engine is a stand-in here (no podman in this container); what
+    the container itself can reach is the probe's question, answered on the hosted runner."""
+    from agentgraph.runners.procs import ProcResult
+    from agentgraph.runners.sandbox import PodmanSandbox
+
+    box = PodmanSandbox(call=lambda argv: (0, ""), run=lambda argv, **kw: ProcResult(0, "", "", 0.0))
+    log, workdir = _handoff_run(repo, tmp_path, sandbox=box)
+    roots = writable_roots(workdir)
+    assert problems(log, roots) == []
+    places = {
+        "state": os.path.realpath(tmp_path / "db"),
+        "implementer-worktree": os.path.realpath(workdir),
+        "verifier-checkout": os.path.realpath(repo / ".worktrees"),
+        "repo": os.path.realpath(repo),
+    }
+    seen = {
+        (ev, name, handoff)
+        for ev, p, handoff, _ in log
+        for name, root in places.items()
+        if under(p, [root]) and next(n for n, r in places.items() if under(p, [r])) == name
+    }
+    assert seen <= READS, sorted(seen - READS)
+    copied = [
+        p for ev, p, _, where in log if where.startswith("sandbox.py") and under(p, [places["verifier-checkout"]])
+    ]
+    assert copied, "the gate's copy was not taken from the fresh checkout"
 
 
 # (event, place, made by the implementer handoff). Reviewed: every read of the implementer's worktree is

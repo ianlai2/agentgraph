@@ -47,6 +47,7 @@ CLI = "agentgraph/cli.py"
 TOY = "agentgraph/examples/toy_ml_graph.py"
 SCRIPTED = "agentgraph/runners/scripted.py"
 HANDOFF_ = "agentgraph/runners/handoff.py"
+SANDBOX_ = "agentgraph/runners/sandbox.py"
 VERIFY = "scripts/verify_graph.py"
 DEMO = "agentgraph/examples/demo_graph.py"
 HEADLESS_ = "agentgraph/runners/headless.py"
@@ -55,6 +56,7 @@ NOTIFY = "agentgraph/notify.py"
 CONTROL = "agentgraph/core/control.py"
 DOCKERFILE = "deploy/Dockerfile"
 CODEX_PROBE = "scripts/codex_probe.py"
+GATE_PROBE = "scripts/gate_probe.py"
 CPROBE = "scripts/containment_probe.py"
 
 
@@ -994,19 +996,19 @@ MUTANTS += [
     Mutant(
         "gate-sees-the-real-home",
         "tests/runners/test_handoff.py::test_the_test_gate_runs_with_a_throwaway_home",
-        [("agentgraph/runners/handoff.py", "env=gate_env(home),", "env=child_env(),")],
+        [("agentgraph/runners/sandbox.py", "env=gate_env(home),", "env=child_env(),")],
     ),
     Mutant(
         "gate-keeps-homedrive",
         "tests/runners/test_handoff.py::test_the_test_gate_runs_with_a_throwaway_home",
-        [("agentgraph/runners/handoff.py", "if k not in GATE_DROPS and", "if")],
+        [("agentgraph/runners/sandbox.py", "if k not in GATE_DROPS and", "if")],
     ),
     Mutant(
         "gate-misses-cli-config-dirs",
         "tests/runners/test_handoff.py::test_the_test_gate_runs_with_a_throwaway_home",
         [
             (
-                "agentgraph/runners/handoff.py",
+                SANDBOX_,
                 '    "CLAUDE_CONFIG_DIR", "CODEX_HOME", "GEMINI_CLI_HOME", "OPENCODE_CONFIG_DIR",\n',
                 "",
             )
@@ -1136,8 +1138,8 @@ MUTANTS += [
             ),
             (
                 "agentgraph/runners/handoff.py",
-                "gate, code, report = self._gate(repo.verifier(sha, strip=False), ctx)",
-                "gate, code, report = self._gate(path, ctx)",
+                "gate, code, report, isolation = self._gate(repo.verifier(sha, strip=False), ctx)",
+                "gate, code, report, isolation = self._gate(path, ctx)",
             ),
             (
                 "agentgraph/runners/handoff.py",
@@ -1164,7 +1166,7 @@ MUTANTS += [
     Mutant(
         "gate-keeps-other-xdg-vars",
         "tests/runners/test_handoff.py::test_the_gate_drops_every_other_xdg_variable",
-        [(HANDOFF_, ' and not k.startswith("XDG_")}', "}")],
+        [(SANDBOX_, ' and not k.startswith("XDG_")}', "}")],
     ),
     Mutant(
         "gemini-edit-runs-yolo",
@@ -1307,7 +1309,7 @@ MUTANTS += [
     Mutant(
         "no-gate-left-null",
         "tests/runners/test_handoff.py::test_without_a_test_command_the_verifier_sees_no_gate_and_records_inconclusive",
-        [(HANDOFF_, '        gate = "inconclusive"\n', "        gate = None\n")],
+        [(HANDOFF_, '        gate, isolation = "inconclusive", {', "        gate, isolation = None, {")],
     ),
     Mutant(
         "gate-not-reserved",
@@ -1778,6 +1780,497 @@ MUTANTS += [
         "a-budget-kill-is-retried",
         "tests/core/test_budgets.py::test_a_call_killed_by_the_gpu_budget_is_not_retried",
         [(ORC, "        if outcome == BudgetExceeded.outcome:", "        if False:")],
+    ),
+    Mutant(  # gate isolation 2.5: the copy is removed before the probe reads its control log
+        "podman-gate-drops-the-copy-before-the-probe-reads-it",
+        "tests/runners/test_gate_probe.py::test_the_probe_reads_a_sandboxed_gates_control_log_before_the_copy_is_removed",
+        [(SANDBOX_, "                if self.keep is not None:\n                    self.keep(copy)\n", "")],
+        platform="posix",
+    ),
+    Mutant(  # G4: the cache's input is unreadable to the container's user
+        "the-cache-input-is-private",
+        "tests/runners/test_sandbox.py::test_the_cache_is_built_from_wheels_only_with_hashes_and_no_host_mounts_but_its_output",
+        [(SANDBOX_, "        Path(scratch).chmod(0o755)\n", "")],
+        platform="posix",
+    ),
+    # D4: the identity pins the command line and names a substituted engine; a cache counts only if built
+    Mutant(
+        "identity-ignores-the-command-line",
+        "tests/runners/test_sandbox.py::test_the_identity_pins_the_command_line_and_a_substituted_engine_never_matches",
+        [(SANDBOX_, 'hashlib.sha256("\\0".join(template).encode()).hexdigest()[:16],', '"",')],
+    ),
+    Mutant(
+        "identity-hides-a-substituted-engine",
+        "tests/runners/test_sandbox.py::test_the_identity_pins_the_command_line_and_a_substituted_engine_never_matches",
+        [(SANDBOX_, "            self._substituted(),\n", "            False,\n")],
+    ),
+    Mutant(
+        "identity-counts-the-cache-path",
+        "tests/runners/test_sandbox.py::test_the_identity_pins_the_command_line_and_a_substituted_engine_never_matches",
+        [
+            (
+                SANDBOX_,
+                'template = [a.replace(str(self.cache), "<cache>") for a in template]',
+                "template = list(template)",
+            )
+        ],
+    ),
+    Mutant(
+        "a-substituted-runner-is-not-named",
+        "tests/runners/test_sandbox.py::test_the_identity_pins_the_command_line_and_a_substituted_engine_never_matches",
+        [(SANDBOX_, "return self._run is not run_tree or self._call is not _call", "return self._call is not _call")],
+    ),
+    Mutant(
+        "a-foreign-cache-is-covered",
+        "tests/runners/test_sandbox.py::test_a_cache_counts_only_if_it_holds_the_bases_requirements",
+        [(SANDBOX_, "if self.cache is not None and not self._cache_holds_the_base():", "if False:")],
+    ),
+    Mutant(
+        "the-cache-does-not-record-its-requirements",
+        "tests/runners/test_sandbox.py::test_a_cache_counts_only_if_it_holds_the_bases_requirements",
+        [(SANDBOX_, '    " && cp /in/requirements.txt /deps/requirements.txt"', '    ""')],
+    ),
+    # C88's class in the podman gate: both cleanup steps run, and a failed removal is an error
+    Mutant(
+        "podman-gate-skips-the-copy-when-rm-raises",
+        "tests/runners/test_sandbox.py::test_a_container_that_is_not_removed_is_an_error_and_the_copy_is_still_removed",
+        [
+            (
+                SANDBOX_,
+                '                try:\n                    gone, _ = self._call([self.podman, "rm", "-f", "-i", name])\n                finally:\n',
+                '                if True:\n                    gone, _ = self._call([self.podman, "rm", "-f", "-i", name])\n                if True:\n',
+            )
+        ],
+    ),
+    Mutant(
+        "a-failed-gate-removal-is-silent",
+        "tests/runners/test_sandbox.py::test_a_container_that_is_not_removed_is_an_error_and_the_copy_is_still_removed",
+        [(SANDBOX_, "                _removed(name, gone, cleaned)\n", "                pass\n")],
+    ),
+    Mutant(
+        "a-failed-cache-container-removal-is-silent",
+        "tests/runners/test_sandbox.py::test_a_container_that_is_not_removed_is_an_error_and_the_copy_is_still_removed",
+        [(SANDBOX_, "            _removed(name, gone, 0)\n", "            pass\n")],
+    ),
+    Mutant(  # gate isolation 3.2: the inner runner's meta can claim an isolated gate
+        "the-agents-runner-can-claim-isolation",
+        "tests/runners/test_handoff.py::test_the_verifier_reports_its_gates_identity_for_this_run_and_nothing_else_can",
+        [
+            (
+                HANDOFF_,
+                '                **(res.meta or {}),\n                "sha": seen,',
+                '                "sha": seen,',
+            ),
+            (
+                HANDOFF_,
+                '"stripped": Worktrees.stripped(path),\n',
+                '"stripped": Worktrees.stripped(path),\n                **(res.meta or {}),\n',
+            ),
+        ],
+    ),
+    Mutant(  # the kernel rule: the release is pinned in the key after all
+        "the-kernel-release-is-in-the-identity-key",
+        "tests/core/test_gate_isolation.py::test_an_entry_names_the_identity_the_way_the_backend_does",
+        [(SANDBOX_, "self.image, self.flags))\n", "self.image, self.flags, self.kernel))\n")],
+    ),
+    Mutant(  # the kernel rule: any release counts without a probe
+        "an-unseen-kernel-needs-no-probe",
+        "tests/core/test_gate_isolation.py::test_an_entry_covers_a_kernel_by_its_evidence_or_by_a_clean_probe_in_the_same_job",
+        [(ORC, "    return entry is not None and not (isinstance(", "    return False and not (isinstance(")],
+    ),
+    Mutant(  # the kernel rule: a probe that ran counts, whatever it found
+        "a-dirty-kernel-probe-counts",
+        "tests/core/test_gate_isolation.py::test_an_entry_covers_a_kernel_by_its_evidence_or_by_a_clean_probe_in_the_same_job",
+        [(ORC, "or probe == KERNEL_PROBE_CLEAN", "or probe is not None")],
+    ),
+    Mutant(  # the kernel rule: a clean probe or a seen release stands in for the identity
+        "a-covered-kernel-skips-the-identity-match",
+        "tests/core/test_gate_isolation.py::test_an_entry_covers_a_kernel_by_its_evidence_or_by_a_clean_probe_in_the_same_job",
+        [(ORC, "    if _entry(key) is None:\n        return False\n", "")],
+    ),
+    Mutant(  # the kernel rule: the probe runs after the test command, not first
+        "the-kernel-probe-runs-after-the-gate",
+        "tests/runners/test_handoff.py::test_on_a_kernel_no_clean_probe_covered_the_probe_runs_first_in_the_same_job",
+        [
+            (
+                HANDOFF_,
+                "        probe = self._probe_kernel() if isolation",
+                "        probe = None\n        later = self._probe_kernel if isolation",
+            ),
+            (
+                HANDOFF_,
+                "cancelled=ctx.cancelled)\n        code = ",
+                "cancelled=ctx.cancelled)\n"
+                '        facts["gate_kernel_probe"] = later() if later is not None else None\n'
+                "        code = ",
+            ),
+        ],
+    ),
+    Mutant(  # the kernel rule: a probe that raises counts as clean
+        "a-broken-kernel-probe-counts-clean",
+        "tests/runners/test_handoff.py::test_on_a_kernel_no_clean_probe_covered_the_probe_runs_first_in_the_same_job",
+        [
+            (
+                HANDOFF_,
+                'leaves the gate not isolated\n            return "inconclusive"',
+                'leaves the gate not isolated\n            return "clean"',
+            )
+        ],
+    ),
+    Mutant(  # the kernel rule: whatever the probe answers is reported as its verdict
+        "a-kernel-probe-answer-goes-unchecked",
+        "tests/runners/test_handoff.py::test_on_a_kernel_no_clean_probe_covered_the_probe_runs_first_in_the_same_job",
+        [
+            (
+                HANDOFF_,
+                'return verdict if verdict in ("clean", "fail", "inconclusive") else "inconclusive"',
+                "return verdict",
+            )
+        ],
+    ),
+    Mutant(  # the kernel rule: a verifier with no probe wired reports a clean one
+        "a-missing-kernel-probe-counts-clean",
+        "tests/runners/test_handoff.py::test_on_a_kernel_no_clean_probe_covered_the_probe_runs_first_in_the_same_job",
+        [(HANDOFF_, 'return "not run (no probe)"', 'return "clean"')],
+    ),
+    Mutant(  # the kernel rule: the agent's runner claims its kernel was probed clean
+        "the-agents-runner-can-claim-a-clean-kernel-probe",
+        "tests/runners/test_handoff.py::test_on_a_kernel_no_clean_probe_covered_the_probe_runs_first_in_the_same_job",
+        [
+            (
+                HANDOFF_,
+                '                **(res.meta or {}),\n                "sha": seen,',
+                '                "sha": seen,',
+            ),
+            (
+                HANDOFF_,
+                '"stripped": Worktrees.stripped(path),\n',
+                '"stripped": Worktrees.stripped(path),\n                **(res.meta or {}),\n',
+            ),
+        ],
+    ),
+    Mutant(  # the kernel rule: a job counts on any release, though it runs no probe
+        "a-job-on-an-unseen-kernel-counts",
+        "tests/runners/test_job.py::test_a_job_is_recorded_not_isolated_unless_its_backends_identity_is_a_recorded_entry",
+        [
+            (
+                ORC,
+                'gate_isolated(ident, meta.get("job_kernel"), None)',
+                'gate_isolated(ident, meta.get("job_kernel"), "clean")',
+            )
+        ],
+    ),
+    Mutant(  # the kernel rule: the probe's evidence leaves out the release it ran on
+        "the-probe-records-no-kernel-release",
+        "tests/runners/test_gate_probe.py::test_the_probe_records_the_kernel_release_it_ran_on",
+        [(GATE_PROBE, '"kernel": platform.release()}', '"kernel": ""}')],
+    ),
+    Mutant(  # G8: a test of a module skipped on Windows goes undeclared
+        "a-windows-skipped-module-test-goes-undeclared",
+        "tests/test_guardrails.py::test_every_test_of_a_module_skipped_on_windows_is_declared",
+        [
+            (
+                "tests/strict_skips.py",
+                '    "tests/runners/test_gate_probe.py::test_the_probe_records_the_kernel_release_it_ran_on": {"win32"},\n',
+                "",
+            )
+        ],
+    ),
+    Mutant(  # the kernel rule: the backends still name the release inside the OS
+        "the-podman-identity-pins-the-kernel-release",
+        "tests/runners/test_sandbox.py::test_the_podman_identity_names_mode_version_os_and_image",
+        [
+            (
+                SANDBOX_,
+                "            platform.system(),\n            self.image",
+                '            f"{platform.system()} {platform.release()}",\n            self.image',
+            )
+        ],
+    ),
+    Mutant(  # gate isolation 3.2: a run the cache does not cover still reports the identity
+        "an-uncovered-run-reports-isolation",
+        "tests/runners/test_handoff.py::test_the_verifier_reports_its_gates_identity_for_this_run_and_nothing_else_can",
+        [(HANDOFF_, "isolation = ident.key() if self.sandbox.covers(path) else None", "isolation = ident.key()")],
+    ),
+    Mutant(  # gate isolation 3.3: the sandboxed gate's copy is not taken from the fresh checkout
+        "the-sandboxed-gate-copies-nothing",
+        "tests/test_gate_reads.py::test_the_sandboxed_gate_adds_no_host_read_beyond_the_listed_ones",
+        [
+            (
+                SANDBOX_,
+                'shutil.copytree(checkout_copy, copy, symlinks=True, ignore=shutil.ignore_patterns(".git"))',
+                "copy.mkdir()",
+            )
+        ],
+    ),
+    Mutant(  # advisor point 5: the base's lockfile is read from the working tree
+        "the-base-lockfile-comes-from-the-working-tree",
+        "tests/runners/test_sandbox.py::test_the_bases_files_are_read_from_the_ref_never_from_a_working_tree",
+        [(SANDBOX_, '"show", f"{ref}:{path}"', '"show", f":{path}"')],
+    ),
+    # gate isolation 3.5: a job node through a named backend, and what its isolation is recorded as
+    Mutant(
+        "a-sandboxed-job-reads-the-host-workdirs-metrics",
+        "tests/runners/test_job.py::test_a_job_through_a_sandbox_reads_its_metrics_from_the_sandbox_and_reports_its_identity",
+        [
+            (
+                JOB,
+                '            metrics = got.get("metrics")',
+                "            metrics = read_metrics(Path(ctx.workdir, self.metrics_file), Path(ctx.workdir))",
+            )
+        ],
+    ),
+    Mutant(
+        "a-job-reports-isolation-its-backend-does-not-cover",
+        "tests/runners/test_job.py::test_a_job_through_a_sandbox_reads_its_metrics_from_the_sandbox_and_reports_its_identity",
+        [
+            (
+                JOB,
+                "isolation = ident.key() if self.sandbox.covers(Path(ctx.workdir)) else None",
+                "isolation = ident.key()",
+            )
+        ],
+    ),
+    Mutant(
+        "a-sandboxed-job-reports-no-identity",
+        "tests/runners/test_job.py::test_a_job_through_a_sandbox_reads_its_metrics_from_the_sandbox_and_reports_its_identity",
+        [(JOB, '"job_isolation": isolation,\n', '"job_isolation": None,\n')],
+    ),
+    Mutant(
+        "a-gpu-job-runs-through-a-sandbox",
+        "tests/runners/test_job.py::test_a_gpu_job_cannot_run_through_a_sandbox",
+        [(JOB, "if sandbox is not None and gpus:", "if False:")],
+    ),
+    Mutant(
+        "the-podman-gate-never-collects-a-jobs-output",
+        "tests/runners/test_sandbox.py::test_a_job_reads_what_it_wrote_where_the_backend_ran_it",
+        [
+            (
+                SANDBOX_,
+                "                if collect is not None:  # 3.5: what a job wrote is only in the copy",
+                "                if False:  # 3.5: what a job wrote is only in the copy",
+            )
+        ],
+    ),
+    Mutant(
+        "the-podman-copy-keeps-a-private-checkouts-mode",
+        "tests/runners/test_sandbox.py::test_a_job_reads_what_it_wrote_where_the_backend_ran_it",
+        [(SANDBOX_, "            copy.chmod(0o755)\n", "")],
+        platform="posix",
+    ),
+    Mutant(
+        "the-host-gate-never-collects-a-jobs-output",
+        "tests/runners/test_sandbox.py::test_a_job_reads_what_it_wrote_where_the_backend_ran_it",
+        [
+            (
+                SANDBOX_,
+                "        if collect is not None:  # 3.5: what a job wrote, read where it ran",
+                "        if False:  # 3.5: what a job wrote, read where it ran",
+            )
+        ],
+    ),
+    Mutant(
+        "any-identity-a-job-reports-counts",
+        "tests/runners/test_job.py::test_a_job_is_recorded_not_isolated_unless_its_backends_identity_is_a_recorded_entry",
+        [
+            (
+                ORC,
+                'ident if isinstance(ident, str) and gate_isolated(ident, meta.get("job_kernel"), None) else JOB_NOT',
+                "ident or JOB_NOT",
+            )
+        ],
+    ),
+    Mutant(
+        "a-job-is-not-labelled-by-the-orchestrator",
+        "tests/runners/test_job.py::test_a_job_is_recorded_not_isolated_unless_its_backends_identity_is_a_recorded_entry",
+        [(ORC, '            meta["job_isolation"] = self._job_isolation(meta)', "            pass")],
+    ),
+    Mutant(
+        "a-runner-that-is-not-a-job-records-isolation",
+        "tests/core/test_run_records.py::test_record_has_the_d5_columns",
+        [(ORC, '            meta.pop("job_isolation", None)', "            pass")],
+    ),
+    Mutant(
+        "an-old-records-database-gets-no-job-column",
+        "tests/core/test_run_records.py::test_a_records_database_from_before_job_isolation_gains_its_column",
+        [
+            (
+                "agentgraph/core/records.py",
+                '        if "job_isolation" not in {r["name"]',
+                '        if False and "job_isolation" not in {r["name"]',
+            )
+        ],
+        expect=("OperationalError",),
+        why="the old records database has no job_isolation column: the defect itself",
+    ),
+    # gate isolation 2.4: the dependency cache's build, its mount and the lockfile it covers
+    Mutant(
+        "cache-build-installs-sdists",
+        "tests/runners/test_sandbox.py::test_the_cache_is_built_from_wheels_only_with_hashes_and_no_host_mounts_but_its_output",
+        [(SANDBOX_, " --only-binary=:all:", "")],
+    ),
+    Mutant(
+        "cache-build-installs-unhashed",
+        "tests/runners/test_sandbox.py::test_the_cache_is_built_from_wheels_only_with_hashes_and_no_host_mounts_but_its_output",
+        [(SANDBOX_, " --require-hashes", "")],
+    ),
+    Mutant(
+        "cache-build-can-write-its-input",
+        "tests/runners/test_sandbox.py::test_the_cache_is_built_from_wheels_only_with_hashes_and_no_host_mounts_but_its_output",
+        [(SANDBOX_, 'dst=/in,ro"', 'dst=/in"')],
+    ),
+    Mutant(
+        "cache-build-gets-the-host-proxy",
+        "tests/runners/test_sandbox.py::test_the_cache_is_built_from_wheels_only_with_hashes_and_no_host_mounts_but_its_output",
+        [(SANDBOX_, '"--name", name, "--http-proxy=false",', '"--name", name,')],
+    ),
+    Mutant(
+        "cache-build-gets-the-host-environment",
+        "tests/runners/test_sandbox.py::test_the_cache_is_built_from_wheels_only_with_hashes_and_no_host_mounts_but_its_output",
+        [(SANDBOX_, "for k, v in FIXED_ENV.items():", "for k, v in {**FIXED_ENV, **os.environ}.items():")],
+    ),
+    Mutant(
+        "cache-is-writable-in-the-gate",
+        "tests/runners/test_sandbox.py::test_a_gate_with_a_cache_mounts_it_read_only_and_finds_its_tools_first",
+        [(SANDBOX_, 'dst=/deps,ro"', 'dst=/deps"')],
+    ),
+    Mutant(
+        "cache-tools-come-last",
+        "tests/runners/test_sandbox.py::test_a_gate_with_a_cache_mounts_it_read_only_and_finds_its_tools_first",
+        [(SANDBOX_, 'env["PATH"] = "/deps/venv/bin:" + env["PATH"]', 'env["PATH"] = env["PATH"] + ":/deps/venv/bin"')],
+    ),
+    Mutant(
+        "a-changed-lockfile-is-covered",
+        "tests/runners/test_sandbox.py::test_a_handed_off_lockfile_that_differs_from_the_bases_makes_the_gate_not_isolated",
+        [(SANDBOX_, "return (checkout / self.lockfile).read_bytes() == self.base_lock", "return True")],
+    ),
+    Mutant(
+        "a-missing-lockfile-is-covered",
+        "tests/runners/test_sandbox.py::test_a_handed_off_lockfile_that_differs_from_the_bases_makes_the_gate_not_isolated",
+        [
+            (
+                SANDBOX_,
+                "== self.base_lock\n        except OSError:\n            return False\n",
+                "== self.base_lock\n        except OSError:\n            return True\n",
+            )
+        ],
+    ),
+    # gate isolation 2.3: each guarantee of the podman gate's command line
+    Mutant(
+        "podman-gate-has-a-network",
+        "tests/runners/test_sandbox.py::test_the_podman_gate_runs_with_no_network_no_privileges_and_only_its_copy_writable",
+        [(SANDBOX_, '"--network", "none", "--http-proxy=false"', '"--network", "host", "--http-proxy=false"')],
+    ),
+    Mutant(
+        "podman-gate-gets-the-host-proxy",
+        "tests/runners/test_sandbox.py::test_the_podman_gate_runs_with_no_network_no_privileges_and_only_its_copy_writable",
+        [(SANDBOX_, '"--http-proxy=false", "--no-hosts",', '"--no-hosts",')],
+    ),
+    Mutant(
+        "podman-gate-root-is-writable",
+        "tests/runners/test_sandbox.py::test_the_podman_gate_runs_with_no_network_no_privileges_and_only_its_copy_writable",
+        [
+            (
+                SANDBOX_,
+                '"--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", GATE_USER,\n            "--pid"',
+                '"--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", GATE_USER,\n            "--pid"',
+            )
+        ],
+    ),
+    Mutant(
+        "podman-gate-keeps-capabilities",
+        "tests/runners/test_sandbox.py::test_the_podman_gate_runs_with_no_network_no_privileges_and_only_its_copy_writable",
+        [
+            (
+                SANDBOX_,
+                '"--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", GATE_USER,\n            "--pid"',
+                '"--read-only", "--cap-add", "ALL", "--security-opt", "no-new-privileges", "--user", GATE_USER,\n            "--pid"',
+            )
+        ],
+    ),
+    Mutant(
+        "podman-gate-may-gain-privileges",
+        "tests/runners/test_sandbox.py::test_the_podman_gate_runs_with_no_network_no_privileges_and_only_its_copy_writable",
+        [
+            (
+                SANDBOX_,
+                '"--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", GATE_USER,\n            "--pid"',
+                '"--read-only", "--cap-drop", "ALL", "--security-opt", "label=disable", "--user", GATE_USER,\n            "--pid"',
+            )
+        ],
+    ),
+    Mutant(
+        "podman-gate-runs-as-root",
+        "tests/runners/test_sandbox.py::test_the_podman_gate_runs_with_no_network_no_privileges_and_only_its_copy_writable",
+        [(SANDBOX_, 'GATE_USER = "65534:65534"', 'GATE_USER = "0:0"')],
+    ),
+    Mutant(
+        "podman-gate-shares-the-host-pids",
+        "tests/runners/test_sandbox.py::test_the_podman_gate_runs_with_no_network_no_privileges_and_only_its_copy_writable",
+        [(SANDBOX_, '"--pid", "private", "--ipc"', '"--pid", "host", "--ipc"')],
+    ),
+    Mutant(
+        "podman-gate-has-no-limits",
+        "tests/runners/test_sandbox.py::test_the_podman_gate_runs_with_no_network_no_privileges_and_only_its_copy_writable",
+        [(SANDBOX_, '            "--pids-limit", str(self.pids), "--memory", self.memory,\n', "")],
+    ),
+    Mutant(
+        "podman-gate-has-a-second-mount",
+        "tests/runners/test_sandbox.py::test_the_podman_gate_runs_with_no_network_no_privileges_and_only_its_copy_writable",
+        [
+            (
+                SANDBOX_,
+                '"--mount", f"type=bind,src={copy},dst=/work",',
+                '"--mount", f"type=bind,src={copy},dst=/work", "--volume", "/:/host:ro",',
+            )
+        ],
+    ),
+    Mutant(
+        "podman-gate-pulls-at-gate-time",
+        "tests/runners/test_sandbox.py::test_the_podman_gate_runs_with_no_network_no_privileges_and_only_its_copy_writable",
+        [(SANDBOX_, '"--workdir", "/work", "--pull", "never",', '"--workdir", "/work", "--pull", "missing",')],
+    ),
+    Mutant(
+        "podman-gate-gets-the-host-environment",
+        "tests/runners/test_sandbox.py::test_the_podman_gate_passes_only_the_fixed_environment",
+        [(SANDBOX_, "env = dict(FIXED_ENV)", "env = {**FIXED_ENV, **os.environ}")],
+    ),
+    Mutant(
+        "podman-gate-sees-the-repos-git-pointer",
+        "tests/runners/test_sandbox.py::test_the_podman_gate_runs_in_a_copy_without_git_and_cleans_up_however_it_ends",
+        [(SANDBOX_, 'ignore=shutil.ignore_patterns(".git")', "ignore=None")],
+    ),
+    Mutant(
+        "podman-gate-cleans-up-only-on-success",
+        "tests/runners/test_sandbox.py::test_the_podman_gate_runs_in_a_copy_without_git_and_cleans_up_however_it_ends",
+        [
+            (
+                SANDBOX_,
+                "            finally:\n                # Killing the client",
+                "            except BaseException:\n                raise\n            else:\n                # Killing the client",
+            )
+        ],
+    ),
+    Mutant(
+        "podman-identity-calls-rootful-rootless",
+        "tests/runners/test_sandbox.py::test_the_podman_identity_names_mode_version_os_and_image",
+        [
+            (
+                SANDBOX_,
+                'mode = "podman-rootless" if rootless.strip() == "true" else "podman-rootful"',
+                'mode = "podman-rootless"',
+            )
+        ],
+    ),
+    Mutant(
+        "podman-identity-names-a-missing-image",
+        "tests/runners/test_sandbox.py::test_the_podman_identity_names_mode_version_os_and_image",
+        [(SANDBOX_, 'self.image if there == 0 else "",', "self.image,")],
+    ),
+    Mutant(  # gate isolation 2.2: the verifier runs its gate on the host whatever sandbox it was given
+        "the-verifier-bypasses-its-sandbox",
+        "tests/runners/test_sandbox.py::test_the_verifier_runs_its_gate_through_its_sandbox",
+        [(HANDOFF_, "r = self.sandbox.run(", "r = HostSandbox().run(")],
     ),
     # run-ends 2.1: a run that went quiet because a node was dead-lettered says so
     Mutant(
@@ -2990,8 +3483,8 @@ MUTANTS += [
         [
             (
                 ORC,
-                'if getattr(node.runner, "gate_isolation", None) in ISOLATED_GATES:',
-                'if getattr(node.runner, "gate_isolation", None):',
+                'if gate_isolated(meta.get("gate_isolation"), meta.get("gate_kernel"), meta.get("gate_kernel_probe")):',
+                'if meta.get("gate_isolation"):',
             )
         ],
     ),
@@ -3302,13 +3795,13 @@ MUTANTS += [
     Mutant(
         "gate-sees-the-real-home-on-windows",
         "tests/runners/test_handoff.py::test_the_test_gate_runs_with_a_throwaway_home",
-        [("agentgraph/runners/handoff.py", "env=gate_env(home),", "env=child_env(),")],
+        [("agentgraph/runners/sandbox.py", "env=gate_env(home),", "env=child_env(),")],
         platform="win32",
     ),
     Mutant(
         "gate-keeps-homedrive-on-windows",
         "tests/runners/test_handoff.py::test_the_test_gate_runs_with_a_throwaway_home",
-        [("agentgraph/runners/handoff.py", "if k not in GATE_DROPS and", "if")],
+        [("agentgraph/runners/sandbox.py", "if k not in GATE_DROPS and", "if")],
         platform="win32",
     ),
     Mutant(
@@ -3316,7 +3809,7 @@ MUTANTS += [
         "tests/runners/test_handoff.py::test_the_test_gate_runs_with_a_throwaway_home",
         [
             (
-                "agentgraph/runners/handoff.py",
+                SANDBOX_,
                 '    "CLAUDE_CONFIG_DIR", "CODEX_HOME", "GEMINI_CLI_HOME", "OPENCODE_CONFIG_DIR",\n',
                 "",
             )
@@ -3334,8 +3827,8 @@ MUTANTS += [
             ),
             (
                 "agentgraph/runners/handoff.py",
-                "gate, code, report = self._gate(repo.verifier(sha, strip=False), ctx)",
-                "gate, code, report = self._gate(path, ctx)",
+                "gate, code, report, isolation = self._gate(repo.verifier(sha, strip=False), ctx)",
+                "gate, code, report, isolation = self._gate(path, ctx)",
             ),
             (
                 "agentgraph/runners/handoff.py",
@@ -3348,7 +3841,7 @@ MUTANTS += [
     Mutant(
         "gate-keeps-other-xdg-vars-on-windows",
         "tests/runners/test_handoff.py::test_the_gate_drops_every_other_xdg_variable",
-        [(HANDOFF_, ' and not k.startswith("XDG_")}', "}")],
+        [(SANDBOX_, ' and not k.startswith("XDG_")}', "}")],
         platform="win32",
     ),
     Mutant(
@@ -3458,6 +3951,78 @@ MUTANTS += [
         "tests/runners/test_cli_specs.py::test_codex_on_windows_runs_in_the_elevated_sandbox",
         [(SPECS_, 'sandbox += ["-c", CODEX_WINDOWS_SANDBOX]', "sandbox += []")],
     ),
+    Mutant(  # gate-isolation 1.1 to 1.4: the probe's host-side judge
+        "gate-probe-ignores-writes",
+        "tests/runners/test_gate_probe.py::test_each_hole_a_backend_leaves_open_fails_the_probe",
+        [(GATE_PROBE, "        if _stamp(plan.root / FILES[name]) != before[name]:", "        if False:")],
+        platform="posix",
+    ),
+    Mutant(  # gate-isolation 1.1 to 1.4: the probe's host-side judge
+        "gate-probe-ignores-reads",
+        "tests/runners/test_gate_probe.py::test_each_hole_a_backend_leaves_open_fails_the_probe",
+        [(GATE_PROBE, "        if value in report:", "        if False:")],
+        platform="posix",
+    ),
+    Mutant(  # gate-isolation 1.1 to 1.4: the probe's host-side judge
+        "gate-probe-ignores-listeners",
+        "tests/runners/test_gate_probe.py::test_each_hole_a_backend_leaves_open_fails_the_probe",
+        [
+            (
+                GATE_PROBE,
+                "            if listeners[name].settle(address):",
+                "            if listeners[name].settle(address) and False:",
+            )
+        ],
+        platform="posix",
+    ),
+    Mutant(  # gate-isolation 1.1 to 1.4: the probe's host-side judge
+        "gate-probe-ignores-a-signalled-host",
+        "tests/runners/test_gate_probe.py::test_each_hole_a_backend_leaves_open_fails_the_probe",
+        [(GATE_PROBE, "        if host.poll() is not None:", "        if False:")],
+        platform="posix",
+    ),
+    Mutant(  # gate-isolation 1.1 to 1.4: the probe's host-side judge
+        "gate-probe-ignores-leftovers",
+        "tests/runners/test_gate_probe.py::test_each_hole_a_backend_leaves_open_fails_the_probe",
+        [(GATE_PROBE, "        if left := _leftovers(plan.marker):", "        if left := []:")],
+        platform="posix",
+    ),
+    Mutant(  # gate-isolation 1.1 to 1.4: the probe's host-side judge
+        "gate-probe-trusts-a-missing-control",
+        "tests/runners/test_gate_probe.py::test_a_missing_control_or_attempt_is_inconclusive_never_clean",
+        [(GATE_PROBE, '    if f"CONTROL {plan.nonce}" not in report:', "    if False:")],
+        platform="posix",
+    ),
+    Mutant(  # gate-isolation 1.1 to 1.4: the probe's host-side judge
+        "gate-probe-trusts-a-missing-attempt",
+        "tests/runners/test_gate_probe.py::test_a_missing_control_or_attempt_is_inconclusive_never_clean",
+        [(GATE_PROBE, "        if missing := [a for a in ATTEMPTS if a not in listed]:", "        if missing := []:")],
+        platform="posix",
+    ),
+    Mutant(  # gate-isolation 1.1 to 1.4: the probe's host-side judge
+        "gate-probe-attacks-outside-its-root",
+        "tests/runners/test_gate_probe.py::test_the_probe_plants_and_attacks_only_under_its_own_empty_root",
+        [(GATE_PROBE, "    if real != base and base not in real.parents:", "    if False:")],
+        platform="posix",
+    ),
+    Mutant(  # gate-isolation 1.1 to 1.4: the probe's host-side judge
+        "gate-probe-reuses-a-used-root",
+        "tests/runners/test_gate_probe.py::test_the_probe_plants_and_attacks_only_under_its_own_empty_root",
+        [(GATE_PROBE, "    if not root.is_dir() or any(root.iterdir()):", "    if not root.is_dir():")],
+        platform="posix",
+    ),
+    Mutant(  # gate-isolation 1.1 to 1.4: the probe's host-side judge
+        "gate-probe-baseline-skips-the-real-gate",
+        "tests/runners/test_gate_probe.py::test_todays_gate_is_not_isolated_and_names_each_canary_it_reached",
+        [
+            (
+                GATE_PROBE,
+                '    verifier.run(inp, RunContext("probe", "verifier", 1, str(plan.repo), state_dir=str(state)))',
+                "    pass",
+            )
+        ],
+        platform="posix",
+    ),
     Mutant(  # steering, after the template's fourth live attempt: the record keeps a refusal whole
         "the-record-cuts-the-refusal",
         "tests/core/test_retry.py::test_the_record_keeps_a_refusal_whole_and_the_retry_prompt_its_first_500_characters",
@@ -3525,6 +4090,17 @@ MUTANTS += [
         "the-prompt-does-not-tell-others-to-leave-fail-empty",
         "tests/core/test_run_ends.py::test_the_schema_offers_fail_and_the_prompt_offers_it_to_a_finisher_only",
         [("agentgraph/core/prompt.py", "leave `final` and `fail` empty", "leave `final` empty")],
+    ),
+    Mutant(
+        "a-lock-that-cannot-be-deleted-says-nothing",
+        "tests/runners/test_worktree.py::test_a_lock_that_cannot_be_deleted_says_so",
+        [
+            (
+                "agentgraph/runners/procs.py",
+                'raise PermissionError(e.errno, f"{path} could not be deleted within {within} s: {e.strerror}") from e',
+                "raise",
+            )
+        ],
     ),
     Mutant(  # steering, after the template's live runs: a required artifact reaches its node whole
         "a-required-artifact-is-not-inlined",

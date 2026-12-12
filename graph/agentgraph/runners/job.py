@@ -34,6 +34,7 @@ from agentgraph.core.types import AgentInput, BudgetExceeded, RunContext, Runner
 
 from .env import child_env, redact
 from .procs import DEFAULT_CAP, ProcessTree, ProcResult, pid_alive, remove_file, run_tree
+from .sandbox import GateSandbox
 
 _SAFE = re.compile(r"[^A-Za-z0-9._-]")
 
@@ -350,6 +351,9 @@ class JobRunner:
     # Codex round 8, row 5: its command runs in a directory an implementer may have written (`python
     # train.py`), so it runs agent-written code as you and needs the full opt-in, like a test gate.
     runs_agent_code = True
+    # Gate isolation 3.5: the orchestrator records what a job's isolation counts as, from the identity the
+    # job reports; it stays True above whatever the backend, as no backend is a recorded entry yet.
+    reports_job_isolation = True
 
     def __init__(
         self,
@@ -363,12 +367,16 @@ class JobRunner:
         cap: int = DEFAULT_CAP,
         poll: float = 0.2,
         clock: Callable[[], float] = time.monotonic,
+        sandbox: GateSandbox | None = None,
     ):
         self.command, self.next_agent, self.gpus = list(command), next_agent, gpus
         self.clock = clock  # what GPU-hours and the charge interval are read from; a test scripts it
         self.timeout, self.metrics_file, self.cap, self.poll = timeout, metrics_file, cap, poll
         self.backend = backend or LocalBackend()
-        self.name = f"job:{self.backend.name}"
+        if sandbox is not None and gpus:  # the first backend passes no device through (design, jobs)
+            raise ValueError("a GPU job cannot run through a sandbox: no backend passes a GPU through yet")
+        self.sandbox = sandbox  # 3.5: the job runs through it, in its copy, as a gate does
+        self.name = f"job:{type(sandbox).__name__ if sandbox is not None else self.backend.name}"
 
     def run(self, inp: AgentInput, ctx: RunContext) -> RunResult:
         if not ctx.workdir:
@@ -415,20 +423,42 @@ class JobRunner:
                 )
             )
 
+        isolation: str | None = None
+        kernel: str | None = None
+        got: dict[str, object] = {}
+
+        def collect(where: Path) -> None:  # 3.5: the metrics the job wrote where it ran, read before the copy goes
+            got["metrics"] = read_metrics(Path(where, self.metrics_file), where)
+
         def spent() -> BudgetExceeded:
             return BudgetExceeded(f"job killed at {charged[0]:.3f} GPU-hours: the run's GPU-hours budget is used up")
 
         try:
             try:
-                res = self.backend.run(
-                    self.command,
-                    cwd=ctx.workdir,
-                    env=ctx.env if ctx.env is not None else child_env(),
-                    timeout=self.timeout,
-                    cancelled=stop,
-                    cap=self.cap,
-                    on_start=record,
-                )
+                if self.sandbox is not None:
+                    # 3.5: the identity is read for this run, and none is reported when the backend does not cover
+                    # the workdir. No orphan record: the backend owns its process (a gap, notes).
+                    ident = self.sandbox.identity()
+                    isolation = ident.key() if self.sandbox.covers(Path(ctx.workdir)) else None
+                    kernel = ident.kernel  # evidence beside the identity (the kernel rule); a job runs no probe
+                    res = self.sandbox.run(
+                        self.command,
+                        Path(ctx.workdir),
+                        timeout=self.timeout,
+                        cap=self.cap,
+                        cancelled=stop,
+                        collect=collect,
+                    )
+                else:
+                    res = self.backend.run(
+                        self.command,
+                        cwd=ctx.workdir,
+                        env=ctx.env if ctx.env is not None else child_env(),
+                        timeout=self.timeout,
+                        cancelled=stop,
+                        cap=self.cap,
+                        on_start=record,
+                    )
             finally:
                 try:
                     remove_file(rec_path)
@@ -443,7 +473,13 @@ class JobRunner:
                 raise spent() from exc
             raise
         used = charged[0] if self.gpus else 0.0
-        meta = {"vendor": self.vendor, "model": None, "gpu_hours": round(used, 6)}
+        meta = {
+            "vendor": self.vendor,
+            "model": None,
+            "gpu_hours": round(used, 6),
+            "job_isolation": isolation,
+            "job_kernel": kernel,
+        }
         if over["budget"]:
             raise spent()
         if res.cancelled:
@@ -455,7 +491,10 @@ class JobRunner:
         if res.returncode != 0:
             tail = res.stderr[-2000:]
             raise RunnerError(f"job exited {res.returncode}: {redact(tail)}")
-        metrics = read_metrics(Path(ctx.workdir, self.metrics_file), Path(ctx.workdir))
+        if self.sandbox is not None:
+            metrics = got.get("metrics")
+        else:
+            metrics = read_metrics(Path(ctx.workdir, self.metrics_file), Path(ctx.workdir))
         report = {
             "exit_code": 0,
             "metrics": metrics,
