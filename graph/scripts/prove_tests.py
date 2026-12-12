@@ -2156,6 +2156,17 @@ MUTANTS += [
             )
         ],
     ),
+    Mutant(  # codex's whole-PR read of PR 5, row 2.1: the audit sees no path given to a child
+        "the-gate-audit-skips-a-childs-path-arguments",
+        "tests/test_gate_reads.py::test_a_path_given_to_a_child_is_found_in_either_form_of_a_process_event",
+        [
+            (
+                "tests/test_gate_reads.py",
+                "        for word in argv[1:]:  # every argument that names a path",
+                "        for word in []:  # every argument that names a path",
+            )
+        ],
+    ),
     Mutant(  # codex's whole-PR read of PR 5, row 1.3: Windows checks by name and then changes by name
         "windows-read-only-changed-by-name",
         "tests/runners/test_worktree.py::test_a_windows_file_swapped_mid_walk_is_never_changed_through_it",

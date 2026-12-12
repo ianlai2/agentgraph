@@ -19,7 +19,9 @@ the verifier as untrusted data with the exit code observed by agentgraph.
 
 from __future__ import annotations
 
+import ntpath
 import os
+import posixpath
 import shlex
 import subprocess
 import sys
@@ -53,9 +55,16 @@ def _argv(args) -> list[str]:
 def _paths(event: str, args: tuple) -> list[str]:
     if event == "subprocess.Popen":  # executable, args, cwd, env
         argv = _argv(args[1])
-        out = [str(args[2])] if args[2] else [os.getcwd()]
+        cwd = os.fsdecode(args[2]) if args[2] else os.getcwd()
+        out = [cwd]
         out += [argv[i + 1] for i, a in enumerate(argv[:-1]) if a == "-C"]  # git -C <path>
-        return out
+        for word in argv[1:]:  # every argument that names a path: a script, a data file (row 2.1)
+            for a in {word, word.partition("=")[2]} - {""}:
+                if posixpath.isabs(a) or ntpath.isabs(a):
+                    out.append(a)
+                elif os.path.exists(os.path.join(cwd, a)):
+                    out.append(os.path.join(cwd, a))
+        return list(dict.fromkeys(out))
     target = args[0] if args else None
     return [os.fsdecode(target)] if isinstance(target, (str, bytes, os.PathLike)) else []
 
@@ -299,6 +308,21 @@ def test_the_listing_fails_on_a_gate_that_runs_in_the_implementers_worktree(repo
     log, workdir = _handoff_run(repo, tmp_path)
     found = problems(log, writable_roots(workdir))
     assert any(p.startswith("subprocess.Popen") for p in found), found
+
+
+def test_a_path_given_to_a_child_is_found_in_either_form_of_a_process_event(tmp_path):
+    """Codex's whole-PR read of PR 5, row 2.1: only a child's working directory and `git -C` were recorded, so
+    `python /implementer/worktree/scorer.py` started from a trusted directory was never seen. Every argument
+    that names a path is recorded: an absolute one, the value of `--opt=path`, and a relative one that exists
+    from the child's working directory, in either form of the event."""
+    (tmp_path / "scorer.py").write_text("")
+    posix = ("py", ["py", "/w/impl/scorer.py", "--data=/w/impl/d.csv", "-m", "pytest"], "/trusted", None)
+    windows = ("py", 'py "C:\\w x\\impl\\scorer.py" -q', "C:\\trusted", None)
+    relative = ("py", ["py", "scorer.py", "not-a-file"], str(tmp_path), None)
+    assert {"/w/impl/scorer.py", "/w/impl/d.csv"} <= set(_paths("subprocess.Popen", posix))
+    assert "C:\\w x\\impl\\scorer.py" in _paths("subprocess.Popen", windows)
+    got = _paths("subprocess.Popen", relative)
+    assert str(tmp_path / "scorer.py") in got and not any(p.endswith("not-a-file") for p in got)
 
 
 def test_a_git_path_is_found_in_either_form_of_a_process_event():
