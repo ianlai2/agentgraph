@@ -2163,6 +2163,17 @@ MUTANTS += [
             )
         ],
     ),
+    Mutant(  # codex's whole-PR read of PR 5, row 2.5: a timed wait called by a bare name is not counted
+        "a-timed-wait-by-another-name-is-not-counted",
+        "tests/test_guardrails.py::test_the_wait_budget_fails_on_the_original_flaky_test_and_every_bypass",
+        [
+            (
+                "tests/test_guardrails.py",
+                "            elif what in _TIMED_FUNCS:  # by any name",
+                "            elif False:  # by any name",
+            )
+        ],
+    ),
     Mutant(  # codex's whole-PR read of PR 5, row 1.7: a job's metrics reach the next agent unlabelled
         "a-jobs-metrics-reach-the-next-agent-unlabelled",
         "tests/runners/test_job.py::test_successful_job_reports_metrics",
