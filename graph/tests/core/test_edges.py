@@ -32,7 +32,7 @@ def test_non_finisher_cannot_finish(make_orc):
 
 def test_finisher_can_finish(make_orc):
     orc = make_orc([Node("a", FnRunner(lambda i, c: act(final="ok")), "", can_finish=True)])
-    assert drive(orc, "g", "a")["status"] == "done"
+    assert drive(orc, "g", "a")["status"] == "ungated"
 
 
 def test_unknown_edge_rejected_at_load(tmp_path):

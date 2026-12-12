@@ -42,6 +42,11 @@ MUTANTS = {
         "      - name: checks (slow tests)\n        run: graph/scripts/check.sh\n",
         "      - name: checks (slow tests)\n        run: \"graph/scripts/check.sh\"\n",
     ),
+    # codex's whole-PR read of PR 5, row 3.4: an action that may check something is named, so it is counted
+    "an unnamed `uses:` step that is not a set-up action": (
+        "      - name: checks (slow tests)\n        run: graph/scripts/check.sh\n",
+        "      - name: checks (slow tests)\n        run: graph/scripts/check.sh\n      - uses: github/codeql-action/analyze@v3\n",
+    ),
     "a run step names GRAPH_LIST_TESTS": (
         "      - name: checks (slow tests)\n        run: graph/scripts/check.sh\n",
         "      - name: checks (slow tests)\n        run: |\n          export GRAPH_LIST_TESTS=1\n          graph/scripts/check.sh\n",

@@ -28,6 +28,10 @@ EXPECTED: dict[str, set[str]] = {
     "tests/runners/test_worktree.py::test_a_forked_child_leaving_the_lock_never_frees_its_holders_lock": {"win32"},
     # symlinks need privileges on Windows
     "tests/runners/test_worktree.py::test_a_file_swapped_for_a_link_mid_walk_is_never_changed_through_it": {"win32"},
+    "tests/runners/test_worktree.py::test_a_windows_file_swapped_mid_walk_is_never_changed_through_it": {
+        "linux",
+        "darwin",
+    },
     "tests/runners/test_handoff.py::test_the_handoff_refuses_a_git_symlink": {"win32"},
     "tests/runners/test_job.py::test_metrics_are_capped_redacted_and_read_only_from_a_regular_file": {"win32"},
     "tests/runners/test_job.py::test_metrics_are_never_read_through_a_hard_link_or_a_link_swapped_in_after_the_check": {

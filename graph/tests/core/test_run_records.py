@@ -77,7 +77,7 @@ def test_invalid_output_is_classified_and_retried(make_orc):
     outs = iter(["not an action", act(final="ok")])
     orc = make_orc([Node("a", FnRunner(lambda i, c: next(outs)), "", can_finish=True)])
     row = drive(orc, "g", "a")
-    assert row["status"] == "done"
+    assert row["status"] == "ungated"
     assert [r["outcome"] for r in records(orc, row["id"])] == ["invalid_action", "ok"]
 
 
@@ -120,7 +120,7 @@ def test_a_call_in_flight_at_shutdown_is_still_recorded(make_orc):
         [Node("lead", FnRunner(lead), "L", ["slow", "lead"], can_finish=True), Node("slow", FnRunner(slow), "S", [])]
     )
     row = drive(orc, "g", "lead", timeout=10)
-    assert row["status"] == "done"
+    assert row["status"] == "ungated"
     recs = records(orc, row["id"])
     assert len(recs) == row["calls"] == 3
     assert sorted(r["outcome"] for r in recs if r["agent"] == "slow") == ["cancelled"]
@@ -165,7 +165,10 @@ def test_a_stop_during_call_cleanup_still_records_the_call(tmp_path):
 
     row, n = asyncio.run(go())
     assert row["calls"] == n == 1
-    assert (row["status"], row["result"]) == ("done", "ok")  # the applied action's final is not lost
+    assert (row["status"], row["result"]) == (
+        "ungated",
+        "[inconclusive: no verifier in the graph] ok",
+    )  # the applied action's final is not lost
 
 
 def test_a_runners_exception_text_is_redacted_before_it_is_stored(make_orc):

@@ -18,6 +18,7 @@ import argparse
 import json
 import math
 import os
+import platform
 import shutil
 import subprocess
 import sys
@@ -70,6 +71,9 @@ class Mutant:
     # as expected; a name, import, syntax or attribute error never is (NEVER_EXPECTED).
     expect: tuple[str, ...] = ()
     why: str = ""  # why each expected type is the defect's own symptom (shown in the harness sweep's list)
+    # Why this kill must follow a real wait running out (a real process's own time), when it does: a stated
+    # limit, named in the PR body. Without it a kill whose call sat idle past IDLE_LIMIT does not count.
+    waits: str = ""
 
 
 MUTANTS = [
@@ -286,7 +290,14 @@ MUTANTS = [
     Mutant(
         "notify-misses-an-inconclusive-run",
         "tests/test_notify.py::test_every_way_a_run_ends_is_published",
-        [(NOTIFY, "(last_evt, mx, HUMAN, *RUN_ENDS),", "(last_evt, mx, HUMAN, *RUN_ENDS[:3]),")],
+        [  # codex's whole-PR read of PR 5, row 1.6: placeholders and values both lose it, so the query still runs
+            (NOTIFY, "'?' * len(RUN_ENDS)", "'?' * (len(RUN_ENDS) - 1)"),
+            (
+                NOTIFY,
+                "(last_evt, mx, HUMAN, *RUN_ENDS),",
+                "(last_evt, mx, HUMAN, *(s for s in RUN_ENDS if s != 'inconclusive')),",
+            ),
+        ],
     ),
     Mutant(
         "the-console-has-no-inconclusive-style",
@@ -334,6 +345,7 @@ MUTANTS += [
         "tests/runners/test_procs.py::test_timeout_kills_the_tree",
         [(PROCS, 'kwargs["start_new_session"] = True', 'kwargs["start_new_session"] = False')],
         platform="posix",
+        waits="a grandchild left alive is seen only by waiting for it to die (wait_gone's 5 s)",
     ),
     Mutant(
         "no-job-object",
@@ -343,6 +355,7 @@ MUTANTS += [
             (PROCS, "                self.job.terminate()", "                pass"),
         ],
         platform="win32",
+        waits="a grandchild left alive is seen only by waiting for it to die (wait_gone's 5 s)",
     ),
     Mutant(
         "no-output-cap",
@@ -488,12 +501,14 @@ MUTANTS += [
         "serve-without-workers",
         "tests/cli/test_serve.py::test_serve_runs_workers_console_and_stops_cleanly",
         [(CLI, "    orc.start()\n", "")],
+        waits="a real `graph serve` process: a run nobody works is seen only by its not ending",
     ),
     Mutant(
         "serve-ignores-sigint",
         "tests/cli/test_serve.py::test_serve_runs_workers_console_and_stops_cleanly",
         [(CLI, "add_signal_handler(sig, stop.set)", "add_signal_handler(sig, lambda: None)")],
         platform="posix",
+        waits="a real `graph serve` process: one that ignores the signal is seen only by its not stopping",
     ),
     Mutant(
         "console-reads-without-token",
@@ -550,6 +565,7 @@ MUTANTS += [
         "verify-drives-past-a-question",
         "tests/test_verify_graph.py::test_a_question_for_the_human_stops_the_drive_unanswered",
         [(VERIFY, "            if asks:\n                break", "            if False:\n                break")],
+        waits="a real verify-graph run in its own process, driven until its --timeout",
     ),
     Mutant(
         "verify-ignores-failing-tests",
@@ -648,6 +664,7 @@ MUTANTS += [
         "toy-graph-without-handoff",
         "tests/runners/test_toy_graph.py::test_rehearsal_of_the_real_run",
         [(TOY, 'ImplementerHandoff(make("implementer", "edit"), change)', 'make("implementer", "edit")')],
+        waits="a real verify-graph run in its own process, which ends only when the run goes quiet",
     ),
     # C23 graph-topology: a node's input is a precondition checked in code, never retried.
     Mutant(
@@ -741,10 +758,11 @@ MUTANTS += [
             )
         ],
         platform="posix",  # the dogfood tests skip on Windows (the gate runs through sh)
+        waits="a real verify-graph run in its own process, which ends only when the run goes quiet",
     ),
     Mutant(
         "readme-example-drops-the-result",
-        "tests/test_readme_graph.py::test_readme_example_runs_and_ends_done",
+        "tests/test_readme_graph.py::test_readme_example_runs_to_its_end_ungated",
         [("README.md", 'print(result["status"], result["result"])', 'print(result["status"])')],
     ),
     Mutant(
@@ -1114,7 +1132,18 @@ MUTANTS += [
     Mutant(
         "every-graph-needs-a-verdict",
         "tests/core/test_final_gate.py::test_a_graph_without_a_verifier_finishes_freely",
-        [(ORC, """        if not verifiers:\n            return "", None\n""", "")],
+        [(ORC, """        if not verifiers:\n            return "", NO_VERIFIER\n""", "")],
+    ),
+    Mutant(  # codex's whole-PR read of PR 5, row 1.2: a graph with no verifier ends done
+        "a-graph-with-no-verifier-ends-done",
+        "tests/core/test_gate_isolation.py::test_a_graph_without_a_verifier_ends_ungated_never_done",
+        [
+            (
+                ORC,
+                """        if not verifiers:\n            return "", NO_VERIFIER\n""",
+                """        if not verifiers:\n            return "", None\n""",
+            )
+        ],
     ),
     Mutant(
         "budget-checked-only-after-success",
@@ -1649,6 +1678,17 @@ MUTANTS += [
         "tests/runners/test_procs.py::test_output_over_the_limit_written_between_polls_is_still_caught",
         [("agentgraph/runners/procs.py", "overflowed = overflowed or written > max_output", "overflowed = overflowed")],
     ),
+    Mutant(  # item E's seam: by default the renewal is awaited with no deadline at all
+        "the-default-renewal-deadline-is-none",
+        "tests/core/test_leases.py::test_a_renewals_deadline_is_asyncios_unless_a_test_scripts_it",
+        [
+            (
+                "agentgraph/core/types.py",
+                "Awaitable[Any]] = asyncio.wait_for\n",
+                "Awaitable[Any]] = lambda renewal, timeout: renewal\n",
+            )
+        ],
+    ),
     Mutant(  # item E: a renewal awaited however long it takes
         "a-renewal-has-no-deadline",
         "tests/core/test_leases.py::test_a_renewal_that_never_returns_cancels_the_runner_when_the_lease_runs_out",
@@ -1693,8 +1733,8 @@ MUTANTS += [
         [
             (
                 "agentgraph/runners/worktree.py",
-                "            if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:  # a link, or a file",
-                "            if False:  # a link, or a file",
+                "        if attrs & (0x400 | 0x10) or links != 1:  # a reparse point or a folder",
+                "        if False:  # a reparse point or a folder",
             )
         ],
         platform="win32",
@@ -1993,8 +2033,8 @@ MUTANTS += [
         [
             (
                 ORC,
-                '            if meta.get("gate_result") == "pass":',
-                '            if meta.get("gate_result") in ("pass", GATE_PROBE_FAILED):',
+                'if meta.get("gate_result") in PASSING:  # what it counts as',
+                'if meta.get("gate_result") in (*PASSING, GATE_PROBE_FAILED):  # what it counts as',
             )
         ],
     ),
@@ -3009,14 +3049,182 @@ MUTANTS += [
             )
         ],
     ),
+    Mutant(  # F72: a survivor keeps nothing of its run
+        "a-survivor-leaves-no-evidence",
+        "tests/test_prove_tests.py::test_a_mutant_not_killed_leaves_its_targets_output_and_exit_status",
+        [
+            (
+                "scripts/prove_tests.py",
+                '            return Result(m.name, "survived", f"{m.test} still passes", log=log)\n',
+                '            return Result(m.name, "survived", f"{m.test} still passes")\n',
+            )
+        ],
+    ),
+    Mutant(  # PR 3's codex review, row 10: a generated file the scope check cannot read is skipped
+        "the-scope-check-skips-a-file-it-cannot-read",
+        "tests/runners/test_containment.py::test_a_file_given_to_a_cli_that_the_scope_check_cannot_read_fails_it",
+        [
+            (
+                "tests/runners/test_containment.py",
+                '            problems.append(f"{path}: a file given to the CLI that this check cannot read, so its rules go unchecked")',
+                "            continue",
+            )
+        ],
+    ),
+    Mutant(  # codex's whole-PR read of PR 5, row 2.2: the real-interpreter check's inline code can never print
+        "the-interpreter-check-sees-nothing-run",
+        "tests/runners/test_containment.py::test_the_real_interpreter_check_sees_inline_code_that_runs",
+        [
+            (
+                "tests/runners/test_containment.py",
+                """[sys.executable, *words, "-c", "print('inline-ran')"]""",
+                """[sys.executable, *words, "-c", "pass"]""",
+            )
+        ],
+    ),
+    Mutant(  # row 2.2: a word that names the script has no file, so the interpreter never reaches one
+        "the-interpreter-check-passes-a-run-that-reached-nothing",
+        "tests/runners/test_containment.py::test_an_accepted_python_rule_never_runs_inline_code_in_the_real_interpreter",
+        [
+            (
+                "tests/runners/test_containment.py",
+                '{"t.py", "mod.py", *(w for w in words if not w.startswith("-") and "=" not in w)}',
+                '{"t.py", "mod.py"}',
+            )
+        ],
+    ),
+    Mutant(  # codex's whole-PR read of PR 5, row 2.5: a timed wait called by a bare name is not counted
+        "a-timed-wait-by-another-name-is-not-counted",
+        "tests/test_guardrails.py::test_the_wait_budget_fails_on_the_original_flaky_test_and_every_bypass",
+        [
+            (
+                "tests/test_guardrails.py",
+                "            elif what in _TIMED_FUNCS:  # by any name",
+                "            elif False:  # by any name",
+            )
+        ],
+    ),
+    Mutant(  # codex's whole-PR read of PR 5, row 1.7: a job's metrics reach the next agent unlabelled
+        "a-jobs-metrics-reach-the-next-agent-unlabelled",
+        "tests/runners/test_job.py::test_successful_job_reports_metrics",
+        [
+            (
+                "agentgraph/runners/job.py",
+                '"content": f"{JOB_OUTPUT_LABEL}\\n{json.dumps(report)}"',
+                '"content": json.dumps(report)',
+            )
+        ],
+    ),
+    Mutant(  # codex's whole-PR read of PR 5, row 1.5: an entry type the ACL check does not model is read
+        "the-acl-check-reads-any-entry-type",
+        "tests/runners/test_codex_probe.py::test_the_acl_check_fails_on_output_it_cannot_read",
+        [
+            (
+                "scripts/codex_probe.py",
+                'ace.count(";") == 5 and ace.split(";")[0] in SDDL_ACE_TYPES',
+                'ace.count(";") == 5',
+            )
+        ],
+    ),
+    Mutant(  # codex's whole-PR read of PR 5, row 1.4: a runner names its own pass isolated
+        "a-runner-names-its-own-pass-isolated",
+        "tests/core/test_gate_isolation.py::test_a_runner_cannot_name_its_own_pass_isolated_or_dogfood",
+        [(ORC, 'if meta.get("gate_result") in PASSING:', 'if meta.get("gate_result") == "pass":')],
+    ),
+    Mutant(  # codex's whole-PR read of PR 5, row 2.1: the audit sees no path given to a child
+        "the-gate-audit-skips-a-childs-path-arguments",
+        "tests/test_gate_reads.py::test_a_path_given_to_a_child_is_found_in_either_form_of_a_process_event",
+        [
+            (
+                "tests/test_gate_reads.py",
+                "        for word in argv[1:]:  # every argument that names a path",
+                "        for word in []:  # every argument that names a path",
+            )
+        ],
+    ),
+    Mutant(  # codex's whole-PR read of PR 5, row 1.3: Windows checks by name and then changes by name
+        "windows-read-only-changed-by-name",
+        "tests/runners/test_worktree.py::test_a_windows_file_swapped_mid_walk_is_never_changed_through_it",
+        [
+            (
+                "agentgraph/runners/worktree.py",
+                "            _win_set_writable(Path(dirpath, name), writable)\n",
+                "            p = Path(dirpath, name)\n"
+                "            st = os.lstat(p)\n"
+                "            if stat.S_ISREG(st.st_mode) and st.st_nlink == 1:\n"
+                "                p.chmod(_mode(st.st_mode, writable))\n",
+            )
+        ],
+        platform="win32",  # the read-only attribute, on the Windows leg
+    ),
+    Mutant(  # audit, 1: a kill that follows a wait running out counts like any other
+        "a-kill-after-a-wait-runs-out-counts",
+        "tests/test_prove_tests.py::test_a_kill_that_follows_a_wait_running_out_does_not_count",
+        [
+            (
+                "scripts/prove_tests.py",
+                "            if idler > IDLE_LIMIT and idler > 4 * (slower - idler) and not m.waits:\n",
+                "            if False:\n",
+            )
+        ],
+    ),
+    Mutant(  # audit, 1: a kill that worked longer, so also sat longer on I/O and for a core, is refused
+        "a-kill-that-worked-longer-does-not-count",
+        "tests/test_prove_tests.py::test_a_kill_that_follows_a_wait_running_out_does_not_count",
+        [
+            (
+                "scripts/prove_tests.py",
+                "            if idler > IDLE_LIMIT and idler > 4 * (slower - idler) and not m.waits:\n",
+                "            if idler > IDLE_LIMIT and not m.waits:\n",
+            )
+        ],
+    ),
+    Mutant(  # audit, 1: a mutant that states why it must wait is refused all the same
+        "a-stated-wait-is-not-heard",
+        "tests/test_prove_tests.py::test_a_kill_that_follows_a_wait_running_out_does_not_count",
+        [
+            (
+                "scripts/prove_tests.py",
+                "            if idler > IDLE_LIMIT and idler > 4 * (slower - idler) and not m.waits:\n",
+                "            if idler > IDLE_LIMIT and idler > 4 * (slower - idler):\n",
+            )
+        ],
+    ),
+    Mutant(  # F72: a mutant that does not count keeps nothing of its run
+        "a-mutant-not-counted-leaves-no-evidence",
+        "tests/test_prove_tests.py::test_a_mutant_not_killed_leaves_its_targets_output_and_exit_status",
+        [
+            (
+                "scripts/prove_tests.py",
+                '        return Result(m.name, "not-caught", why, log=log)  # on every system: no leg only reports (steering)\n',
+                '        return Result(m.name, "not-caught", why)  # on every system: no leg only reports (steering)\n',
+            )
+        ],
+    ),
+    Mutant(  # F72: what a passing test printed is not kept, which was the cause not known at 18f9beb
+        "a-passing-tests-output-is-not-kept",
+        "tests/test_prove_tests.py::test_a_mutant_not_killed_leaves_its_targets_output_and_exit_status",
+        [
+            (
+                "scripts/prove_tests.py",
+                '    shown = ["-rA"] if everything else []  # F72: a passing test\'s captured output and log are printed too\n',
+                "    shown = []\n",
+            )
+        ],
+    ),
+    Mutant(  # F72: the exit status is not kept
+        "the-evidence-has-no-exit-status",
+        "tests/test_prove_tests.py::test_a_mutant_not_killed_leaves_its_targets_output_and_exit_status",
+        [("scripts/prove_tests.py", 'f"pytest exit status: {proc.returncode}\\n\\n--- stdout', 'f"\\n\\n--- stdout')],
+    ),
     Mutant(  # steering, after the harness sweep: no leg only reports
         "the-windows-leg-counts-what-it-should-not",
         "tests/test_prove_tests.py::test_every_leg_fails_the_run_on_a_mutant_that_does_not_count",
         [
             (
                 "scripts/prove_tests.py",
-                '        return Result(m.name, "not-caught", why)  # on every system: no leg only reports (steering)\n',
-                '        return Result(m.name, "killed" if sys.platform == "win32" else "not-caught", why)\n',
+                '        return Result(m.name, "not-caught", why, log=log)  # on every system: no leg only reports (steering)\n',
+                '        return Result(m.name, "killed" if sys.platform == "win32" else "not-caught", why, log=log)\n',
             )
         ],
     ),
@@ -3026,9 +3234,9 @@ MUTANTS += [
         [
             (
                 "scripts/prove_tests.py",
-                '            return Result(m.name, "error", f"{why}: {proc.stdout[-400:]}{proc.stderr[-400:]}")\n',
+                '            return Result(m.name, "error", f"{why}: {proc.stdout[-400:]}{proc.stderr[-400:]}", log=log)\n',
                 '            if sys.platform != "win32":\n'
-                '                return Result(m.name, "error", f"{why}: {proc.stdout[-400:]}{proc.stderr[-400:]}")\n',
+                '                return Result(m.name, "error", f"{why}: {proc.stdout[-400:]}{proc.stderr[-400:]}", log=log)\n',
             )
         ],
     ),
@@ -3163,7 +3371,7 @@ MUTANTS += [
     ),
     Mutant(
         "worktree-registry-unlocked",
-        "tests/runners/test_worktree.py::test_registry_writes_from_many_threads_are_not_lost",
+        "tests/runners/test_worktree.py::test_a_registry_write_made_while_another_holds_it_is_not_lost",
         [
             (
                 WT,
@@ -3883,7 +4091,12 @@ MUTANTS += [
     Mutant(
         "a-gate-not-isolated-counts-as-a-pass",
         "tests/core/test_gate_isolation.py::test_a_passing_gate_that_is_not_isolated_waits_for_the_human",
-        [(ORC, 'if meta.get("gate_result") == "pass":  # what it counts as', "if False:  # what it counts as")],
+        [(ORC, 'if meta.get("gate_result") in PASSING:  # what it counts as', "if False:  # what it counts as")],
+    ),
+    Mutant(
+        "a-runner-gets-more-than-the-gate-it-reported",
+        "tests/core/test_gate_isolation.py::test_a_runner_never_gets_more_than_the_gate_it_reported",
+        [(ORC, 'if proven and reported in ("pass", GATE_ISOLATED_PASS):', "if proven:")],
     ),
     Mutant(
         "a-named-isolation-proof-counts-unrecorded",
@@ -3891,8 +4104,8 @@ MUTANTS += [
         [
             (
                 ORC,
-                'if gate_isolated(meta.get("gate_isolation"), meta.get("gate_kernel"), meta.get("gate_kernel_probe")):',
-                'if meta.get("gate_isolation"):',
+                'proven = gate_isolated(meta.get("gate_isolation"), meta.get("gate_kernel"), meta.get("gate_kernel_probe"))',
+                'proven = bool(meta.get("gate_isolation"))',
             )
         ],
     ),
@@ -5341,6 +5554,34 @@ class Result:
     status: str  # killed | survived | not-caught | missing | error
     detail: str = ""
     seconds: float = 0.0  # wall time of the mutant's copy, edit and test run (the owner wants speed measured)
+    log: str = ""  # F72: for a mutant not killed, what its target's run printed and its exit status
+    slower: float = 0.0  # how much longer the failing call took than the same test's unchanged pass, in s
+    idler: float = 0.0  # how much longer it sat idle (wall time less CPU) than the unchanged pass, in s
+
+
+def _log(name: str, test: str, run: str, proc: subprocess.CompletedProcess[str], outcome: Path | None) -> str:
+    """F72: a mutant survived once in CI and never again, and no output was kept for its passing test, so
+    which path it took is not known. A mutant not killed now keeps its target's whole output (a passing
+    test's included), its exit status and what each test recorded; CI keeps these as an artifact."""
+    reports = _reports(outcome) if outcome is not None else None
+    return (
+        f"mutant: {name}\ntarget: {test}\nrun: {run}\nsystem: {sys.platform}, Python {platform.python_version()}\n"
+        f"pytest exit status: {proc.returncode}\n\n--- stdout ---\n{proc.stdout}\n--- stderr ---\n{proc.stderr}\n"
+        f"--- what each test recorded ---\n{json.dumps(reports, indent=1)}\n"
+    )
+
+
+def keep_evidence(evidence: Path | None, results: list[Result]) -> list[Path]:
+    """Write the log of every result that has one to `evidence`, one file per mutant; returns the files."""
+    kept = [r for r in results if r.log]
+    if evidence is None or not kept:
+        return []
+    evidence.mkdir(parents=True, exist_ok=True)
+    out = []
+    for r in kept:
+        (path := evidence / f"{r.name}.txt").write_text(r.log, encoding="utf-8")
+        out.append(path)
+    return out
 
 
 def _copy(src: Path) -> Path:
@@ -5353,6 +5594,13 @@ def _copy(src: Path) -> Path:
 # `pytest.fail` / `pytest.raises` failure, in the test's own call. A timeout, a set-up or teardown error and
 # any other exception do not, unless the mutant names that exception type as the expected symptom.
 COUNTS = ("assert", "fail")
+# Seconds a killing call may sit idle (wall time less CPU) beyond the same test's unchanged pass: half the
+# 10 s floor on a test's wait for an event, so a kill that only lands when such a wait runs out never counts
+# (audit, 1). Idle, not wall time: a slower machine adds CPU time to both runs, a wait only to the mutant's.
+# And only when idle is nearly all the extra time (over four times the extra CPU): a call that works longer also
+# sits longer in I/O and in the queue for a core (cold mailbox mutants: idle 0.3 of the extra CPU, 1.6 on two cores),
+# while waiting out a cap adds next to no CPU. A cap waited out by spinning on the CPU is not caught.
+IDLE_LIMIT = 5.0
 NEVER_EXPECTED = frozenset({"NameError", "UnboundLocalError", "ImportError", "ModuleNotFoundError", "SyntaxError"})
 NEVER_EXPECTED |= {"IndentationError", "AttributeError"}
 NEVER_EXPECTED |= {"TimeoutError"}  # a wait that ran out proves nothing about the state (round 18, row 5)
@@ -5394,6 +5642,20 @@ def _site(excinfo, root):
     return raised if seen in (None, raised) else f"{raised} (in the test at {seen})"
 
 
+def _cpu():
+    t = os.times()  # this process's threads and the children it reaped
+    return t.user + t.system + t.children_user + t.children_system
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_call(item):
+    # how long the call sat idle: its wall time less the CPU it and its children used (a wait, not work)
+    import time
+    wall, cpu = time.perf_counter(), _cpu()
+    yield
+    item._prove_idle = max(0.0, (time.perf_counter() - wall) - (_cpu() - cpu))
+
+
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_makereport(item, call):
     outcome = yield
@@ -5405,6 +5667,8 @@ def pytest_runtest_makereport(item, call):
             "kind": None if e is None or not rep.failed else _kind(e),
             "type": None if e is None or not rep.failed else type(e).__name__,
             "site": _site(call.excinfo, item.config.rootpath) if e is not None and rep.failed else None,
+            "seconds": round(rep.duration, 3),
+            "idle": round(getattr(item, "_prove_idle", 0.0), 3) if rep.when == "call" else 0.0,
         })
 
 
@@ -5422,7 +5686,7 @@ def _plugin_dir(root: Path) -> Path:
 
 
 def _pytest(
-    work: Path, *tests: str, examples: Path | None = None, outcome: Path | None = None
+    work: Path, *tests: str, examples: Path | None = None, outcome: Path | None = None, everything: bool = False
 ) -> subprocess.CompletedProcess[str]:
     env = {**os.environ, "PYTHONPATH": str(work), "PYTHONDONTWRITEBYTECODE": "1"}
     env.pop("AGENTGRAPH_EXAMPLE_DB", None)
@@ -5438,7 +5702,8 @@ def _pytest(
         env["PYTHONPATH"] = os.pathsep.join([str(work), str(_plugin_dir(work.parent))])
         env["PROVE_OUTCOME"] = str(outcome)
         plug = ["-p", PLUGIN]
-    cmd = [sys.executable, "-m", "pytest", "-x", "-q", "-p", "no:cacheprovider", *plug, "--timeout=60", *tests]
+    shown = ["-rA"] if everything else []  # F72: a passing test's captured output and log are printed too
+    cmd = [sys.executable, "-m", "pytest", "-x", "-q", "-p", "no:cacheprovider", *plug, *shown, "--timeout=60", *tests]
     try:
         return subprocess.run(cmd, cwd=work, env=env, capture_output=True, text=True, timeout=600)
     finally:
@@ -5513,25 +5778,40 @@ def _run_mutant(src: Path, m: Mutant, examples: Path | None) -> Result:
         # The target first runs unchanged, alone, in this same copy, and must pass there (the harness sweep:
         # a test that fails here for a reason of the copy's own would otherwise count as catching the mutant).
         unchanged = work.parent / "unchanged.json"
-        proc = _pytest(work, m.test, outcome=unchanged)
+        proc = _pytest(work, m.test, outcome=unchanged, everything=True)
         if proc.returncode != 0 or not _ran_clean(_reports(unchanged) or [], m.test):
             why = f"{m.test} does not pass unchanged in the mutant's copy (pytest exit {proc.returncode})"
-            return Result(m.name, "error", f"{why}: {proc.stdout[-400:]}{proc.stderr[-400:]}")
+            log = _log(m.name, m.test, "unchanged", proc, unchanged)
+            return Result(m.name, "error", f"{why}: {proc.stdout[-400:]}{proc.stderr[-400:]}", log=log)
         missing = _apply(work, m)
         if missing:
             return Result(m.name, "missing", missing)
         mutated = work.parent / "mutated.json"
-        proc = _pytest(work, m.test, examples=examples, outcome=mutated)
+        proc = _pytest(work, m.test, examples=examples, outcome=mutated, everything=True)
+        log = _log(m.name, m.test, "mutated", proc, mutated)
         if proc.returncode == 0:
-            return Result(m.name, "survived", f"{m.test} still passes")
+            return Result(m.name, "survived", f"{m.test} still passes", log=log)
         if proc.returncode not in (1,):
-            return Result(m.name, "error", f"pytest exit {proc.returncode}: {proc.stdout[-400:]}{proc.stderr[-400:]}")
+            tail = f"{proc.stdout[-400:]}{proc.stderr[-400:]}"
+            return Result(m.name, "error", f"pytest exit {proc.returncode}: {tail}", log=log)
         reports = _reports(mutated)
         why = caught(reports, m)
         if why is None:
             first = next(r for r in reports or [] if r["outcome"] == "failed")
-            return Result(m.name, "killed", f"{m.test} by {first['type']} at {first.get('site')}")
-        return Result(m.name, "not-caught", why)  # on every system: no leg only reports (steering)
+            before = {r["test"]: r for r in _reports(unchanged) or [] if r["when"] == "call"}
+            was = before.get(first["test"], {})
+            slower = first.get("seconds", 0.0) - was.get("seconds", 0.0)
+            idler = first.get("idle", 0.0) - was.get("idle", 0.0)
+            why = f"{m.test} by {first['type']} at {first.get('site')}"
+            if idler > IDLE_LIMIT and idler > 4 * (slower - idler) and not m.waits:
+                why += (
+                    f", only after sitting idle {idler:.1f} s longer than its unchanged pass (limit {IDLE_LIMIT:g} s),"
+                    f" against {slower - idler:.1f} s more work:"
+                    " a kill that follows a wait running out; make it fail on a state, or state why it must wait"
+                )
+                return Result(m.name, "not-caught", why, log=log, slower=slower, idler=idler)
+            return Result(m.name, "killed", why, slower=slower, idler=idler)
+        return Result(m.name, "not-caught", why, log=log)  # on every system: no leg only reports (steering)
     finally:
         shutil.rmtree(work.parent, ignore_errors=True)
 
@@ -5548,9 +5828,11 @@ def baseline(src: Path, mutants: list[Mutant]) -> Result:
         )
         if not probe.stdout.strip().startswith(str(work)):
             return Result("baseline", "error", f"copy does not import its own agentgraph: {probe.stdout}{probe.stderr}")
-        proc = _pytest(work, *sorted({m.test for m in mutants}))
+        tests = sorted({m.test for m in mutants})
+        proc = _pytest(work, *tests)
         if proc.returncode != 0:
-            return Result("baseline", "error", f"unmutated tests fail:\n{proc.stdout[-1500:]}")
+            log = _log("baseline", " ".join(tests), "unchanged, together", proc, None)
+            return Result("baseline", "error", f"unmutated tests fail:\n{proc.stdout[-1500:]}", log=log)
         return Result("baseline", "ok")
     finally:
         shutil.rmtree(work.parent, ignore_errors=True)
@@ -5577,10 +5859,11 @@ def longest_first(mutants: list[Mutant], times: dict[str, float]) -> list[Mutant
 
 
 def prove(
-    mutants: list[Mutant], src: Path = GRAPH, jobs: int = 4, cache: Path | None = None
+    mutants: list[Mutant], src: Path = GRAPH, jobs: int = 4, cache: Path | None = None, evidence: Path | None = None
 ) -> tuple[int, list[Result]]:
     """Run `mutants`; with a `cache` directory, in the order its recorded times give, each with its own
-    Hypothesis examples kept there, and the times of this run written back."""
+    Hypothesis examples kept there, and the times of this run written back; with an `evidence` directory,
+    the log of every mutant not killed written there (F72)."""
     times = _read_times(cache)
     if cache is not None:
         mutants = longest_first(mutants, times)
@@ -5591,6 +5874,7 @@ def prove(
     try:
         base = baseline(snap, mutants)
         if base.status != "ok":
+            keep_evidence(evidence, [base])
             return 2, [base]
         with ThreadPoolExecutor(max_workers=jobs) as pool:
             results = list(pool.map(lambda m: run_mutant(snap, m, examples), mutants))
@@ -5600,6 +5884,7 @@ def prove(
         cache.mkdir(parents=True, exist_ok=True)
         times.update({r.name: round(r.seconds, 1) for r in results})
         _times_file(cache).write_text(json.dumps(times, indent=0, sort_keys=True), encoding="utf-8")
+    keep_evidence(evidence, results)
     bad = [r for r in results if r.status != "killed"]
     return (1 if bad else 0), results
 
@@ -5651,6 +5936,12 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         help="keep each mutant's time (to run the longest first) and its Hypothesis examples here (CI caches it)",
     )
+    ap.add_argument(
+        "--evidence",
+        metavar="DIR",
+        type=Path,
+        help="write each mutant not killed here: its target's whole output and exit status (CI keeps it, F72)",
+    )
     args = ap.parse_args(argv)
     here = "win32" if sys.platform == "win32" else "posix"
     only = args.only
@@ -5661,12 +5952,14 @@ def main(argv: list[str] | None = None) -> int:
             print("no mutant of a changed file runs on this platform")
             return 0
     chosen = choose(MUTANTS, here, only, args.platform_only)
-    code, results = prove(chosen, GRAPH, args.jobs, args.cache)
+    code, results = prove(chosen, GRAPH, args.jobs, args.cache, args.evidence)
     for r in results:
         print(f"{r.status:9} {r.name:32} {r.detail}")
     counts = {s: sum(r.status == s for r in results) for s in ("killed", "survived", "not-caught", "missing", "error")}
     print(" ".join(f"{k}={v}" for k, v in counts.items()), f"of {len(chosen)} mutants")
     summarize(results)
+    if args.evidence is not None and (kept := [r.name for r in results if r.log]):
+        print(f"kept the output of each mutant not killed in {args.evidence}: {', '.join(kept)}")
     return code
 
 

@@ -45,7 +45,7 @@ def test_only_the_producer_may_write_a_reserved_artifact(make_orc):
         ]
     )
     row = drive(orc, "g", "c")
-    assert row["status"] == "done"
+    assert row["status"] == "ungated"
     recs = records(orc, row["id"])
     assert (recs[0]["agent"], recs[0]["outcome"]) == ("c", "invalid_action")
     assert "'handoff'" in recs[0]["detail"] and "'i'" in recs[0]["detail"]  # names the key and its producer
@@ -56,4 +56,4 @@ def test_a_key_nobody_produces_stays_open(make_orc):
     orc = make_orc(
         [Node("a", FnRunner(lambda inp, ctx: act(final="ok", artifacts={"notes": "x"})), "", can_finish=True)]
     )
-    assert drive(orc, "g", "a")["status"] == "done"
+    assert drive(orc, "g", "a")["status"] == "ungated"
