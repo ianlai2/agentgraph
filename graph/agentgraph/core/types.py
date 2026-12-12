@@ -235,3 +235,6 @@ class Limits:
     # How the heartbeat waits between renewals; injectable with `clock`, so a test decides when a renewal is
     # late instead of a loaded machine (C37, C77, C85)
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
+    # How the heartbeat bounds a renewal by what is left of the lease (item E); injectable with `clock`, so a
+    # test scripts whether the deadline passes before the renewal answers, with no real wait
+    deadline: Callable[[Awaitable[Any], float | None], Awaitable[Any]] = asyncio.wait_for
