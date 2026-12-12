@@ -81,14 +81,88 @@ def _set_writable(root: Path, writable: bool) -> None:
                 finally:
                     os.close(fd)
         return
-    for dirpath, dirnames, filenames in os.walk(root):  # Windows: no descriptor-based change (a gap line)
+    for dirpath, dirnames, filenames in os.walk(root):  # Windows: each file checked and changed by one handle
         dirnames[:] = [d for d in dirnames if d != ".git" and not _link_dir(Path(dirpath, d))]
         for name in filenames:
-            p = Path(dirpath, name)
-            st = os.lstat(p)
-            if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:  # a link, or a file with a name elsewhere:
-                continue  # changing it would change a file outside the checkout (checklist item 29)
-            p.chmod(_mode(st.st_mode, writable))
+            _win_set_writable(Path(dirpath, name), writable)
+
+
+def _k32():  # Windows only
+    import ctypes
+    from ctypes import wintypes
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)  # pyright: ignore[reportAttributeAccessIssue]
+    k32.CreateFileW.restype = wintypes.HANDLE
+    k32.CreateFileW.argtypes = [
+        wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD,
+        wintypes.HANDLE,
+    ]  # fmt: skip
+    k32.GetFileInformationByHandle.argtypes = [wintypes.HANDLE, wintypes.LPVOID]
+    for f in (k32.GetFileInformationByHandleEx, k32.SetFileInformationByHandle):
+        f.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD]
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    return k32
+
+
+def _win_info(h: int) -> tuple[int, int]:
+    """A file's attributes and its number of names, read through the handle open on it."""
+    import ctypes
+    from ctypes import wintypes
+
+    class Info(ctypes.Structure):
+        _fields_ = [
+            ("attrs", wintypes.DWORD), ("created", wintypes.FILETIME), ("accessed", wintypes.FILETIME),
+            ("written", wintypes.FILETIME), ("volume", wintypes.DWORD), ("size_high", wintypes.DWORD),
+            ("size_low", wintypes.DWORD), ("links", wintypes.DWORD), ("index_high", wintypes.DWORD),
+            ("index_low", wintypes.DWORD),
+        ]  # fmt: skip
+
+    info = Info()
+    if not _k32().GetFileInformationByHandle(wintypes.HANDLE(h), ctypes.byref(info)):
+        raise ctypes.WinError(ctypes.get_last_error())  # pyright: ignore[reportAttributeAccessIssue]
+    return info.attrs, info.links
+
+
+def _win_set_writable(p: Path, writable: bool) -> None:
+    """Windows (codex's whole-PR read of PR 5, row 1.3): the file itself is opened, never what a link or
+    junction names, checked through that handle to be a plain file with one name, and its read-only
+    attribute changed through the same handle, so a file swapped between the check and the change is never
+    followed: the change lands on the file that was checked, whatever the name now holds."""
+    import ctypes
+    from ctypes import wintypes
+
+    k32 = _k32()
+    read_write_attributes, share_all, open_existing = 0x80 | 0x100, 0x1 | 0x2 | 0x4, 3
+    own_reparse_point, backup_semantics = 0x00200000, 0x02000000
+    h = k32.CreateFileW(
+        str(p), read_write_attributes, share_all, None, open_existing, own_reparse_point | backup_semantics, None
+    )
+    if not h or h == ctypes.c_void_p(-1).value:
+        return  # a file that cannot be opened: left as it is, as the POSIX walk leaves it
+    try:
+        attrs, links = _win_info(h)
+        if attrs & (0x400 | 0x10) or links != 1:  # a reparse point or a folder, or a file with a name elsewhere:
+            return  # changing it would change something outside the checkout (checklist item 29)
+
+        class Basic(ctypes.Structure):
+            _fields_ = [
+                ("created", ctypes.c_int64), ("accessed", ctypes.c_int64), ("written", ctypes.c_int64),
+                ("changed", ctypes.c_int64), ("attrs", wintypes.DWORD),
+            ]  # fmt: skip
+
+        basic = Basic()
+        if not k32.GetFileInformationByHandleEx(wintypes.HANDLE(h), 0, ctypes.byref(basic), ctypes.sizeof(basic)):
+            raise ctypes.WinError(ctypes.get_last_error())  # pyright: ignore[reportAttributeAccessIssue]
+        rest = basic.attrs & ~0x80  # FILE_ATTRIBUTE_NORMAL is valid only alone
+        new = (rest & ~0x1 if writable else rest | 0x1) or 0x80  # FILE_ATTRIBUTE_READONLY; NORMAL if none left
+        if new == basic.attrs:
+            return
+        basic.attrs = new
+        basic.created = basic.accessed = basic.written = basic.changed = 0  # zero: each time left as it is
+        if not k32.SetFileInformationByHandle(wintypes.HANDLE(h), 0, ctypes.byref(basic), ctypes.sizeof(basic)):
+            raise ctypes.WinError(ctypes.get_last_error())  # pyright: ignore[reportAttributeAccessIssue]
+    finally:
+        k32.CloseHandle(wintypes.HANDLE(h))
 
 
 def _strip_agent_config(root: Path) -> None:

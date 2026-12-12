@@ -1,6 +1,7 @@
 """4.10 Handoff by branch and SHA: verifier checkout at exactly the SHA, read-only; scoped cleanup."""
 
 import os
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -143,8 +144,8 @@ def test_git_stderr_is_redacted_in_errors(repo):
 def test_a_file_swapped_for_a_link_mid_walk_is_never_changed_through_it(tmp_path, monkeypatch):
     """Codex round 8, row 3: the walk checked a file with `lstat` and then changed it by its name, so a file
     replaced by a link between the two had the link's target changed. The swap is made at the check, on
-    either way of checking (`lstat` of the name, or `fstat` of an opened file). POSIX: Windows has no
-    descriptor-based mode change in the standard library (a gap line)."""
+    either way of checking (`lstat` of the name, or `fstat` of an opened file). POSIX: Windows changes the
+    read-only attribute through one handle instead, tested below."""
     from agentgraph.runners import worktree
 
     victim = tmp_path / "outside.txt"
@@ -173,6 +174,58 @@ def test_a_file_swapped_for_a_link_mid_walk_is_never_changed_through_it(tmp_path
     monkeypatch.undo()
     assert swapped, "the walk never checked the file"
     assert victim.stat().st_mode == before, "the link's target outside the checkout changed"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the read-only attribute through one handle: Windows")
+def test_a_windows_file_swapped_mid_walk_is_never_changed_through_it(tmp_path, monkeypatch):
+    """Codex's whole-PR read of PR 5, row 1.3: on Windows the walk checked a file with `lstat` and then
+    changed it by its name, so a file swapped for a hard link to a file outside the checkout between the two
+    had that outside file marked read-only. The swap is made at the check, either way of checking (`lstat` of
+    the name, or the handle's own information); if Windows refuses the swap while the file is held open,
+    there is no window to swap in either. Windows only: the read-only attribute."""
+    assert sys.platform == "win32"  # for the type checker: the rest is Windows code
+    from agentgraph.runners import worktree
+
+    victim = tmp_path / "outside.txt"
+    victim.write_text("x")
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    own = tree / "own.txt"
+    own.write_text("y")
+    swapped: list[str] = []
+
+    def swap() -> None:
+        if swapped:
+            return
+        try:
+            os.link(victim, tree / "swap.tmp")
+            os.replace(tree / "swap.tmp", own)
+            swapped.append("swapped")
+        except OSError as e:
+            swapped.append(f"refused: {e}")
+
+    real_lstat, real_info = os.lstat, getattr(worktree, "_win_info", None)
+
+    def lstat(target, *a, **k):
+        st = real_lstat(target, *a, **k)
+        if Path(target) == own:
+            swap()
+        return st
+
+    def info(h):
+        got = real_info(h)  # pyright: ignore[reportOptionalCall]
+        swap()
+        return got
+
+    monkeypatch.setattr(os, "lstat", lstat)
+    if real_info is not None:
+        monkeypatch.setattr(worktree, "_win_info", info)
+    worktree._set_writable(tree, False)
+    monkeypatch.undo()
+    assert swapped, "the walk never checked the file"
+    assert not victim.stat().st_file_attributes & stat.FILE_ATTRIBUTE_READONLY, (
+        f"the file outside the checkout was marked read-only ({swapped[0]})"
+    )
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="junctions: Windows only")

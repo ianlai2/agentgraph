@@ -1724,8 +1724,8 @@ MUTANTS += [
         [
             (
                 "agentgraph/runners/worktree.py",
-                "            if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:  # a link, or a file",
-                "            if False:  # a link, or a file",
+                "        if attrs & (0x400 | 0x10) or links != 1:  # a reparse point or a folder",
+                "        if False:  # a reparse point or a folder",
             )
         ],
         platform="win32",
@@ -2155,6 +2155,21 @@ MUTANTS += [
                 '            return Result(m.name, "survived", f"{m.test} still passes")\n',
             )
         ],
+    ),
+    Mutant(  # codex's whole-PR read of PR 5, row 1.3: Windows checks by name and then changes by name
+        "windows-read-only-changed-by-name",
+        "tests/runners/test_worktree.py::test_a_windows_file_swapped_mid_walk_is_never_changed_through_it",
+        [
+            (
+                "agentgraph/runners/worktree.py",
+                "            _win_set_writable(Path(dirpath, name), writable)\n",
+                "            p = Path(dirpath, name)\n"
+                "            st = os.lstat(p)\n"
+                "            if stat.S_ISREG(st.st_mode) and st.st_nlink == 1:\n"
+                "                p.chmod(_mode(st.st_mode, writable))\n",
+            )
+        ],
+        platform="win32",  # the read-only attribute, on the Windows leg
     ),
     Mutant(  # audit, 1: a kill that follows a wait running out counts like any other
         "a-kill-after-a-wait-runs-out-counts",
