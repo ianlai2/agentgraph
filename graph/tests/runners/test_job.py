@@ -91,6 +91,11 @@ def test_gpu_budget_reached_mid_job_kills_it(tmp_path):
     assert time.monotonic() - t0 < 10
 
 
+# Codex's whole-PR read of PR 5, row 2.3: a count of charges on the real clock depended on the job ending
+# within a second (a slow start made it 2). On a clock that stands still only the final charge is made.
+STILL = lambda: 0.0  # noqa: E731
+
+
 class CountingContext(RunContext):
     charges = 0  # set on the instance by its first charge
 
@@ -155,7 +160,7 @@ class _FailingBackend(LocalBackend):
 def test_a_job_whose_backend_fails_still_charges_what_it_used(tmp_path):
     """Codex round 8, row 7: the last charge came after the `try/finally` around the backend, so a backend
     that raised skipped it and the run kept GPU-hours the job had used."""
-    job = JobRunner([PY, "-c", "pass"], "analyst", gpus=3600, poll=0.01, backend=_FailingBackend())
+    job = JobRunner([PY, "-c", "pass"], "analyst", gpus=3600, poll=0.01, backend=_FailingBackend(), clock=STILL)
     ctx = CountingContext("r", "trainer", workdir=str(tmp_path), state_dir=str(tmp_path / "state"))
     with pytest.raises(RuntimeError, match="the backend failed"):
         job.run(inp(), ctx)
@@ -171,7 +176,7 @@ def test_a_job_whose_record_cannot_be_deleted_still_charges_what_it_used(tmp_pat
         raise PermissionError("the record is held open elsewhere")
 
     monkeypatch.setattr(job_mod, "remove_file", refuses)
-    job = JobRunner([PY, "-c", "pass"], "analyst", gpus=3600, poll=0.01)
+    job = JobRunner([PY, "-c", "pass"], "analyst", gpus=3600, poll=0.01, clock=STILL)
     ctx = CountingContext("r", "trainer", workdir=str(tmp_path), state_dir=str(tmp_path / "state"))
     with pytest.raises(PermissionError):
         job.run(inp(), ctx)
