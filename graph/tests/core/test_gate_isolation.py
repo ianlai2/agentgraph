@@ -276,12 +276,20 @@ def test_a_gate_whose_kernel_probe_reached_a_canary_waits_for_the_human_saying_n
 
     impl = FnRunner(lambda inp, ctx: act(send=[("v", "verify")], artifacts={"handoff": handoff("a" * 40)}))
     for dogfood in (False, True):
+        clock = StepClock()
+
+        def finishes(inp, ctx, clock=clock):
+            out = finish_when_told(inp, ctx)
+            if out["final"]:  # decided: from here time runs, so a final the gate refuses still ends the run
+                clock.tick = 1000.0
+            return out
+
         nodes = [
-            Node("c", FnRunner(finish_when_told), "", ["i"], can_finish=True),
+            Node("c", FnRunner(finishes), "", ["i"], can_finish=True),
             Node("i", impl, "", ["v"]),
             Node("v", Verifier(run), "", ["c"]),
         ]
-        orc = make_orc(nodes, dogfood=dogfood, allow_full=dogfood, clock=StepClock())
+        orc = make_orc(nodes, dogfood=dogfood, allow_full=dogfood, clock=clock, max_attempts=1)
         row = drive(orc, "g", "c")
         assert row["status"] == "awaiting_acceptance", (dogfood, dict(row))
         assert [r["gate_result"] for r in records(orc, row["id"]) if r["agent"] == "v"] == [GATE_PROBE_FAILED]

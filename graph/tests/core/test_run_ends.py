@@ -80,7 +80,10 @@ def test_a_run_with_no_wall_clock_is_not_ended_by_one(make_orc):
     run_id = orc.start_run("g", "a")
     clock.advance(10 * 24 * 3600)
     orc._watch_once()
-    asyncio.run(orc._handle(orc.nodes["a"], orc._claim("a")))
+    assert _row(orc, run_id)["status"] == "running"  # no wall clock ended it
+    batch = orc._claim("a")
+    assert len(batch) == 1
+    asyncio.run(orc._handle(orc.nodes["a"], batch))
     assert len(r.calls) == 1 and _row(orc, run_id)["status"] == "done"
 
 
