@@ -5,6 +5,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 _spec = importlib.util.spec_from_file_location("check_report", ROOT / "scripts" / "check_report.py")
@@ -24,19 +25,31 @@ JOBS = [
 TIP = "b" * 40  # the tip of the PR's base branch, as the fake API below has it
 
 
-def _api(run: dict, jobs: list[dict], status: str = "ahead", tip: object = TIP):
-    """The GitHub API as the online check reads it: the run, its jobs, the base branch's tip, and how the
-    head compares with that tip (`ahead` or `identical` when the head contains it)."""
+START, END = "2026-12-12T17:30:01Z", "2026-12-12T17:52:00Z"  # the cited run's creation and last update
+BEFORE = [{"timestamp": "2026-12-12T16:24:41Z", "activity_type": "push", "before": "c" * 40, "after": TIP}]
 
-    def get(url: str, token: str) -> dict:
-        if url.endswith("per_page=100"):
+
+def _api(run: dict, jobs: list[dict], status: str = "ahead", tip: object = TIP, activity: list | None = None, events: list | None = None, also: dict | None = None):
+    """The GitHub API as the online check reads it: the run, its jobs, the base branch's tip, the base's pushes
+    (newest first) and the PR's events, and how the head compares with a base commit (`ahead` or `identical`
+    when the head contains it): the tip compares as `status`, any other commit as `also` says."""
+    run = {"created_at": START, "updated_at": END, "pull_requests": [{"number": 5, "base": {"ref": "mailbox-invariants"}}], **run}
+
+    def get(url: str, token: str) -> object:
+        if url.endswith("/jobs?per_page=100"):
             return {"jobs": jobs}
         if "/branches/" in url:
             assert url.endswith("/branches/mailbox-invariants"), url
             return {"commit": {"sha": tip}}
+        if "/activity?" in url:
+            assert "ref=refs%2Fheads%2Fmailbox-invariants" in url, url
+            return BEFORE if activity is None else activity
+        if "/issues/5/events" in url:
+            return events or []
         if "/compare/" in url:
-            assert url.endswith(f"/compare/{tip}...{HEAD}"), url
-            return {"status": status}
+            sha = url.split("/compare/")[1].split("...")[0]
+            assert url.endswith(f"...{HEAD}"), url
+            return {"status": status if sha == tip else (also or {}).get(sha)}
         return run
 
     return get
@@ -378,6 +391,44 @@ def test_a_head_that_does_not_contain_its_bases_tip_backs_no_ready(monkeypatch, 
     assert "BASE_REF" in capsys.readouterr().err
     report = (ROOT / ".github" / "workflows" / "report.yml").read_text(encoding="utf-8")
     assert "BASE_REF: ${{ github.event.pull_request.base.ref }}" in report
+
+
+def test_a_run_whose_base_moved_or_was_reset_backs_no_ready(monkeypatch, capsys):
+    """Codex's whole-PR read of PR 5, row 3.3: the head containing its base's tip, read at check time, shows
+    the run's merge tree was the head's only while the base moves forward. A base reset to an ancestor after
+    the run (or a PR moved to another base) leaves a run that merged a commit the head lacks. The check reads
+    the base's value when the run ran from the base's pushes, and refuses when that commit is not in the head,
+    when the base moved while the run ran, when its value then cannot be read, or when the PR's base changed."""
+    run = {"head_sha": HEAD, "conclusion": "success", "path": CI, "run_attempt": 1}
+    _online(monkeypatch, "Full CI: run 123, all jobs green.\n\nReady to merge: yes.")
+    monkeypatch.setattr(check_report, "jobs_at", lambda sha, path: NEED)
+    gone = "d" * 40  # on the base when the run ran, then reset away; the head never had it
+    reset = [
+        {"timestamp": "2026-12-12T18:40:00Z", "activity_type": "force_push", "before": gone, "after": TIP},
+        {"timestamp": "2026-12-12T17:10:00Z", "activity_type": "push", "before": TIP, "after": gone},
+        *BEFORE,
+    ]
+    monkeypatch.setattr(check_report, "_get", _api(run, JOBS, activity=reset, also={gone: "diverged"}))
+    assert check_report.main(["check_report.py", "--online"]) == 1
+    assert "the base the run merged" in capsys.readouterr().err
+    during = [{"timestamp": "2026-12-12T17:40:00Z", "activity_type": "push", "before": TIP, "after": "e" * 40}, *BEFORE]
+    monkeypatch.setattr(check_report, "_get", _api(run, JOBS, activity=during, also={"e" * 40: "ahead"}))
+    assert check_report.main(["check_report.py", "--online"]) == 1
+    assert "moved while the run ran" in capsys.readouterr().err
+    for unreadable in ([], [{**BEFORE[0], "after": "0" * 40, "activity_type": "branch_deletion"}], [{"timestamp": "x"}]):
+        monkeypatch.setattr(check_report, "_get", _api(run, JOBS, activity=unreadable))
+        assert check_report.main(["check_report.py", "--online"]) == 1, unreadable
+        assert "could not be read" in capsys.readouterr().err
+    moved = [{"event": "base_ref_changed", "created_at": "2026-12-12T18:00:00Z"}]
+    monkeypatch.setattr(check_report, "_get", _api(run, JOBS, events=moved))
+    assert check_report.main(["check_report.py", "--online"]) == 1
+    assert "base changed" in capsys.readouterr().err
+    monkeypatch.setattr(check_report, "_get", _api({**run, "pull_requests": []}, JOBS))
+    assert check_report.main(["check_report.py", "--online"]) == 1
+    monkeypatch.setattr(check_report, "_get", _api(run, JOBS))  # the base stood still at a commit the head has
+    assert check_report.main(["check_report.py", "--online"]) == 0
+    report = yaml.safe_load((ROOT / ".github" / "workflows" / "report.yml").read_text(encoding="utf-8"))
+    assert report["jobs"]["report"]["permissions"].get("pull-requests") == "read"  # the PR's events are read
 
 
 @pytest.mark.parametrize(

@@ -19,6 +19,7 @@ tree, so that ci.yml is the workflow that ran.
 
 from __future__ import annotations
 
+import datetime
 import itertools
 import json
 import os
@@ -307,7 +308,7 @@ def cited_runs(body: str) -> list[str]:
     return sorted(set(RUN.findall(body)))
 
 
-def base_problem(repo: str, head: str, base: str | None, token: str) -> str | None:
+def base_problem(repo: str, head: str, base: str | None, token: str, run: dict | None = None) -> str | None:
     """Codex round 13, row 1: a pull-request run runs the merge ref's workflow, which carries whatever the base
     changed since the branch point. When the head contains the tip of its base branch, read now, the merge
     ref's tree is the head's (the base only moves forward), so ci.yml read at the head is the workflow that
@@ -319,12 +320,72 @@ def base_problem(repo: str, head: str, base: str | None, token: str) -> str | No
     if not isinstance(tip, str) or not COMMIT.fullmatch(tip):
         return f"the tip of the base branch {base!r} could not be read: rebase or restack onto the base, then cite a new run"
     status = _get(f"{api}/compare/{tip}...{head}", token).get("status")
-    if status in ("ahead", "identical"):
+    if status not in ("ahead", "identical"):
+        return (
+            f"head {head[:12]} does not contain {tip[:12]}, the tip of its base {base!r} ({status}), so the run's"
+            " workflow may not be the head's: rebase or restack onto the base, then cite a new run"
+        )
+    return merged_base_problem(api, head, base, run or {}, token)
+
+
+MARGIN = datetime.timedelta(minutes=10)  # a merge ref is made, and checked out, around the run's own times
+
+
+def _when(text: object) -> datetime.datetime | None:
+    try:
+        return datetime.datetime.fromisoformat(str(text).replace("Z", "+00:00"))
+    except ValueError:
         return None
-    return (
-        f"head {head[:12]} does not contain {tip[:12]}, the tip of its base {base!r} ({status}), so the run's"
-        " workflow may not be the head's: rebase or restack onto the base, then cite a new run"
-    )
+
+
+def merged_base_problem(api: str, head: str, base: str, run: dict, token: str) -> str | None:
+    """Codex's whole-PR read of PR 5, row 3.3: the base only moving forward is not a given (a reset to an
+    ancestor, a PR moved to another base). The base's value while the run ran is read from its pushes: the
+    run is refused when the base moved from ten minutes before the run started to ten minutes after its last
+    update, when that value cannot be read, when the head does not contain it, or when the PR's base changed
+    since then."""
+    start, end = _when(run.get("created_at")), _when(run.get("updated_at"))
+    if start is None or end is None:
+        return "the run's times could not be read, so the base it merged is not known"
+    pushes = _get(f"{api}/activity?ref={urllib.parse.quote('refs/heads/' + base, safe='')}&per_page=100", token)
+    then = None
+    for push in pushes if isinstance(pushes, list) else []:
+        at = _when(push.get("timestamp")) if isinstance(push, dict) else None
+        if at is None:
+            break
+        if at >= start - MARGIN:
+            if at <= end + MARGIN:
+                return f"the base {base!r} moved while the run ran ({push.get('timestamp')}): cite a run of the head made since"
+            continue
+        then = push.get("after")
+        break
+    if not isinstance(then, str) or not COMMIT.fullmatch(then) or set(then) == {"0"}:
+        return f"the commit the base {base!r} held when the run ran could not be read from its pushes, so the run backs no ready"
+    status = _get(f"{api}/compare/{then}...{head}", token).get("status")
+    if status not in ("ahead", "identical"):
+        return (
+            f"head {head[:12]} does not contain {then[:12]}, the base the run merged ({status}): the run tested"
+            " another tree; restack onto the base, then cite a new run"
+        )
+    numbers = [pr.get("number") for pr in run.get("pull_requests") or [] if isinstance(pr, dict)]
+    if not numbers or not all(isinstance(n, int) for n in numbers):
+        return "the run names no pull request, so whether its base changed cannot be read"
+    for n in numbers:
+        events: list = []
+        for page in range(1, 31):  # oldest first, so every page is read; past 3000 events it fails closed
+            got = _get(f"{api}/issues/{n}/events?per_page=100&page={page}", token)
+            events += got if isinstance(got, list) else [None]
+            if not isinstance(got, list) or len(got) < 100:
+                break
+        else:
+            events.append(None)
+        for ev in events:
+            if not isinstance(ev, dict):
+                return f"the events of PR {n} could not be read"
+            at = _when(ev.get("created_at"))
+            if ev.get("event") == "base_ref_changed" and (at is None or at >= start - MARGIN):
+                return f"PR {n}'s base changed after the run started: cite a run of the head made since"
+    return None
 
 
 def _get(url: str, token: str) -> dict:
@@ -352,7 +413,7 @@ def main(argv: list[str]) -> int:
             print(f"report: {e}", file=sys.stderr)
             need = None
         found = problems(body, run, _get(api + "/jobs?per_page=100", token)["jobs"], head, need)
-        if bad_base := base_problem(repo, head or "", os.environ.get("BASE_REF"), token):
+        if bad_base := base_problem(repo, head or "", os.environ.get("BASE_REF"), token, run):
             found.append(bad_base)
     for p in found:
         print(f"report: {p}", file=sys.stderr)
