@@ -2163,6 +2163,17 @@ MUTANTS += [
             )
         ],
     ),
+    Mutant(  # codex's whole-PR read of PR 5, row 1.5: an entry type the ACL check does not model is read
+        "the-acl-check-reads-any-entry-type",
+        "tests/runners/test_codex_probe.py::test_the_acl_check_fails_on_output_it_cannot_read",
+        [
+            (
+                "scripts/codex_probe.py",
+                'ace.count(";") == 5 and ace.split(";")[0] in SDDL_ACE_TYPES',
+                'ace.count(";") == 5',
+            )
+        ],
+    ),
     Mutant(  # codex's whole-PR read of PR 5, row 1.4: a runner names its own pass isolated
         "a-runner-names-its-own-pass-isolated",
         "tests/core/test_gate_isolation.py::test_a_runner_cannot_name_its_own_pass_isolated_or_dogfood",

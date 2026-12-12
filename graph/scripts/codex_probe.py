@@ -435,6 +435,7 @@ def _whoami() -> tuple[str, str]:
 # icacls's saved form (SDDL) writes them SY and BA.
 HOME_TRUSTEES_BY_SID = ("S-1-5-18", "S-1-5-32-544")
 HOME_TRUSTEES_SDDL = frozenset({"SY", "BA", *HOME_TRUSTEES_BY_SID})
+SDDL_ACE_TYPES = frozenset({"A", "D", "OA", "OD"})  # the only entry types the check reads
 SDDL_ALLOW_ACE = re.compile(r"\((?:A|OA);[^;]*;[^;]*;[^;]*;[^;]*;([^;)]+)\)")
 
 
@@ -450,7 +451,10 @@ SDDL_DACL = re.compile(r"(?:O:[^:()]+?)?(?:G:[^:()]+?)?D:[A-Z]*((?:\([^()]*\))*)
 def _sddl_parses(sddl: str) -> bool:
     """Whether `sddl` is an owner, group and DACL in the form icacls writes, every entry six fields."""
     m = SDDL_DACL.fullmatch(sddl)
-    return bool(m) and all(ace.count(";") == 5 for ace in re.findall(r"\(([^()]*)\)", m.group(1)))
+    aces = re.findall(r"\(([^()]*)\)", m.group(1)) if m else []
+    # codex's whole-PR read of PR 5, row 1.5: only the entry types this check models (allow and deny, plain or
+    # object); any other (a callback allow, an audit entry) could grant access it does not count: fails closed
+    return bool(m) and all(ace.count(";") == 5 and ace.split(";")[0] in SDDL_ACE_TYPES for ace in aces)
 
 
 def acl_problems(saved: str, me: str) -> list[str]:

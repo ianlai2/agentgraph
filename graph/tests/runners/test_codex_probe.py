@@ -900,6 +900,13 @@ def test_the_acl_check_fails_on_output_it_cannot_read():
         f"home\nD:PAI(A;OICI;FA;;;{ME})junk\n",
     ):
         assert cp.acl_problems(saved, ME), repr(saved)
+    # codex's whole-PR read of PR 5, row 1.5: an entry type the check does not model fails closed; a callback
+    # (conditional) allow grants a stranger access without being an `A` entry
+    for kind in ("XA", "ZA", "AU", ""):
+        saved = f"home\nD:PAI(A;OICI;FA;;;{ME})({kind};OICI;FA;;;WD)\n"
+        assert any("cannot be read" in p for p in cp.acl_problems(saved, ME)), kind
+    deny = f"home\nD:PAI(D;OICI;FA;;;WD)(A;OICI;FA;;;{ME})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)\n"
+    assert cp.acl_problems(deny, ME) == []  # a deny entry grants nobody anything
 
 
 def test_a_windows_decoy_home_must_grant_only_its_owner_system_and_administrators():
