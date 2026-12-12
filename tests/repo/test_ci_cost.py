@@ -225,13 +225,17 @@ CHECK_LINE = re.compile(r'(?:[A-Z_]+=(?:"[^"$`\\]*(?:\$[A-Z_]+[^"$`\\]*)*"|[\w./
 SETUP_LINE = re.compile(r'cd (?:"\$[A-Z_]+"|[\w./-]+)|git init -q \.|uv sync --locked')
 
 
-def runs_check(step: dict) -> bool | None:
+def runs_check(step: dict, job: dict | None = None, wf: dict | None = None) -> bool | None:
     """True when the step runs check.sh as a whole command, False when it does not name it, None when it
-    names it in a form this check cannot read as run."""
+    names it in a form this check cannot read as run: under a condition, allowed to fail (the step or its job),
+    or in a shell other than plain bash (the step's, its job's default or the workflow's)."""
     run = str(step.get("run", ""))
     if "check.sh" not in run:
         return False
-    if "if" in step or step.get("continue-on-error") not in (None, False):
+    if "if" in step or any(x.get("continue-on-error") not in (None, False) for x in (step, job or {})):
+        return None
+    shells = [step.get("shell"), *(((x.get("defaults") or {}).get("run") or {}).get("shell") for x in (job or {}, wf or {}))]
+    if any(sh not in (None, "bash") for sh in shells):
         return None
     lines = [re.sub(r"\s+#.*$", "", line).strip() for line in run.splitlines()]
     lines = [line for line in lines if line]
@@ -241,12 +245,14 @@ def runs_check(step: dict) -> bool | None:
     return True
 
 
-def shard_problems(jobs: dict, listed: Callable[[str], frozenset[str]] = listed, whole: Callable[[], frozenset[str]] = whole_suite) -> list[str]:
+def shard_problems(
+    jobs: dict, listed: Callable[[str], frozenset[str]] = listed, whole: Callable[[], frozenset[str]] = whole_suite, wf: dict | None = None
+) -> list[str]:
     out, per_os = [], {}
     for job_id, job in jobs.items():
         steps = []
         for st in (job or {}).get("steps") or []:
-            got = runs_check(st)
+            got = runs_check(st, job or {}, wf)
             if got is None:
                 out.append(f"job {job_id}: a step names check.sh but is not read as running it: {st.get('name', '')!r} (row 3.2)")
             elif got:
@@ -304,7 +310,7 @@ def problems(both: dict) -> list[str]:
     matrix = ((jobs.get("graph") or {}).get("strategy") or {}).get("matrix") or {}
     if matrix.get("os") != ["ubuntu-latest", "windows-latest"]:
         out.append("the graph job must run on Linux and Windows on every event (a fixed matrix)")
-    out += shard_problems(jobs)
+    out += shard_problems(jobs, wf=wf)
     for name in CODE_JOBS:
         cond = str((jobs.get(name) or {}).get("if", "")).strip()
         if cond != "needs.changes.outputs.code == 'true'":
@@ -440,6 +446,10 @@ MUTANTS: dict[str, Callable[[dict], None]] = {
     "the-slow-tests-step-only-echoes-it": _set(["jobs", "graph-slow", "steps", 3, "run"], "echo graph/scripts/check.sh"),
     "the-slow-tests-step-is-skipped": _set(["jobs", "graph-slow", "steps", 3, "if"], "false"),
     "the-slow-tests-step-may-fail": _set(["jobs", "graph-slow", "steps", 3, "continue-on-error"], True),
+    "the-slow-tests-step-only-parses-it": _set(["jobs", "graph-slow", "steps", 3, "shell"], "bash -n {0}"),
+    "the-slow-tests-job-only-parses-its-steps": _set(["jobs", "graph-slow", "defaults"], {"run": {"shell": "bash -n {0}"}}),
+    "every-job-only-parses-its-steps": _set(["defaults", "run", "shell"], "bash -n {0}"),
+    "the-slow-tests-job-may-fail": _set(["jobs", "graph-slow", "continue-on-error"], True),
 }
 
 
