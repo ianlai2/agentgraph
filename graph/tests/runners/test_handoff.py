@@ -1036,7 +1036,7 @@ def test_a_cancelled_run_or_a_lost_lease_stops_the_kernel_probe_and_leaves_no_de
     entry = GateEntry("host", "", platform.system(), "", "", "p", "1", "0" * 40, kernels=())
     monkeypatch.setattr(orchestrator, "ISOLATED_GATES", frozenset({entry}))  # every release unseen: it probes
     monkeypatch.setattr(kernel_probe, "TIMEOUT", 10.0)  # bounds a mutant that never sees the cancel
-    ended = []
+    ended, foreign = [], []
 
     class Host(HostSandbox):  # today's host gate, recording whether the test command ran
         def __init__(self):
@@ -1051,6 +1051,9 @@ def test_a_cancelled_run_or_a_lost_lease_stops_the_kernel_probe_and_leaves_no_de
 
         def tree(argv, **kw):
             given = kw["cancelled"]
+            if getattr(given, "__func__", None) is not RunContext.cancelled:  # seen as the probe starts, not waited out
+                foreign.append(given)
+                raise AssertionError("the probe was handed a cancel that is not the run's")
 
             def cancelled() -> bool:
                 if pidfile.exists() and pidfile.read_text().strip():
@@ -1078,6 +1081,7 @@ def test_a_cancelled_run_or_a_lost_lease_stops_the_kernel_probe_and_leaves_no_de
     res = VerifierHandoff(Inner(), ["true"], change_id="main", sandbox=box, kernel_probe=kernel_probe.run).run(
         inp({HANDOFF: json.dumps({"branch": "main", "sha": sha})}), ctx
     )
+    assert not foreign, "the probe was handed a cancel that is not the run's"
     assert ended[-1].cancelled and not ended[-1].timed_out, ended
     assert res.meta["gate_kernel_probe"] == "inconclusive" and res.meta["gate_result"] != "pass", res.meta
     assert box.calls == [], "the test command ran in a cancelled run"
@@ -1121,6 +1125,7 @@ def test_a_cancelled_run_or_a_lost_lease_stops_the_kernel_probe_and_leaves_no_de
     orc._renew = renew
     try:
         row = drive(orc, "make W 2", "implementer", timeout=30)
+        assert not foreign, "the probe was handed a cancel that is not the run's"
         outcome = orc.records.db.execute("SELECT outcome FROM run_records WHERE agent='verifier'").fetchone()
         assert outcome is not None and outcome["outcome"] == "lease_lost", dict(row)
         assert row["status"] not in ("done", "accepted", "awaiting_acceptance"), dict(row)
