@@ -218,10 +218,39 @@ def whole_suite() -> frozenset[str]:
     return frozenset(line for line in res.stdout.splitlines() if line.startswith("tests/") and "::" in line)
 
 
+# Codex's whole-PR read of PR 5, row 3.2: a step is credited with the suite only when check.sh is a whole
+# command of its own, read line by line: only the set-up lines below may come with it, and the step has no
+# `if` and may not fail. Any other step that names check.sh (`true || ...`, a branch, an echo) is refused.
+CHECK_LINE = re.compile(r'(?:[A-Z_]+=(?:"[^"$`\\]*(?:\$[A-Z_]+[^"$`\\]*)*"|[\w./-]+) )*(?:graph/)?scripts/check\.sh')
+SETUP_LINE = re.compile(r'cd (?:"\$[A-Z_]+"|[\w./-]+)|git init -q \.|uv sync --locked')
+
+
+def runs_check(step: dict) -> bool | None:
+    """True when the step runs check.sh as a whole command, False when it does not name it, None when it
+    names it in a form this check cannot read as run."""
+    run = str(step.get("run", ""))
+    if "check.sh" not in run:
+        return False
+    if "if" in step or step.get("continue-on-error") not in (None, False):
+        return None
+    lines = [re.sub(r"\s+#.*$", "", line).strip() for line in run.splitlines()]
+    lines = [line for line in lines if line]
+    checks = [line for line in lines if CHECK_LINE.fullmatch(line)]
+    if len(checks) != 1 or not all(CHECK_LINE.fullmatch(line) or SETUP_LINE.fullmatch(line) for line in lines):
+        return None
+    return True
+
+
 def shard_problems(jobs: dict, listed: Callable[[str], frozenset[str]] = listed, whole: Callable[[], frozenset[str]] = whole_suite) -> list[str]:
     out, per_os = [], {}
     for job_id, job in jobs.items():
-        steps = [st for st in (job or {}).get("steps") or [] if "scripts/check.sh" in str(st.get("run", ""))]
+        steps = []
+        for st in (job or {}).get("steps") or []:
+            got = runs_check(st)
+            if got is None:
+                out.append(f"job {job_id}: a step names check.sh but is not read as running it: {st.get('name', '')!r} (row 3.2)")
+            elif got:
+                steps.append(st)
         if not steps:
             continue
         runs_on = str(job.get("runs-on", ""))
@@ -403,6 +432,14 @@ MUTANTS: dict[str, Callable[[dict], None]] = {
     ),
     "a-timeout-in-another-form": _set(["jobs", "graph", "timeout-minutes"], "${{ 25 }}"),
     "slow-tests-timeout-under-the-measured-time": _set(["jobs", "graph-slow", "timeout-minutes"], 10),
+    # Codex's whole-PR read of PR 5, row 3.2: a step was credited with the suite when its text named check.sh
+    "the-slow-tests-step-runs-nothing-behind-an-or": _set(["jobs", "graph-slow", "steps", 3, "run"], "true || graph/scripts/check.sh"),
+    "the-slow-tests-step-runs-it-only-under-a-false-branch": _set(
+        ["jobs", "graph-slow", "steps", 3, "run"], "if false; then\n  graph/scripts/check.sh\nfi\n"
+    ),
+    "the-slow-tests-step-only-echoes-it": _set(["jobs", "graph-slow", "steps", 3, "run"], "echo graph/scripts/check.sh"),
+    "the-slow-tests-step-is-skipped": _set(["jobs", "graph-slow", "steps", 3, "if"], "false"),
+    "the-slow-tests-step-may-fail": _set(["jobs", "graph-slow", "steps", 3, "continue-on-error"], True),
 }
 
 
