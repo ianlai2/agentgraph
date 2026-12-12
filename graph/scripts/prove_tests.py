@@ -288,7 +288,14 @@ MUTANTS = [
     Mutant(
         "notify-misses-an-inconclusive-run",
         "tests/test_notify.py::test_every_way_a_run_ends_is_published",
-        [(NOTIFY, "(last_evt, mx, HUMAN, *RUN_ENDS),", "(last_evt, mx, HUMAN, *RUN_ENDS[:3]),")],
+        [  # codex's whole-PR read of PR 5, row 1.6: placeholders and values both lose it, so the query still runs
+            (NOTIFY, "'?' * len(RUN_ENDS)", "'?' * (len(RUN_ENDS) - 1)"),
+            (
+                NOTIFY,
+                "(last_evt, mx, HUMAN, *RUN_ENDS),",
+                "(last_evt, mx, HUMAN, *(s for s in RUN_ENDS if s != 'inconclusive')),",
+            ),
+        ],
     ),
     Mutant(
         "the-console-has-no-inconclusive-style",
