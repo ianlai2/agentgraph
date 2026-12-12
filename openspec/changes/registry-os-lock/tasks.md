@@ -37,6 +37,7 @@ Each: a test seen failing first, the smallest change that passes, and a named mu
 - [x] 3.15 Whole-PR read, row 3.3: the report check reads the commit the base held when the cited run ran from the base's pushes and refuses a run whose merged base the head lacks, a run during which the base moved, a value it cannot read, and a PR whose base changed since (`test_a_run_whose_base_moved_or_was_reset_backs_no_ready`); the report job may read the PR's events
 - [x] 3.16 Whole-PR read, row 1.6: mutant `notify-misses-an-inconclusive-run` drops `inconclusive` from both the placeholders and the values, so the query still runs and only the `inconclusive` case fails, by its assertion
 - [x] 3.17 Whole-PR read, row 3.7: runner-hardening 6.3 and runner-containment 6.2 ticked (their notes, evidence log and PR 3's retro and metrics show them done); a repo test fails on any open task in an archived change (`test_every_archived_change_has_every_task_ticked`)
+- [x] 3.18 Whole-PR read, row 3.6: a template read with fewer than the pinned copy's 34 checklist items fails every body (`test_an_empty_or_unreadable_template_fails_every_body`)
 
 ## 4. Codex round 18, rows 1 to 4, as the owner decided
 

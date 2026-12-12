@@ -156,3 +156,15 @@ def test_a_body_that_names_a_machines_system_version_fails():
     for line in ("A first run on Windows is the owner's call.", "the mailbox state machine", "Python 3.12 on the runner"):
         assert cpb.problems(_body() + f"\n\n{line}\n") == [], line
 
+
+
+def test_an_empty_or_unreadable_template_fails_every_body(tmp_path):
+    """Codex's whole-PR read of PR 5, row 3.6: with an empty template, or one whose items the reader does not
+    know, the checklist loop ran no time and a body with no checklist passed. Fewer items than the pinned
+    canonical copy's 34 is itself a problem."""
+    for text in ("", "- Item one | Answer: pass\n", "# a template in another layout\n- [ ] item\n"):
+        template = tmp_path / "t.md"
+        template.write_text(text, encoding="utf-8")
+        found = cpb.problems(_body(), template)
+        assert any("template" in p and "34" in p for p in found), (text, found)
+    assert not [p for p in cpb.problems(_body()) if "template" in p]  # the real template reads whole
