@@ -21,7 +21,7 @@ def test_retry_succeeds(make_orc):
     stamps: list[float] = []
     orc = make_orc([Node("a", FnRunner(flaky(2, stamps)), "", can_finish=True)])
     row = drive(orc, "g", "a")
-    assert row["status"] == "done"
+    assert row["status"] == "ungated"
     assert [r["outcome"] for r in records(orc, row["id"])] == ["runner_error", "runner_error", "ok"]
     assert [r["attempt"] for r in records(orc, row["id"])] == [1, 2, 3]
 
@@ -29,7 +29,7 @@ def test_retry_succeeds(make_orc):
 def test_retry_waits_with_exponential_backoff(make_orc):
     stamps: list[float] = []
     orc = make_orc([Node("a", FnRunner(flaky(2, stamps)), "", can_finish=True)], retry_base=0.2)
-    assert drive(orc, "g", "a")["status"] == "done"
+    assert drive(orc, "g", "a")["status"] == "ungated"
     gaps = [b - a for a, b in zip(stamps, stamps[1:], strict=False)]
     assert gaps[0] >= 0.2 and gaps[1] >= 0.4, gaps
 
@@ -147,7 +147,7 @@ def test_the_record_keeps_a_refusal_whole_and_the_retry_prompt_its_first_500_cha
         [Node("a", runner, "", can_message=["b"], can_finish=True), Node("b", FnRunner(lambda i, c: act()), "")]
     )
     row = drive(orc, "g", "a")
-    assert row["status"] == "done"
+    assert row["status"] == "ungated"
     refused = records(orc, row["id"])[0]["detail"]
     assert "the-reason-at-the-end" in refused and "allowed: ['b']" in refused, refused[-200:]
     assert secret not in refused and "[redacted]" in refused

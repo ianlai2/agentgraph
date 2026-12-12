@@ -18,6 +18,7 @@ jobs:
     permissions:
       actions: read
       contents: read
+      pull-requests: read  # the PR's events: whether its base changed since the cited run (row 3.3)
     steps:
       - uses: actions/checkout@v4
         with:

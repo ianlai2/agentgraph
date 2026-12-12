@@ -70,7 +70,7 @@ def test_rehearsal_of_the_dogfood_run(tmp_path):
     assert p.returncode == 1, p.stdout + p.stderr + "\n".join(gate)
     failed = {c["name"] for c in json.loads(out.read_text(encoding="utf-8"))["checks"] if not c["ok"]}
     assert failed == {"run_done", "verdict_recorded", "verdict_agrees_with_test_gate"}, gate
-    assert run["outcome"] == "inconclusive"
+    assert run["outcome"] == "inconclusive", (run.get("result"), gate)
     assert [(r["agent"], r["outcome"]) for r in run["records"]] == [
         ("coordinator", "ok"), ("implementer", "ok"), ("verifier", "ok"), ("coordinator", "ok"),
     ]  # fmt: skip
@@ -78,4 +78,4 @@ def test_rehearsal_of_the_dogfood_run(tmp_path):
     assert (ver["gate_result"], ver["verdict"]) == ("inconclusive (gate not isolated)", "inconclusive (same vendor)")
     sha = json.loads(run["artifacts"]["handoff"]["content"])["sha"]
     assert "## Writing your own graph" in git(repo, "show", f"{sha}:graph/README.md")
-    assert "def test_the_readme_graph_example_runs_to_done" in git(repo, "show", f"{sha}:{TEST}")
+    assert "def test_the_readme_graph_example_runs_to_its_end" in git(repo, "show", f"{sha}:{TEST}")

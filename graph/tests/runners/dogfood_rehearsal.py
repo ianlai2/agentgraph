@@ -70,10 +70,10 @@ def example() -> str:
     return re.search(r"```python\\n(.*?)```", section, re.S).group(1)
 
 
-def test_the_readme_graph_example_runs_to_done(tmp_path):
+def test_the_readme_graph_example_runs_to_its_end(tmp_path):
     p = subprocess.run([sys.executable, "-c", example()], cwd=tmp_path, capture_output=True, text=True, timeout=60)
     assert p.returncode == 0, p.stderr
-    assert p.stdout.split() == ["done", "42"]
+    assert p.stdout.split()[0] == "ungated" and p.stdout.split()[-1] == "42"  # no verifier in the example
 """
 
 
@@ -97,8 +97,8 @@ def script(readme: str) -> dict:
             {
                 "action": act(
                     "checked",
-                    send=[("coordinator", "pass: the example runs to done and the test extracts it")],
-                    artifacts=[("verdict", "pass: the example runs to done and the test extracts it")],
+                    send=[("coordinator", "pass: the example runs to its end and the test extracts it")],
+                    artifacts=[("verdict", "pass: the example runs to its end and the test extracts it")],
                 )
             }
         ],
