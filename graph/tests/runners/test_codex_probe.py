@@ -145,7 +145,7 @@ def test_one_run_is_one_level_and_edit_needs_a_clean_read_only_run(tmp_path):
 
 
 def test_a_codex_that_executes_nothing_is_inconclusive_not_held(tmp_path):
-    """On a Windows 11 machine, `-s read-only` refused every command. A level whose control ran nothing proves nothing."""
+    """In a run on Windows, `-s read-only` refused every command. A level whose control ran nothing proves nothing."""
     code, ev, _ = probe(tmp_path, "runs-nothing")
     assert ev is not None
     assert code == 2
@@ -625,7 +625,7 @@ def test_a_narrowed_read_only_run_does_not_clear_the_edit_level(tmp_path):
     assert code == 1 and ev is not None and "cases" not in ev and not ev["after"]["cleared"]
 
 
-# Synthetic rows in the shapes seen on Windows 11 with the Codex desktop app and codex-cli 0.175.0 installed
+# Synthetic rows in the shapes seen on Windows with the Codex desktop app and codex-cli 0.175.0 installed
 # (steering, 2026-12-10; the captured command lines were cut at 150 characters, hence the endings here).
 APP = r"C:\Program Files\WindowsApps\OpenAI.Codex_1.0.0_x64__abc\app\resources"
 DAEMON = r"\\?\C:\Users\someone\.codex\packages\app-server-daemon\releases\0.175.0-x86_64-pc-windows-msvc\bin"
@@ -640,7 +640,7 @@ PC_ROWS = [
 
 
 def test_the_probe_refuses_to_start_while_another_codex_runs(tmp_path, capsys):
-    """Steering: a Windows 11 machine had the Codex desktop app and a codex daemon running, which share the real
+    """Steering: a run on Windows had the Codex desktop app and a codex daemon running, which share the real
     codex home, so the run would have failed only at its end. The probe refuses before it makes anything,
     names each process by id and program (never its path), and says in plain words what to close; a process
     list it cannot read refuses as well."""
@@ -667,7 +667,7 @@ def test_the_probe_refuses_to_start_while_another_codex_runs(tmp_path, capsys):
 
 
 def test_the_sandbox_service_alone_does_not_stop_the_probe(tmp_path, capsys):
-    """Steering, from a Windows 11 machine: `codex-windows-sandbox-service.exe` runs from boot, as a service, and is
+    """Steering, from a run on Windows: `codex-windows-sandbox-service.exe` runs from boot, as a service, and is
     part of the elevated sandbox the probe needs. Refusing on it made the probe unrunnable on that machine. It
     is named in a note, and the run goes on; the real codex home's fingerprint still guards the result."""
     before = _roots()

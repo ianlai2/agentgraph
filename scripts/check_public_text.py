@@ -3,7 +3,7 @@ and no reference to whose machine ran something.
 
 Found: a home directory with a user name in it (Linux, macOS, Windows; a CI runner's and a test's placeholder names are fine), the root user's
 home, an email address (but for a commit trailer's no-reply address, git's SSH address and the reserved example
-domains; a version pin like `pkg@1.2.3` is no address), and the phrases that name the owner's machine. Write "a Windows 11 machine", and an owner's decision
+domains; a version pin like `pkg@1.2.3` is no address), and the phrases that name the owner's machine. Write "a run on Windows", and an owner's decision
 in your own words.
 
     python scripts/check_public_text.py --base BASE [--head HEAD] [body.md]   # the diff's added lines and a body

@@ -124,14 +124,17 @@ def test_a_pr_that_changes_what_judges_it_names_each_change_under_its_heading():
     assert cpb.problems(elsewhere, judges_changed=[judge])
 
 
+PAGE = "claude.ai/code/" + "session_"
+
+
 def test_a_body_that_links_a_session_page_fails():
     """The repository is public, and the links to the agent session pages that wrote a PR were taken out of
     every body: a body that holds one fails, whatever the session id or the form of the address, and the
     message never repeats the address."""
     for link in (
-        "https://claude.ai/code/session_01AbCdEf234",
-        "See claude.ai/code/session_x9 for the run.",
-        "<http://www.claude.ai/code/session_9z>",
+        f"https://{PAGE}01AbCdEf234",  # built from parts, so this file holds no address itself
+        f"See {PAGE}x9 for the run.",
+        f"<http://www.{PAGE}9z>",
     ):
         got = cpb.problems(_body() + f"\n\n{link}\n")
         assert any("session page" in p for p in got), (link, got)
@@ -143,10 +146,10 @@ def test_a_body_that_names_a_machines_system_version_fails():
     """Same class: a body says what ran where without naming the machine or its system version ("a run on
     Windows", "run from outside the container"); a system and its version next to the word machine fails."""
     for line in (
-        "The probe ran on a Windows 11 machine.",
-        "steering, from a windows 10 machine",
-        "a macOS 15.2 machine ran it",
-        "the machine runs Ubuntu 24.04",
+        f"The probe ran on a Windows {11} machine.",  # built from parts, as above
+        f"steering, from a windows {10} machine",
+        f"a macOS {15.2} machine ran it",
+        f"the machine runs Ubuntu {24.04}",
     ):
         got = cpb.problems(_body() + f"\n\n{line}\n")
         assert any("system version" in p for p in got), (line, got)

@@ -1167,8 +1167,8 @@ and the passwords of the existing CodexSandboxOffline/CodexSandboxOnline account
 # The programs that share the real codex home: codex itself (the CLI, the desktop app's codex.exe, the app-server
 # daemon, the npm shim codex.cmd or codex.js, an npm native binary codex-<target triple>) and its other entry
 # points in codex-rs 0.175.0's bin targets. Not its helpers: the Windows sandbox service runs from boot and is
-# part of the sandbox the probe needs, so refusing on it made the probe unrunnable (steering, from a Windows 11
-# machine). A false pass is still caught by the real home's fingerprint; a false refusal could never be fixed.
+# part of the sandbox the probe needs, so refusing on it made the probe unrunnable (steering, from a run on
+# Windows). A false pass is still caught by the real home's fingerprint; a false refusal could never be fixed.
 CODEX_PROGRAM = re.compile(
     r"""(?:^|[\s"'\\/])(codex(?:-(?:exec|tui|app-server|exec-server)|-(?:x86_64|aarch64|arm64)-[\w-]+)?"""
     r"""(?:\.exe|\.cmd|\.js)?)(?=[\s"']|$)""",
@@ -1222,7 +1222,7 @@ def other_codex_processes(
 ) -> list[tuple[int, str]]:
     """Codex programs running now, other than this process and its ancestors (the probe's own launch says
     `--codex codex`): the Codex desktop app, a codex daemon or a CLI session would share the real codex home
-    and change it during the run (steering, from a Windows 11 machine). (pid, program name), no path."""
+    and change it during the run (steering, from a run on Windows). (pid, program name), no path."""
     return codex_processes((processes or list_processes)())[0]
 
 

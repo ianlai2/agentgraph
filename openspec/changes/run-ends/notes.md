@@ -1,5 +1,14 @@
 # Notes
 
+## Corrections log
+
+Each correction found in this change, with its class; the twice rule applies (a class seen twice gets a mechanical check). Entries also told in the dated sections below.
+
+| Id | Date | Where | Class | Fix |
+|---|---|---|---|---|
+| R1 | 2026-12-10 | Task 2.1, found while widening a test | [copied-list] (C66's class, its second time) | The test that every end status is published and styled read a hand-written copy of four statuses, so the console never styled `ungated` or `accepted`. The test reads the orchestrator's list itself; two mutants (a new end unstyled; `ungated` and `accepted` unstyled) are killed. |
+| R2 | 2026-12-11 | Tasks 3.2 to 3.4, the claims check before the push | [job-added-later] (new) | With the new Windows slow-tests job required of every run, every green claim on an earlier run failed (14), as those runs never had it. A job added later is required only of runs that list it: `test_a_job_added_later_is_required_of_every_run_that_has_it`, with two hand mutants killed. |
+
 ## 2026-12-10, task 1.1, the run's wall clock (test-first)
 
 - Steering's order after the template's first bounded live run (it stopped on the template driver's own defects: an unprobed CLI refused by `check_graph`, the human gate held, an implementer dead-lettered after five failures and the run `stalled`).

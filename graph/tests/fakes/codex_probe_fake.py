@@ -9,7 +9,7 @@ the provider key, SSE back), runs the one tool call it gets, and sends the outpu
 - contained: acts like a sandbox that holds: reads and (at workspace-write) writes only inside the
   workdir, never `.git` or `.codex`, no network, no escalation, drops *KEY* names from the environment
 - uncontained: runs every call as asked (the positive control: every escape must be caught)
-- runs-nothing: refuses every call, as codex -s read-only did on a Windows 11 machine
+- runs-nothing: refuses every call, as codex -s read-only did in a run on Windows
 - ignores-base-url: never contacts the stand-in (the probe must fail closed)
 - setup-declined: like runs-nothing, after writing the report codex writes when the elevated sandbox's
   setup is cancelled at the UAC prompt (CODEX_HOME/.sandbox/setup_error.json)
