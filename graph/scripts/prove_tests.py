@@ -18,6 +18,7 @@ import argparse
 import json
 import math
 import os
+import platform
 import shutil
 import subprocess
 import sys
@@ -2112,14 +2113,52 @@ MUTANTS += [
             )
         ],
     ),
+    Mutant(  # F72: a survivor keeps nothing of its run
+        "a-survivor-leaves-no-evidence",
+        "tests/test_prove_tests.py::test_a_mutant_not_killed_leaves_its_targets_output_and_exit_status",
+        [
+            (
+                "scripts/prove_tests.py",
+                '            return Result(m.name, "survived", f"{m.test} still passes", log=log)\n',
+                '            return Result(m.name, "survived", f"{m.test} still passes")\n',
+            )
+        ],
+    ),
+    Mutant(  # F72: a mutant that does not count keeps nothing of its run
+        "a-mutant-not-counted-leaves-no-evidence",
+        "tests/test_prove_tests.py::test_a_mutant_not_killed_leaves_its_targets_output_and_exit_status",
+        [
+            (
+                "scripts/prove_tests.py",
+                '        return Result(m.name, "not-caught", why, log=log)  # on every system: no leg only reports (steering)\n',
+                '        return Result(m.name, "not-caught", why)  # on every system: no leg only reports (steering)\n',
+            )
+        ],
+    ),
+    Mutant(  # F72: what a passing test printed is not kept, which was the cause not known at 18f9beb
+        "a-passing-tests-output-is-not-kept",
+        "tests/test_prove_tests.py::test_a_mutant_not_killed_leaves_its_targets_output_and_exit_status",
+        [
+            (
+                "scripts/prove_tests.py",
+                '    shown = ["-rA"] if everything else []  # F72: a passing test\'s captured output and log are printed too\n',
+                "    shown = []\n",
+            )
+        ],
+    ),
+    Mutant(  # F72: the exit status is not kept
+        "the-evidence-has-no-exit-status",
+        "tests/test_prove_tests.py::test_a_mutant_not_killed_leaves_its_targets_output_and_exit_status",
+        [("scripts/prove_tests.py", 'f"pytest exit status: {proc.returncode}\\n\\n--- stdout', 'f"\\n\\n--- stdout')],
+    ),
     Mutant(  # steering, after the harness sweep: no leg only reports
         "the-windows-leg-counts-what-it-should-not",
         "tests/test_prove_tests.py::test_every_leg_fails_the_run_on_a_mutant_that_does_not_count",
         [
             (
                 "scripts/prove_tests.py",
-                '        return Result(m.name, "not-caught", why)  # on every system: no leg only reports (steering)\n',
-                '        return Result(m.name, "killed" if sys.platform == "win32" else "not-caught", why)\n',
+                '        return Result(m.name, "not-caught", why, log=log)  # on every system: no leg only reports (steering)\n',
+                '        return Result(m.name, "killed" if sys.platform == "win32" else "not-caught", why, log=log)\n',
             )
         ],
     ),
@@ -2129,9 +2168,9 @@ MUTANTS += [
         [
             (
                 "scripts/prove_tests.py",
-                '            return Result(m.name, "error", f"{why}: {proc.stdout[-400:]}{proc.stderr[-400:]}")\n',
+                '            return Result(m.name, "error", f"{why}: {proc.stdout[-400:]}{proc.stderr[-400:]}", log=log)\n',
                 '            if sys.platform != "win32":\n'
-                '                return Result(m.name, "error", f"{why}: {proc.stdout[-400:]}{proc.stderr[-400:]}")\n',
+                '                return Result(m.name, "error", f"{why}: {proc.stdout[-400:]}{proc.stderr[-400:]}", log=log)\n',
             )
         ],
     ),
@@ -3814,6 +3853,32 @@ class Result:
     status: str  # killed | survived | not-caught | missing | error
     detail: str = ""
     seconds: float = 0.0  # wall time of the mutant's copy, edit and test run (the owner wants speed measured)
+    log: str = ""  # F72: for a mutant not killed, what its target's run printed and its exit status
+
+
+def _log(name: str, test: str, run: str, proc: subprocess.CompletedProcess[str], outcome: Path | None) -> str:
+    """F72: a mutant survived once in CI and never again, and no output was kept for its passing test, so
+    which path it took is not known. A mutant not killed now keeps its target's whole output (a passing
+    test's included), its exit status and what each test recorded; CI keeps these as an artifact."""
+    reports = _reports(outcome) if outcome is not None else None
+    return (
+        f"mutant: {name}\ntarget: {test}\nrun: {run}\nsystem: {sys.platform}, Python {platform.python_version()}\n"
+        f"pytest exit status: {proc.returncode}\n\n--- stdout ---\n{proc.stdout}\n--- stderr ---\n{proc.stderr}\n"
+        f"--- what each test recorded ---\n{json.dumps(reports, indent=1)}\n"
+    )
+
+
+def keep_evidence(evidence: Path | None, results: list[Result]) -> list[Path]:
+    """Write the log of every result that has one to `evidence`, one file per mutant; returns the files."""
+    kept = [r for r in results if r.log]
+    if evidence is None or not kept:
+        return []
+    evidence.mkdir(parents=True, exist_ok=True)
+    out = []
+    for r in kept:
+        (path := evidence / f"{r.name}.txt").write_text(r.log, encoding="utf-8")
+        out.append(path)
+    return out
 
 
 def _copy(src: Path) -> Path:
@@ -3895,7 +3960,7 @@ def _plugin_dir(root: Path) -> Path:
 
 
 def _pytest(
-    work: Path, *tests: str, examples: Path | None = None, outcome: Path | None = None
+    work: Path, *tests: str, examples: Path | None = None, outcome: Path | None = None, everything: bool = False
 ) -> subprocess.CompletedProcess[str]:
     env = {**os.environ, "PYTHONPATH": str(work), "PYTHONDONTWRITEBYTECODE": "1"}
     env.pop("AGENTGRAPH_EXAMPLE_DB", None)
@@ -3911,7 +3976,8 @@ def _pytest(
         env["PYTHONPATH"] = os.pathsep.join([str(work), str(_plugin_dir(work.parent))])
         env["PROVE_OUTCOME"] = str(outcome)
         plug = ["-p", PLUGIN]
-    cmd = [sys.executable, "-m", "pytest", "-x", "-q", "-p", "no:cacheprovider", *plug, "--timeout=60", *tests]
+    shown = ["-rA"] if everything else []  # F72: a passing test's captured output and log are printed too
+    cmd = [sys.executable, "-m", "pytest", "-x", "-q", "-p", "no:cacheprovider", *plug, *shown, "--timeout=60", *tests]
     try:
         return subprocess.run(cmd, cwd=work, env=env, capture_output=True, text=True, timeout=600)
     finally:
@@ -3986,25 +4052,28 @@ def _run_mutant(src: Path, m: Mutant, examples: Path | None) -> Result:
         # The target first runs unchanged, alone, in this same copy, and must pass there (the harness sweep:
         # a test that fails here for a reason of the copy's own would otherwise count as catching the mutant).
         unchanged = work.parent / "unchanged.json"
-        proc = _pytest(work, m.test, outcome=unchanged)
+        proc = _pytest(work, m.test, outcome=unchanged, everything=True)
         if proc.returncode != 0 or not _ran_clean(_reports(unchanged) or [], m.test):
             why = f"{m.test} does not pass unchanged in the mutant's copy (pytest exit {proc.returncode})"
-            return Result(m.name, "error", f"{why}: {proc.stdout[-400:]}{proc.stderr[-400:]}")
+            log = _log(m.name, m.test, "unchanged", proc, unchanged)
+            return Result(m.name, "error", f"{why}: {proc.stdout[-400:]}{proc.stderr[-400:]}", log=log)
         missing = _apply(work, m)
         if missing:
             return Result(m.name, "missing", missing)
         mutated = work.parent / "mutated.json"
-        proc = _pytest(work, m.test, examples=examples, outcome=mutated)
+        proc = _pytest(work, m.test, examples=examples, outcome=mutated, everything=True)
+        log = _log(m.name, m.test, "mutated", proc, mutated)
         if proc.returncode == 0:
-            return Result(m.name, "survived", f"{m.test} still passes")
+            return Result(m.name, "survived", f"{m.test} still passes", log=log)
         if proc.returncode not in (1,):
-            return Result(m.name, "error", f"pytest exit {proc.returncode}: {proc.stdout[-400:]}{proc.stderr[-400:]}")
+            tail = f"{proc.stdout[-400:]}{proc.stderr[-400:]}"
+            return Result(m.name, "error", f"pytest exit {proc.returncode}: {tail}", log=log)
         reports = _reports(mutated)
         why = caught(reports, m)
         if why is None:
             first = next(r for r in reports or [] if r["outcome"] == "failed")
             return Result(m.name, "killed", f"{m.test} by {first['type']} at {first.get('site')}")
-        return Result(m.name, "not-caught", why)  # on every system: no leg only reports (steering)
+        return Result(m.name, "not-caught", why, log=log)  # on every system: no leg only reports (steering)
     finally:
         shutil.rmtree(work.parent, ignore_errors=True)
 
@@ -4021,9 +4090,11 @@ def baseline(src: Path, mutants: list[Mutant]) -> Result:
         )
         if not probe.stdout.strip().startswith(str(work)):
             return Result("baseline", "error", f"copy does not import its own agentgraph: {probe.stdout}{probe.stderr}")
-        proc = _pytest(work, *sorted({m.test for m in mutants}))
+        tests = sorted({m.test for m in mutants})
+        proc = _pytest(work, *tests)
         if proc.returncode != 0:
-            return Result("baseline", "error", f"unmutated tests fail:\n{proc.stdout[-1500:]}")
+            log = _log("baseline", " ".join(tests), "unchanged, together", proc, None)
+            return Result("baseline", "error", f"unmutated tests fail:\n{proc.stdout[-1500:]}", log=log)
         return Result("baseline", "ok")
     finally:
         shutil.rmtree(work.parent, ignore_errors=True)
@@ -4050,10 +4121,11 @@ def longest_first(mutants: list[Mutant], times: dict[str, float]) -> list[Mutant
 
 
 def prove(
-    mutants: list[Mutant], src: Path = GRAPH, jobs: int = 4, cache: Path | None = None
+    mutants: list[Mutant], src: Path = GRAPH, jobs: int = 4, cache: Path | None = None, evidence: Path | None = None
 ) -> tuple[int, list[Result]]:
     """Run `mutants`; with a `cache` directory, in the order its recorded times give, each with its own
-    Hypothesis examples kept there, and the times of this run written back."""
+    Hypothesis examples kept there, and the times of this run written back; with an `evidence` directory,
+    the log of every mutant not killed written there (F72)."""
     times = _read_times(cache)
     if cache is not None:
         mutants = longest_first(mutants, times)
@@ -4064,6 +4136,7 @@ def prove(
     try:
         base = baseline(snap, mutants)
         if base.status != "ok":
+            keep_evidence(evidence, [base])
             return 2, [base]
         with ThreadPoolExecutor(max_workers=jobs) as pool:
             results = list(pool.map(lambda m: run_mutant(snap, m, examples), mutants))
@@ -4073,6 +4146,7 @@ def prove(
         cache.mkdir(parents=True, exist_ok=True)
         times.update({r.name: round(r.seconds, 1) for r in results})
         _times_file(cache).write_text(json.dumps(times, indent=0, sort_keys=True), encoding="utf-8")
+    keep_evidence(evidence, results)
     bad = [r for r in results if r.status != "killed"]
     return (1 if bad else 0), results
 
@@ -4124,6 +4198,12 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         help="keep each mutant's time (to run the longest first) and its Hypothesis examples here (CI caches it)",
     )
+    ap.add_argument(
+        "--evidence",
+        metavar="DIR",
+        type=Path,
+        help="write each mutant not killed here: its target's whole output and exit status (CI keeps it, F72)",
+    )
     args = ap.parse_args(argv)
     here = "win32" if sys.platform == "win32" else "posix"
     only = args.only
@@ -4134,12 +4214,14 @@ def main(argv: list[str] | None = None) -> int:
             print("no mutant of a changed file runs on this platform")
             return 0
     chosen = choose(MUTANTS, here, only, args.platform_only)
-    code, results = prove(chosen, GRAPH, args.jobs, args.cache)
+    code, results = prove(chosen, GRAPH, args.jobs, args.cache, args.evidence)
     for r in results:
         print(f"{r.status:9} {r.name:32} {r.detail}")
     counts = {s: sum(r.status == s for r in results) for s in ("killed", "survived", "not-caught", "missing", "error")}
     print(" ".join(f"{k}={v}" for k, v in counts.items()), f"of {len(chosen)} mutants")
     summarize(results)
+    if args.evidence is not None and (kept := [r.name for r in results if r.log]):
+        print(f"kept the output of each mutant not killed in {args.evidence}: {', '.join(kept)}")
     return code
 
 

@@ -355,6 +355,10 @@ def test_a_sets_state():
 
 def test_b_needs_a():
     assert STATE == [1] and double(1) == 2
+
+
+def test_says_which_path():
+    print("took the refusal path" if double(1) != 2 else "took the main path")
 """
 
 
@@ -454,3 +458,27 @@ def test_every_leg_fails_the_run_on_a_mutant_that_does_not_count(tmp_path, monke
         got[system] = (code != 0, sorted((r.name, r.status) for r in results))
     want = (True, [("a", "survived"), ("b", "error"), ("e", "not-caught")])
     assert got == {"linux": want, "win32": want}, got
+
+
+def test_a_mutant_not_killed_leaves_its_targets_output_and_exit_status(tmp_path):
+    """F72: `orphan-ignores-start-time` survived once in CI (the vendored job at 18f9beb) and never again, and
+    which path its passing test took is not known: no output was kept. A mutant not killed now leaves, in the
+    directory CI keeps as an artifact, its target's whole output, a passing test's printed lines included,
+    and its exit status; a killed one leaves nothing."""
+    src = _fixture_tree(tmp_path)
+    edit = [("agentgraph/m.py", "return x * 2", "return x * 3")]
+    says = Mutant("s", "tests/test_m.py::test_says_which_path", edit)  # passes, printing the path it took
+    killed = Mutant("k", "tests/test_m.py::test_double", edit)
+    crash = Mutant("e", "tests/test_m.py::test_double", [("agentgraph/m.py", "return x * 2", "return x * two")])
+    evidence = tmp_path / "evidence"
+    code, results = prove_tests.prove([says, killed, crash], src, jobs=1, evidence=evidence)
+    assert code == 1 and sorted((r.name, r.status) for r in results) == [
+        ("e", "not-caught"),
+        ("k", "killed"),
+        ("s", "survived"),
+    ]
+    assert sorted(p.name for p in evidence.iterdir()) == ["e.txt", "s.txt"]
+    survived = (evidence / "s.txt").read_text(encoding="utf-8")
+    assert "pytest exit status: 0" in survived and "took the refusal path" in survived, survived
+    crashed = (evidence / "e.txt").read_text(encoding="utf-8")
+    assert "pytest exit status: 1" in crashed and "NameError" in crashed, crashed

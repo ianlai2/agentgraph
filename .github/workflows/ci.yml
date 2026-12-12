@@ -77,6 +77,8 @@ jobs:
       # this job, not after its other tests; Linux runs every test here.
       GRAPH_SHARD: ${{ matrix.os == 'windows-latest' && 'fast' || 'all' }}
       PROVE_CACHE: ${{ github.workspace }}/.prove-cache
+      # F72: each mutant not killed leaves its target's whole output and exit status here, kept on failure
+      PROVE_EVIDENCE: ${{ github.workspace }}/.prove-evidence
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -95,6 +97,13 @@ jobs:
         run: uv sync --locked
       - name: checks (ruff, format, pyright, import-linter, pytest, mutants)
         run: graph/scripts/check.sh
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: mutant-evidence-${{ matrix.os }}
+          path: .prove-evidence
+          if-no-files-found: ignore
+          retention-days: 30
 
   graph-slow:
     # Speed item 3: the Windows leg's slowest test files, run beside the graph job's other Windows tests.
@@ -147,7 +156,14 @@ jobs:
           cd "$VENDORED"
           git init -q .   # a vendoring repo has its own git; graph/ must not need ours
           uv sync --locked
-          PROVE_CACHE="$GITHUB_WORKSPACE/.prove-cache" scripts/check.sh
+          PROVE_CACHE="$GITHUB_WORKSPACE/.prove-cache" PROVE_EVIDENCE="$GITHUB_WORKSPACE/.prove-evidence" scripts/check.sh
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: mutant-evidence-vendored
+          path: .prove-evidence
+          if-no-files-found: ignore
+          retention-days: 30
 
   docker:
     # Task 6.3: the deploy image builds, answers /healthz, has the graph CLI, and stops cleanly.

@@ -45,12 +45,14 @@ fi
 rm -f "$log"
 cache=()  # speed items 1 and 2: CI keeps the mutants' times and Hypothesis examples between runs
 if [ -n "${PROVE_CACHE:-}" ]; then cache=(--cache "$PROVE_CACHE"); fi
+evidence=()  # F72: each mutant not killed leaves its target's whole output and exit status there; CI keeps it
+if [ -n "${PROVE_EVIDENCE:-}" ]; then evidence=(--evidence "$PROVE_EVIDENCE"); fi
 if [ "$shard" != slow ] && [ -f scripts/prove_tests.py ]; then
   # Windows proves the mutants for its own code paths; Linux proves every other one. All 225 on Windows
   # ran past the job's 20-minute limit (C54).
   case "$(uname -s)" in
-    MINGW* | MSYS* | CYGWIN*) run uv run python scripts/prove_tests.py --platform-only ${cache[@]+"${cache[@]}"} ;;
-    *) run uv run python scripts/prove_tests.py ${cache[@]+"${cache[@]}"} ;;
+    MINGW* | MSYS* | CYGWIN*) run uv run python scripts/prove_tests.py --platform-only ${cache[@]+"${cache[@]}"} ${evidence[@]+"${evidence[@]}"} ;;
+    *) run uv run python scripts/prove_tests.py ${cache[@]+"${cache[@]}"} ${evidence[@]+"${evidence[@]}"} ;;
   esac
 fi
 echo "all checks passed"
