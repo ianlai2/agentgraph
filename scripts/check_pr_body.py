@@ -41,6 +41,8 @@ JUDGES = frozenset(
     }
 )
 JUDGES_HEADING = "Changes to what judges this PR"
+# The repository is public: no body links the agent session page that wrote it (the owner had them removed)
+SESSION_PAGE = re.compile(r"claude\.ai/code/session_", re.I)
 
 
 def items(template: Path = TEMPLATE) -> list[str]:
@@ -84,6 +86,9 @@ def problems(
     gardener = _section(body, "Gardener")
     if log_changed and (gardener is None or not gardener.strip()):
         out.append(f"the PR changes {LOG}, so its body needs a `## Gardener` section: what was linted and cleaned up")
+    for n, line in enumerate(body.splitlines(), 1):
+        if SESSION_PAGE.search(line):  # never repeat the address: the log of the check is public too
+            out.append(f"line {n} holds the address of an agent session page; the repository is public: remove it")
     named = _section(body, JUDGES_HEADING) or ""
     for path in judges_changed or []:
         if f"`{path}`" not in named:
