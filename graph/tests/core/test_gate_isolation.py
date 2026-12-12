@@ -143,6 +143,23 @@ def test_a_runner_cannot_name_its_own_pass_isolated_or_dogfood(make_orc):
         assert [r["gate_result"] for r in records(orc, row["id"]) if r["agent"] == "v"][-1] == GATE_NOT_ISOLATED
 
 
+def test_a_runner_never_gets_more_than_the_gate_it_reported(make_orc, monkeypatch):
+    """Row 1.4, its other side: the orchestrator gives a passing label, and never one stronger than the runner
+    reported. A runner whose isolation proof is recorded, reporting its gate not isolated (or the dogfood
+    label), is not recorded as an isolated pass: its run still waits for the human."""
+    from agentgraph.core import orchestrator
+    from agentgraph.core.orchestrator import GATE_DOGFOOD
+
+    monkeypatch.setattr(orchestrator, "ISOLATED_GATES", frozenset({"canary-probe-1"}))
+    for weaker in (GATE_NOT_ISOLATED, GATE_DOGFOOD):
+        ver = verifier("pass", gate=weaker)
+        ver.gate_isolation = "canary-probe-1"  # type: ignore[attr-defined]
+        orc = graph(make_orc, ver, finish_when_told)
+        row = drive(orc, "g", "c")
+        assert row["status"] == "awaiting_acceptance", (weaker, row["status"], row["result"])
+        assert [r["gate_result"] for r in records(orc, row["id"]) if r["agent"] == "v"][-1] == GATE_NOT_ISOLATED
+
+
 def test_a_plain_pass_in_the_record_counts_as_not_isolated(make_orc):
     """A record written before this change says `pass` without saying whether the gate was isolated; it is
     read as not isolated, so the human decides (the conservative reading)."""

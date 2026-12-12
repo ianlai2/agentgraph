@@ -3193,13 +3193,18 @@ MUTANTS += [
         [(ORC, 'if meta.get("gate_result") in PASSING:  # what it counts as', "if False:  # what it counts as")],
     ),
     Mutant(
+        "a-runner-gets-more-than-the-gate-it-reported",
+        "tests/core/test_gate_isolation.py::test_a_runner_never_gets_more_than_the_gate_it_reported",
+        [(ORC, 'if proven and reported in ("pass", GATE_ISOLATED_PASS):', "if proven:")],
+    ),
+    Mutant(
         "a-named-isolation-proof-counts-unrecorded",
         "tests/core/test_gate_isolation.py::test_only_a_gate_proven_isolated_passes",
         [
             (
                 ORC,
-                'if getattr(node.runner, "gate_isolation", None) in ISOLATED_GATES:',
-                'if getattr(node.runner, "gate_isolation", None):',
+                'proven = getattr(node.runner, "gate_isolation", None) in ISOLATED_GATES',
+                'proven = bool(getattr(node.runner, "gate_isolation", None))',
             )
         ],
     ),

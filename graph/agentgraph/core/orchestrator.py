@@ -461,7 +461,8 @@ class Orchestrator:
             if capped:  # at most inconclusive: in the record, the final gate and the verdict artifact
                 meta["verdict"] = SAME_VENDOR_VERDICT
             if meta.get("gate_result") in PASSING:  # what it counts as, in the record and the final gate: a
-                meta["gate_result"] = self._gate_pass(node)  # passing label is the orchestrator's (row 1.4)
+                meta["gate_result"] = self._gate_pass(node, meta["gate_result"])  # passing label is the
+                # orchestrator's (row 1.4), never stronger than the runner reported
             action = self._validate(node, res.action, run_id, meta)
             if capped:
                 action = _cap_verdict_artifact(action)
@@ -709,9 +710,11 @@ class Orchestrator:
             return DOGFOOD_END
         return AWAITING
 
-    def _gate_pass(self, node: Node) -> str:
-        """What a passing test gate counts as: a pass only from a gate whose isolation proof is recorded."""
-        if getattr(node.runner, "gate_isolation", None) in ISOLATED_GATES:
+    def _gate_pass(self, node: Node, reported: str) -> str:
+        """What a passing test gate counts as: a pass only from a gate whose isolation proof is recorded, and
+        only when its runner reported a pass; a runner that reported its gate not isolated never gets more."""
+        proven = getattr(node.runner, "gate_isolation", None) in ISOLATED_GATES
+        if proven and reported in ("pass", GATE_ISOLATED_PASS):
             return GATE_ISOLATED_PASS
         return GATE_DOGFOOD if self.limits.dogfood else GATE_NOT_ISOLATED
 
