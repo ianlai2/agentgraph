@@ -81,11 +81,18 @@ def test_stdin_comes_from_a_file(tmp_path):
     assert out["stdin"] == text and out["argv"] == []
 
 
-def test_a_child_that_writes_too_much_is_killed_while_it_runs():
+def test_a_child_that_writes_too_much_is_killed_while_it_runs(tmp_path):
     """Runner hardening 2.1: output went to temp files and was capped only when read back, so a child
     could fill the disk before it exited. It is now killed once it writes more than max_output."""
-    flood = "import sys, time\nwhile True:\n    sys.stdout.write('x' * 65536); sys.stdout.flush(); time.sleep(0.01)"
-    res = run_tree([sys.executable, "-c", flood], timeout=8, max_output=1024 * 1024)  # ~6 MB/s at most
+    # 4 MB, then 2 s more alive and a mark that it finished: a cap checked only once output is read lets it
+    # finish on its own (audit, 1: caught on that state, not by waiting out the 8 s timeout).
+    done = tmp_path / "finished"
+    flood = (
+        "import pathlib, sys, time\nfor _ in range(64):\n    sys.stdout.write('x' * 65536); sys.stdout.flush()\n"
+        f"time.sleep(2)\npathlib.Path({str(done)!r}).write_text('x')"
+    )
+    res = run_tree([sys.executable, "-c", flood], timeout=8, max_output=1024 * 1024)
+    assert not done.exists(), "the child ran to its end: it was not killed while it wrote"
     assert res.overflowed and not res.timed_out and res.returncode is None
 
 

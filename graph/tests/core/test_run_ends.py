@@ -26,8 +26,10 @@ def test_a_run_past_its_wall_clock_ends_timed_out_and_its_call_is_stopped(make_o
     with the limit named, not `failed` nor `stalled`: a per-call timeout alone never bounds the whole run."""
     clock = StepClock()
     entered, stopped = threading.Event(), threading.Event()
+    seen = {}
 
     def slow(inp, ctx):
+        seen["cancel"] = ctx.cancel
         entered.set()
         if _until(ctx.cancel):
             stopped.set()
@@ -46,9 +48,13 @@ def test_a_run_past_its_wall_clock_ends_timed_out_and_its_call_is_stopped(make_o
             clock.advance(61)
             orc._watch_once()
             row = _row(orc, run_id)  # the watchdog's pass ends it; no wait on real time
-            assert await asyncio.to_thread(_until, stopped), "the call in flight was not stopped with the run"
+            # and stops the call in flight in that same pass: a state read at once, not a wait that runs out
+            assert seen["cancel"].is_set(), "the call in flight was not stopped with the run"
+            assert await asyncio.to_thread(_until, stopped)
             return row
         finally:
+            if "cancel" in seen:
+                seen["cancel"].set()  # a call the run did not stop ends here, not at its 10 s cap (audit, 1)
             await orc.stop()
 
     row = asyncio.run(go())

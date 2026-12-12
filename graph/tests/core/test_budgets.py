@@ -125,7 +125,9 @@ def test_retries_stop_at_the_token_budget(make_orc):
     """Review risk 10: the budget was checked only after a successful call, so a node whose calls kept
     failing kept spending until its attempts ran out. Now every call is checked before it is made."""
     runner = FnRunner(lambda inp, ctx: RunResult({"send": "not a list"}, {"vendor": "test", "tokens_in": 600}))
-    orc = make_orc([Node("a", runner, "")], max_tokens=1000, max_attempts=10)
+    # Three attempts are enough to tell (the third would start over budget) and keep a mutant's retries, whose
+    # backoff is real time, from running out ten attempts before it is caught (audit, 1).
+    orc = make_orc([Node("a", runner, "")], max_tokens=1000, max_attempts=3)
     row = drive(orc, "g", "a")
     assert row["status"] == "failed" and "token budget" in row["result"]
     assert len(runner.calls) == 2  # the third call would start over budget

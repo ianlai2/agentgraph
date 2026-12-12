@@ -69,6 +69,9 @@ class Mutant:
     # as expected; a name, import, syntax or attribute error never is (NEVER_EXPECTED).
     expect: tuple[str, ...] = ()
     why: str = ""  # why each expected type is the defect's own symptom (shown in the harness sweep's list)
+    # Why this kill must follow a real wait running out (a real process's own time), when it does: a stated
+    # limit, named in the PR body. Without it a kill whose call sat idle past IDLE_LIMIT does not count.
+    waits: str = ""
 
 
 MUTANTS = [
@@ -333,6 +336,7 @@ MUTANTS += [
         "tests/runners/test_procs.py::test_timeout_kills_the_tree",
         [(PROCS, 'kwargs["start_new_session"] = True', 'kwargs["start_new_session"] = False')],
         platform="posix",
+        waits="a grandchild left alive is seen only by waiting for it to die (wait_gone's 5 s)",
     ),
     Mutant(
         "no-job-object",
@@ -342,6 +346,7 @@ MUTANTS += [
             (PROCS, "                self.job.terminate()", "                pass"),
         ],
         platform="win32",
+        waits="a grandchild left alive is seen only by waiting for it to die (wait_gone's 5 s)",
     ),
     Mutant(
         "no-output-cap",
@@ -487,12 +492,14 @@ MUTANTS += [
         "serve-without-workers",
         "tests/cli/test_serve.py::test_serve_runs_workers_console_and_stops_cleanly",
         [(CLI, "    orc.start()\n", "")],
+        waits="a real `graph serve` process: a run nobody works is seen only by its not ending",
     ),
     Mutant(
         "serve-ignores-sigint",
         "tests/cli/test_serve.py::test_serve_runs_workers_console_and_stops_cleanly",
         [(CLI, "add_signal_handler(sig, stop.set)", "add_signal_handler(sig, lambda: None)")],
         platform="posix",
+        waits="a real `graph serve` process: one that ignores the signal is seen only by its not stopping",
     ),
     Mutant(
         "console-reads-without-token",
@@ -549,6 +556,7 @@ MUTANTS += [
         "verify-drives-past-a-question",
         "tests/test_verify_graph.py::test_a_question_for_the_human_stops_the_drive_unanswered",
         [(VERIFY, "            if asks:\n                break", "            if False:\n                break")],
+        waits="a real verify-graph run in its own process, driven until its --timeout",
     ),
     Mutant(
         "verify-ignores-failing-tests",
@@ -647,6 +655,7 @@ MUTANTS += [
         "toy-graph-without-handoff",
         "tests/runners/test_toy_graph.py::test_rehearsal_of_the_real_run",
         [(TOY, 'ImplementerHandoff(make("implementer", "edit"), change)', 'make("implementer", "edit")')],
+        waits="a real verify-graph run in its own process, which ends only when the run goes quiet",
     ),
     # C23 graph-topology: a node's input is a precondition checked in code, never retried.
     Mutant(
@@ -740,6 +749,7 @@ MUTANTS += [
             )
         ],
         platform="posix",  # the dogfood tests skip on Windows (the gate runs through sh)
+        waits="a real verify-graph run in its own process, which ends only when the run goes quiet",
     ),
     Mutant(
         "readme-example-drops-the-result",
@@ -2132,6 +2142,39 @@ MUTANTS += [
                 "scripts/prove_tests.py",
                 '            return Result(m.name, "survived", f"{m.test} still passes", log=log)\n',
                 '            return Result(m.name, "survived", f"{m.test} still passes")\n',
+            )
+        ],
+    ),
+    Mutant(  # audit, 1: a kill that follows a wait running out counts like any other
+        "a-kill-after-a-wait-runs-out-counts",
+        "tests/test_prove_tests.py::test_a_kill_that_follows_a_wait_running_out_does_not_count",
+        [
+            (
+                "scripts/prove_tests.py",
+                "            if idler > IDLE_LIMIT and idler > 4 * (slower - idler) and not m.waits:\n",
+                "            if False:\n",
+            )
+        ],
+    ),
+    Mutant(  # audit, 1: a kill that worked longer, so also sat longer on I/O and for a core, is refused
+        "a-kill-that-worked-longer-does-not-count",
+        "tests/test_prove_tests.py::test_a_kill_that_follows_a_wait_running_out_does_not_count",
+        [
+            (
+                "scripts/prove_tests.py",
+                "            if idler > IDLE_LIMIT and idler > 4 * (slower - idler) and not m.waits:\n",
+                "            if idler > IDLE_LIMIT and not m.waits:\n",
+            )
+        ],
+    ),
+    Mutant(  # audit, 1: a mutant that states why it must wait is refused all the same
+        "a-stated-wait-is-not-heard",
+        "tests/test_prove_tests.py::test_a_kill_that_follows_a_wait_running_out_does_not_count",
+        [
+            (
+                "scripts/prove_tests.py",
+                "            if idler > IDLE_LIMIT and idler > 4 * (slower - idler) and not m.waits:\n",
+                "            if idler > IDLE_LIMIT and idler > 4 * (slower - idler):\n",
             )
         ],
     ),
@@ -3865,6 +3908,8 @@ class Result:
     detail: str = ""
     seconds: float = 0.0  # wall time of the mutant's copy, edit and test run (the owner wants speed measured)
     log: str = ""  # F72: for a mutant not killed, what its target's run printed and its exit status
+    slower: float = 0.0  # how much longer the failing call took than the same test's unchanged pass, in s
+    idler: float = 0.0  # how much longer it sat idle (wall time less CPU) than the unchanged pass, in s
 
 
 def _log(name: str, test: str, run: str, proc: subprocess.CompletedProcess[str], outcome: Path | None) -> str:
@@ -3902,6 +3947,13 @@ def _copy(src: Path) -> Path:
 # `pytest.fail` / `pytest.raises` failure, in the test's own call. A timeout, a set-up or teardown error and
 # any other exception do not, unless the mutant names that exception type as the expected symptom.
 COUNTS = ("assert", "fail")
+# Seconds a killing call may sit idle (wall time less CPU) beyond the same test's unchanged pass: half the
+# 10 s floor on a test's wait for an event, so a kill that only lands when such a wait runs out never counts
+# (audit, 1). Idle, not wall time: a slower machine adds CPU time to both runs, a wait only to the mutant's.
+# And only when idle is nearly all the extra time (over four times the extra CPU): a call that works longer also
+# sits longer in I/O and in the queue for a core (cold mailbox mutants: idle 0.3 of the extra CPU, 1.6 on two cores),
+# while waiting out a cap adds next to no CPU. A cap waited out by spinning on the CPU is not caught.
+IDLE_LIMIT = 5.0
 NEVER_EXPECTED = frozenset({"NameError", "UnboundLocalError", "ImportError", "ModuleNotFoundError", "SyntaxError"})
 NEVER_EXPECTED |= {"IndentationError", "AttributeError"}
 NEVER_EXPECTED |= {"TimeoutError"}  # a wait that ran out proves nothing about the state (round 18, row 5)
@@ -3943,6 +3995,20 @@ def _site(excinfo, root):
     return raised if seen in (None, raised) else f"{raised} (in the test at {seen})"
 
 
+def _cpu():
+    t = os.times()  # this process's threads and the children it reaped
+    return t.user + t.system + t.children_user + t.children_system
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_call(item):
+    # how long the call sat idle: its wall time less the CPU it and its children used (a wait, not work)
+    import time
+    wall, cpu = time.perf_counter(), _cpu()
+    yield
+    item._prove_idle = max(0.0, (time.perf_counter() - wall) - (_cpu() - cpu))
+
+
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_makereport(item, call):
     outcome = yield
@@ -3954,6 +4020,8 @@ def pytest_runtest_makereport(item, call):
             "kind": None if e is None or not rep.failed else _kind(e),
             "type": None if e is None or not rep.failed else type(e).__name__,
             "site": _site(call.excinfo, item.config.rootpath) if e is not None and rep.failed else None,
+            "seconds": round(rep.duration, 3),
+            "idle": round(getattr(item, "_prove_idle", 0.0), 3) if rep.when == "call" else 0.0,
         })
 
 
@@ -4083,7 +4151,19 @@ def _run_mutant(src: Path, m: Mutant, examples: Path | None) -> Result:
         why = caught(reports, m)
         if why is None:
             first = next(r for r in reports or [] if r["outcome"] == "failed")
-            return Result(m.name, "killed", f"{m.test} by {first['type']} at {first.get('site')}")
+            before = {r["test"]: r for r in _reports(unchanged) or [] if r["when"] == "call"}
+            was = before.get(first["test"], {})
+            slower = first.get("seconds", 0.0) - was.get("seconds", 0.0)
+            idler = first.get("idle", 0.0) - was.get("idle", 0.0)
+            why = f"{m.test} by {first['type']} at {first.get('site')}"
+            if idler > IDLE_LIMIT and idler > 4 * (slower - idler) and not m.waits:
+                why += (
+                    f", only after sitting idle {idler:.1f} s longer than its unchanged pass (limit {IDLE_LIMIT:g} s),"
+                    f" against {slower - idler:.1f} s more work:"
+                    " a kill that follows a wait running out; make it fail on a state, or state why it must wait"
+                )
+                return Result(m.name, "not-caught", why, log=log, slower=slower, idler=idler)
+            return Result(m.name, "killed", why, slower=slower, idler=idler)
         return Result(m.name, "not-caught", why, log=log)  # on every system: no leg only reports (steering)
     finally:
         shutil.rmtree(work.parent, ignore_errors=True)

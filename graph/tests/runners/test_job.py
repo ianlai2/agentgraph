@@ -67,8 +67,12 @@ def test_failed_job_raises_with_exit_code_and_is_retried(tmp_path, make_orc):
 
 
 def test_gpu_budget_reached_mid_job_kills_it(tmp_path):
-    # 3600 GPUs declared: each wall second is one GPU-hour, so 0.5 GPU-hours left lasts 0.5 s.
-    job = JobRunner([PY, "-c", "import time; time.sleep(30)"], "analyst", gpus=3600, poll=0.05)
+    # 3600 GPUs declared: each wall second is one GPU-hour, so 0.5 GPU-hours left lasts 0.5 s. The job marks
+    # that it finished at 3 s: a budget checked only after the job lets it get there, caught on that state
+    # rather than by waiting out a long job (audit, 1).
+    done = tmp_path / "finished"
+    script = f"import pathlib, time; time.sleep(3); pathlib.Path({str(done)!r}).write_text('x')"
+    job = JobRunner([PY, "-c", script], "analyst", gpus=3600, poll=0.05)
     t0 = time.monotonic()
     with pytest.raises(BudgetExceeded):
         job.run(
@@ -77,6 +81,7 @@ def test_gpu_budget_reached_mid_job_kills_it(tmp_path):
                 "r", "trainer", workdir=str(tmp_path), state_dir=str(tmp_path / "state"), gpu_hours_remaining=0.5
             ),
         )
+    assert not done.exists(), "the job ran to its end: the budget was not checked while it ran"
     assert time.monotonic() - t0 < 10
 
 

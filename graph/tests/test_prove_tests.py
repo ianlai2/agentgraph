@@ -309,6 +309,9 @@ def test_the_mailbox_machine_uses_the_example_database_it_is_given(tmp_path):
 
 FIXTURE_CODE = "def double(x):\n    return x * 2\n\n\ndef ready():\n    return True\n"
 FIXTURE_TESTS = """import os
+import threading
+import time
+
 import pytest
 from agentgraph.m import double, ready
 
@@ -355,6 +358,21 @@ def test_a_sets_state():
 
 def test_b_needs_a():
     assert STATE == [1] and double(1) == 2
+
+
+def test_double_or_waits_out_a_cap():
+    if double(2) != 4:
+        threading.Event().wait(1.0)  # a wait for an event that never comes, running out
+    assert double(2) == 4
+
+
+def test_double_or_works_longer():
+    if double(2) != 4:
+        end = time.process_time() + 1.5
+        while time.process_time() < end:  # more work: CPU time, most of the extra
+            pass
+        threading.Event().wait(0.6)  # and some of it idle, as I/O and the queue for a core are
+    assert double(2) == 4
 
 
 def test_says_which_path():
@@ -415,6 +433,25 @@ def test_a_mutant_counts_only_when_its_target_fails_by_an_assertion(tmp_path, mo
         "no record": "not-caught",
         "syntax error": "error",
     }
+
+
+def test_a_kill_that_follows_a_wait_running_out_does_not_count(tmp_path, monkeypatch):
+    """Audit, 1: a kill that landed only when a real-time cap ran out counted like any other. A kill counts only
+    when its failing call sat idle no more than IDLE_LIMIT beyond the same test's unchanged pass, or when that
+    idle time is under four times the extra work (a call that works longer waits longer on I/O and for a core), unless
+    the mutant states why it must wait (a stated limit, named in the PR body)."""
+    monkeypatch.setattr(prove_tests, "IDLE_LIMIT", 0.5)  # the fixture's wait is 1 s, not the real 10 s floor
+    src = _fixture_tree(tmp_path)
+    edit = [("agentgraph/m.py", "return x * 2", "return x * 3")]
+    waits = Mutant("w", "tests/test_m.py::test_double_or_waits_out_a_cap", edit)
+    stated = Mutant("s", "tests/test_m.py::test_double_or_waits_out_a_cap", edit, waits="a real process's own time")
+    at_once = Mutant("a", "tests/test_m.py::test_double", edit)
+    working = Mutant("k", "tests/test_m.py::test_double_or_works_longer", edit)  # idle past the limit, mostly work
+    _, results = prove_tests.prove([waits, stated, at_once, working], src, jobs=1)
+    got = {r.name: r.status for r in results}
+    assert got == {"w": "not-caught", "s": "killed", "a": "killed", "k": "killed"}
+    late = next(r for r in results if r.name == "w")
+    assert late.idler > 0.5 and "a wait running out" in late.detail and late.log
 
 
 def test_the_target_must_pass_unchanged_in_the_mutants_own_copy(tmp_path, monkeypatch):
