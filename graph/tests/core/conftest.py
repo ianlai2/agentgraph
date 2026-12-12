@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
+import math
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -54,6 +56,7 @@ class Wake:
         self._lock = threading.Lock()
         self._events: list[threading.Event] = []
         self.fired = False
+        self.were_set: list[bool] = []  # for each registered event, whether something else set it before the wake
 
     def register(self, event: threading.Event) -> None:
         with self._lock:
@@ -64,6 +67,7 @@ class Wake:
     def fire(self) -> None:
         with self._lock:
             self.fired = True
+            self.were_set = [event.is_set() for event in self._events]
             for event in self._events:
                 event.set()
 
@@ -88,6 +92,25 @@ class Beats:
             await asyncio.Event().wait()  # never set: the heartbeat is cancelled when the runner ends
         self.asked.append(seconds)
         self.clock.advance(seconds + (self.late.pop(0) if self.late else 0.0))
+
+
+class Deadline:
+    """The heartbeat's deadline on a renewal, scripted (item E): a renewal scripted to take longer than its
+    deadline is never awaited, `clock` moves by the deadline and the wait times out, with no real wait; any
+    other renewal is awaited. Records each deadline it was given, `None` for none."""
+
+    def __init__(self, clock: StepClock, takes: float = math.inf) -> None:
+        self.clock, self.takes = clock, takes
+        self.given: list[float | None] = []
+
+    async def __call__(self, renewal: Awaitable[Any], timeout: float | None) -> Any:
+        self.given.append(timeout)
+        if timeout is not None and self.takes > timeout:
+            if inspect.iscoroutine(renewal):
+                renewal.close()  # never started: the database it would wait on never answers
+            self.clock.advance(timeout)
+            raise TimeoutError
+        return await renewal
 
 
 def act(send: list[tuple[str, str]] | None = None, final: str = "", artifacts: dict[str, str] | None = None) -> dict:

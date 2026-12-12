@@ -7,7 +7,7 @@ import pytest
 
 from agentgraph.core import Node
 
-from .conftest import Beats, FakeClock, FnRunner, StepClock, Wake, act, drive, records
+from .conftest import Beats, Deadline, FakeClock, FnRunner, StepClock, Wake, act, drive, records
 
 
 def _until(event: threading.Event) -> bool:
@@ -274,7 +274,9 @@ def test_one_failed_renewal_while_the_lease_is_still_valid_does_not_cancel(make_
     renew, calls = _failing(times=1)
     renew(orc)
     row = drive(orc, "g", "a")
-    assert len(calls) == 4 and wake.fired  # the heartbeat renewed on after its one failure
+    # the wake fired after four renewals, the heartbeat renewing on after its one failure, and found the runner
+    # not yet told to stop: only the scripted wake stopped it (codex row 2 on 2e55e73)
+    assert wake.were_set == [False] and len(calls) == 4
     assert row["status"] == "done"
     assert [r["outcome"] for r in records(orc, row["id"])] == ["ok"]  # never stopped as a lost lease
 
@@ -340,18 +342,17 @@ def test_a_renewal_that_never_returns_cancels_the_runner_when_the_lease_runs_out
     """Item E, lease renewal without a deadline: the heartbeat awaited its renewal however long it took, so a
     renewal stuck on the database kept the runner working past its lease, beside the worker that reclaimed
     the message. The renewal now has the lease's remaining time; past it, the runner stops as lease_lost.
-    The first renewal is scripted to start 0.1 s before the lease runs out, so its deadline is that 0.1 s.
-    Cannot observe: the stuck renewal's thread, which ends only when the database answers."""
+    The first renewal is scripted to start 0.1 s before the lease runs out, so its deadline is that 0.1 s,
+    and the deadline is scripted too: the database never answers, and no real time passes (codex row 1)."""
     clock = StepClock()
-    release = threading.Event()
+    wake = Wake()
+    deadline = Deadline(clock)  # the renewal never answers
     seen = {}
 
     def waits(inp, ctx):
-        try:  # the deadline is real time (asyncio's): only a capped wait, then the check, can see it missed
-            seen["cancelled"] = _until(ctx.cancel)
-        finally:
-            release.set()
-            clock.tick = 1000.0  # decided: from here time runs, so the run ends
+        wake.register(ctx.cancel)
+        seen["cancelled"] = _until(ctx.cancel)
+        clock.tick = 1000.0  # decided: from here time runs, so the run ends
         return act(final="too late")
 
     orc = make_orc(
@@ -360,14 +361,16 @@ def test_a_renewal_that_never_returns_cancels_the_runner_when_the_lease_runs_out
         max_attempts=1,
         clock=clock,
         sleep=Beats(clock, late=(79.9,), n=1),
+        deadline=deadline,
     )
     real = orc._renew
 
-    def hangs(run_id, fence):
-        release.wait()  # the database never answers while the runner works
+    def reached(run_id, fence):  # only a renewal with no deadline gets here: the runner is stopped to end it
+        wake.fire()
         return real(run_id, fence)
 
-    orc._renew = hangs
-    row = drive(orc, "g", "a", timeout=30.0)  # past the runner's own 10 s cap, so its check is what fails
-    assert seen["cancelled"] is True
+    orc._renew = reached
+    row = drive(orc, "g", "a")
+    assert deadline.given == [pytest.approx(0.1)]  # bounded by what was left of the lease
+    assert seen["cancelled"] is True and not wake.fired  # the heartbeat stopped it; the renewal never got through
     assert records(orc, row["id"])[0]["outcome"] == "lease_lost"

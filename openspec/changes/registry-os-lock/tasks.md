@@ -27,6 +27,7 @@ Each: a test seen failing first, the smallest change that passes, and a named mu
 - [x] 3.5 Each run's temporary directory sits in the system's, no deeper than a plain run's but for its own name, and is removed after the run: `test_each_run_has_a_short_temp_folder_of_its_own_removed_after_it`, harness mutants `a-runs-temp-folder-lengthens-every-path`, `a-runs-temp-folder-is-shared`, `a-runs-temp-folder-is-left-behind`.
 - [x] 3.6 No mutant stays listed as not counting: each of the 16 Linux ones and the 5 the Windows leg reported is made to count (its edit no longer crashes the code before the guarantee is tested, its test asserts the state, or the symptom it names is the defect's own); `UNCOUNTED` is gone.
 - [x] 3.7 The Windows leg fails the job on a mutant that survives or does not count, as Linux does; report-only ends: `test_every_leg_fails_the_run_on_a_mutant_that_does_not_count`, harness mutants `the-windows-leg-counts-what-it-should-not`, `the-windows-leg-runs-a-target-that-failed-unchanged`.
+- [x] 3.8 A renewal's deadline is scripted in its test, so its mutant dies with no real wait (`Limits.deadline`, default `asyncio.wait_for`), and the one-failed-renewal test tells a cancel by the heartbeat from its own: `test_a_renewal_that_never_returns_cancels_the_runner_when_the_lease_runs_out`, `test_one_failed_renewal_while_the_lease_is_still_valid_does_not_cancel`, mutant `a-failed-renewal-stops-the-runner-and-still-counts`.
 
 ## 4. Codex round 18, rows 1 to 4, as the owner decided
 

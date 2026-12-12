@@ -1491,6 +1491,17 @@ MUTANTS += [
         "tests/core/test_leases.py::test_one_failed_renewal_while_the_lease_is_still_valid_does_not_cancel",
         [(ORC, "if t + every < valid_until:", "if False:")],
     ),
+    Mutant(  # codex row 2 on 2e55e73: the runner told to stop on a failed renewal, its result still applied
+        "a-failed-renewal-stops-the-runner-and-still-counts",
+        "tests/core/test_leases.py::test_one_failed_renewal_while_the_lease_is_still_valid_does_not_cancel",
+        [
+            (
+                ORC,
+                '"heartbeat_error", f"{e!r}; retrying"[:500])\n',
+                '"heartbeat_error", f"{e!r}; retrying"[:500])\n                    ctx.cancel.set()\n',
+            )
+        ],
+    ),
     Mutant(  # C85: a failed renewal retried while the retry would land after the lease ran out
         "a-failed-renewal-retried-past-the-lease",
         "tests/core/test_leases.py::test_a_failed_renewal_is_retried_only_if_the_retry_lands_before_the_lease_runs_out",
