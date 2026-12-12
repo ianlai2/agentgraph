@@ -90,7 +90,7 @@ def test_a_run_with_no_wall_clock_is_not_ended_by_one(make_orc):
     batch = orc._claim("a")
     assert len(batch) == 1
     asyncio.run(orc._handle(orc.nodes["a"], batch))
-    assert len(r.calls) == 1 and _row(orc, run_id)["status"] == "done"
+    assert len(r.calls) == 1 and _row(orc, run_id)["status"] == "ungated"
 
 
 def test_a_mailbox_from_before_runs_had_a_start_time_gains_it(make_orc, tmp_path):
@@ -244,7 +244,7 @@ def test_only_a_node_that_may_finish_can_end_a_run_failed(make_orc):
     row = drive(orc, "g", "a")
     first = records(orc, row["id"])[0]
     assert (first["outcome"], "a is not allowed to finish the run" in first["detail"]) == ("edge_violation", True)
-    assert row["status"] == "done"
+    assert row["status"] == "ungated"
 
 
 @pytest.mark.parametrize(
@@ -259,7 +259,7 @@ def test_a_fail_is_validated_like_a_final(make_orc, fields, said):
     row = drive(orc, "g", "a")
     first = records(orc, row["id"])[0]
     assert (first["outcome"], said in first["detail"]) == ("invalid_action", True), first["detail"]
-    assert row["status"] == "done"
+    assert row["status"] == "ungated"
 
 
 def test_the_schema_offers_fail_and_the_prompt_offers_it_to_a_finisher_only():

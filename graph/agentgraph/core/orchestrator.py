@@ -65,6 +65,8 @@ NO_GATE = "_ended_without_a_test_gate"  # set by _validate on an accepted `final
 # runner hardening). Only `fail` and NULL block `final`; a run that ends inconclusive says so in its result.
 NO_GATE_RAN = ("inconclusive", "none")
 INCONCLUSIVE = "[inconclusive: no test gate ran]"
+# A graph with no verifier: nothing checked the final, so it ends ungated, never done (codex, PR 5 row 1.2)
+NO_VERIFIER = "[inconclusive: no verifier in the graph]"
 # A checker (verifier, judge or auditor) from the same vendor as an implementer gives at most this, with or
 # without --allow-same-vendor (the amendment of 2026-12-09); a run that ends on it ends `inconclusive`.
 CHECKERS = ("verifier", "judge", "auditor")
@@ -538,6 +540,9 @@ class Orchestrator:
             if mark == SAME_VENDOR_END:
                 self.store.log(run_id, "orchestrator", "note", "final accepted on a same-vendor checker's verdict")
                 return self._finish(run_id, "inconclusive", f"{SAME_VENDOR_END} {action['final']}")
+            if mark == NO_VERIFIER:
+                self.store.log(run_id, "orchestrator", "note", "final accepted with no verifier in the graph")
+                return self._finish(run_id, "ungated", f"{NO_VERIFIER} {action['final']}")
             if mark == INCONCLUSIVE:
                 self.store.log(
                     run_id, "orchestrator", "note", "final accepted without a test gate (verifier had no test command)"
@@ -651,7 +656,7 @@ class Orchestrator:
         the finishing action leaves it, its own artifacts applied (codex round 9, row 3)."""
         verifiers = [n for n in self.nodes.values() if _role(n) == "verifier"]
         if not verifiers:
-            return "", None
+            return "", NO_VERIFIER
         if node in verifiers and meta.get("verdict"):  # a verifier finishing on its own verdict
             got = {k: meta.get(k) for k in ("verdict", "gate_result", "sha")}
         else:

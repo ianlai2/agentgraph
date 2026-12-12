@@ -32,7 +32,7 @@ def test_long_run_keeps_its_lease_and_runs_once(make_orc):
     r = FnRunner(slow)
     orc = make_orc([Node("a", r, "", can_finish=True, concurrency=2)], lease_seconds=120.0, clock=clock, sleep=beats)
     row = drive(orc, "g", "a")
-    assert row["status"] == "done"
+    assert row["status"] == "ungated"
     assert len(r.calls) == 1
     assert beats.asked == [40.0] * 6
 
@@ -49,7 +49,7 @@ def test_crashed_workers_messages_are_retried(make_orc):
     assert [m["id"] for m in again] == [m["id"] for m in crashed]  # reclaimed
     asyncio.run(orc._handle(orc.nodes["a"], again))
     status = orc.store.db.execute("SELECT status FROM runs WHERE id=?", (run_id,)).fetchone()["status"]
-    assert status == "done"
+    assert status == "ungated"
     assert len(r.calls) == 1
 
 
@@ -295,7 +295,7 @@ def test_one_failed_renewal_while_the_lease_is_still_valid_does_not_cancel(make_
     # the wake fired after four renewals, the heartbeat renewing on after its one failure, and found the runner
     # not yet told to stop: only the scripted wake stopped it (codex row 2 on 2e55e73)
     assert wake.were_set == [False] and len(calls) == 4
-    assert row["status"] == "done"
+    assert row["status"] == "ungated"
     assert [r["outcome"] for r in records(orc, row["id"])] == ["ok"]  # never stopped as a lost lease
 
 
@@ -352,7 +352,7 @@ def test_the_renewal_runs_off_the_event_loop(make_orc):
         return real(run_id, fence)
 
     orc._renew = spy
-    assert drive(orc, "g", "a")["status"] == "done"
+    assert drive(orc, "g", "a")["status"] == "ungated"
     assert threads and not any(threads), "a renewal ran on the event loop's thread"
 
 

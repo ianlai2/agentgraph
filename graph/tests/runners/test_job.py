@@ -42,7 +42,7 @@ def test_successful_job_reports_metrics(tmp_path, make_orc):
         allow_full=True,  # a job runs code an implementer may have written (round 8, row 5)
     )
     row = drive(orc, "train", "trainer", timeout=30)
-    assert row["status"] == "done"
+    assert row["status"] == "ungated"
     report = json.loads(seen[0][0]["content"])
     assert report["exit_code"] == 0 and report["metrics"] == {"acc": 0.91}
     rec = records(orc, row["id"])[0]

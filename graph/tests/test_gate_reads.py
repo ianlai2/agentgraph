@@ -220,7 +220,7 @@ def _job_run(tmp_path: Path, implementer_workdir: str):
             orc.close()
 
     log = _record(go)
-    assert row["status"] == "done" and "loss" in row["result"], row
+    assert row["status"] == "ungated" and "loss" in row["result"], row
     return log
 
 

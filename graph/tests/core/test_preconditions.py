@@ -40,7 +40,7 @@ def test_a_send_to_a_node_whose_input_is_missing_is_rejected_by_name(make_orc):
     i, v = FnRunner(impl), verifier()
     orc = make_orc([Node("i", i, "", ["v"]), Node("v", v, "", can_finish=True)])
     row = drive(orc, "g", "i")
-    assert row["status"] == "done" and row["result"] == "verified aaaaaaa"
+    assert row["status"] == "ungated" and row["result"] == "[inconclusive: no verifier in the graph] verified aaaaaaa"
     recs = records(orc, row["id"])
     assert [(r["agent"], r["outcome"]) for r in recs] == [
         ("i", "invalid_action"),
@@ -61,7 +61,7 @@ def test_a_retry_is_told_why_the_previous_attempt_was_rejected(make_orc):
 
     i = FnRunner(impl)
     orc = make_orc([Node("i", i, "", ["v"]), Node("v", verifier(), "", can_finish=True)])
-    assert drive(orc, "g", "i")["status"] == "done"
+    assert drive(orc, "g", "i")["status"] == "ungated"
     first, second = i.calls
     assert first.retry_error == ""
     assert "'handoff'" in second.retry_error
@@ -157,7 +157,7 @@ def test_a_required_artifact_reaches_its_node_whole_however_large_and_unreferenc
     finisher = NeedsGate(lambda inp, ctx: seen.append(inp) or act(final="read it"))
     src = FnRunner(lambda inp, ctx: act(send=[("fin", "done")], artifacts={"gate": gate}))
     row = drive(make_orc([Node("src", src, "", ["fin"]), Node("fin", finisher, "", can_finish=True)]), "g", "src")
-    assert row["status"] == "done"
+    assert row["status"] == "ungated"
     (inp,) = seen
     assert inp.required == ("gate",)
     assert gate in render_prompt(inp), "the required artifact reached its node cut"

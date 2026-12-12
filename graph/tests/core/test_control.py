@@ -26,7 +26,7 @@ def test_pause_holds_work_until_resume(make_orc):
         finally:
             await orc.stop()
 
-    assert asyncio.run(go())["status"] == "done"
+    assert asyncio.run(go())["status"] == "ungated"
 
 
 def test_instruction_revives_a_run_that_went_quiet(make_orc):
@@ -48,7 +48,7 @@ def test_instruction_revives_a_run_that_went_quiet(make_orc):
         finally:
             await orc.stop()
 
-    assert asyncio.run(go())["result"] == "revived"
+    assert asyncio.run(go())["result"] == "[inconclusive: no verifier in the graph] revived"
 
 
 def test_steering_an_ended_run_is_refused(make_orc):
@@ -77,6 +77,6 @@ def test_answer_clears_the_question(make_orc):
         orc.ping(run_id, "a", "use cifar10")
 
     row = drive(orc, "g", "a", during=answer)
-    assert row["status"] == "done"
+    assert row["status"] == "ungated"
     q = orc.store.db.execute("SELECT status FROM messages WHERE recipient=?", (HUMAN,)).fetchone()
     assert q["status"] == "done"

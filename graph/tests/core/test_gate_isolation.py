@@ -105,9 +105,12 @@ def test_a_run_whose_verifier_ran_no_test_gate_ends_ungated_never_done(make_orc,
     assert (row["status"], row["result"]) == ("ungated", "[inconclusive: no test gate ran] shipped")
 
 
-def test_a_graph_without_a_verifier_still_ends_done(make_orc):
+def test_a_graph_without_a_verifier_ends_ungated_never_done(make_orc):
+    """Codex's whole-PR read of PR 5, row 1.2: a graph with no verifier ended `done`, a lone finishing node
+    reporting success that no test gate ever checked. Nothing verified it, so it ends `ungated`, saying so."""
     orc = make_orc([Node("a", FnRunner(lambda inp, ctx: act(final="ok")), "", can_finish=True)])
-    assert drive(orc, "g", "a")["status"] == "done"
+    row = drive(orc, "g", "a")
+    assert (row["status"], row["result"]) == ("ungated", "[inconclusive: no verifier in the graph] ok")
 
 
 def test_only_a_gate_proven_isolated_passes(make_orc, monkeypatch):

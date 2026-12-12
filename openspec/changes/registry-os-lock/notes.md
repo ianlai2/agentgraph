@@ -156,3 +156,9 @@ Found in a review of row 1's fix: no test ran the seam's default, so a default t
 - Done: F72 (a025a15), the tracked-text rule (eb4be89), the renewal-deadline default (97944fe) and audit 1 (0726dae), checked locally (462/462 mutants on Linux). Pushed on runner-hardening only.
 - Next: read this push's CI jobs list (the idle rule has not yet run on the Windows leg); then merge up into gate-isolation, gate-wiring, cached-gate-prep, cached-gate-entry and first-gate-entry, checking each locally (their mutants are not yet measured under the rule); update PR bodies 5 to 10 (PR 5's cap line lists the six kills on a state and the seven stated waits); then audit 2, then the real-clock ratchet.
 - Watch out: the stated waits were not reviewed before they were committed; steering may veto any. The wait budget did not move (test_leases timed-wait stays 1, the `_until` cap).
+
+## Whole-PR read, row 1.2: a graph with no verifier ended done
+
+- Failing first: `test_a_graph_without_a_verifier_ends_ungated_never_done`: `AssertionError: assert ('done', 'ok') == ('ungated', '...he graph] ok')`. The test it replaces, `test_a_graph_without_a_verifier_still_ends_done`, had pinned the old end on purpose.
+- Now `_unverified` marks a final in a verifier-less graph, and the run ends `ungated` with `[inconclusive: no verifier in the graph]` before the result. With this, only a gate proven isolated ends a run `done`.
+- Ripple: 29 assertions in 15 test files expected `done` from verifier-less graphs; the scripted demo, the README example, verify-graph's scripted graph (now exit 1, `run_done` failing, as the toy rehearsal already was) and the dogfood rehearsal's replayed test. The README says so. The old mutant `every-graph-needs-a-verdict` is re-anchored; the new one, `a-graph-with-no-verifier-ends-done`, is killed.

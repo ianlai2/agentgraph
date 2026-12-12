@@ -753,7 +753,7 @@ MUTANTS += [
     ),
     Mutant(
         "readme-example-drops-the-result",
-        "tests/test_readme_graph.py::test_readme_example_runs_and_ends_done",
+        "tests/test_readme_graph.py::test_readme_example_runs_to_its_end_ungated",
         [("README.md", 'print(result["status"], result["result"])', 'print(result["status"])')],
     ),
     Mutant(
@@ -1123,7 +1123,18 @@ MUTANTS += [
     Mutant(
         "every-graph-needs-a-verdict",
         "tests/core/test_final_gate.py::test_a_graph_without_a_verifier_finishes_freely",
-        [(ORC, """        if not verifiers:\n            return "", None\n""", "")],
+        [(ORC, """        if not verifiers:\n            return "", NO_VERIFIER\n""", "")],
+    ),
+    Mutant(  # codex's whole-PR read of PR 5, row 1.2: a graph with no verifier ends done
+        "a-graph-with-no-verifier-ends-done",
+        "tests/core/test_gate_isolation.py::test_a_graph_without_a_verifier_ends_ungated_never_done",
+        [
+            (
+                ORC,
+                """        if not verifiers:\n            return "", NO_VERIFIER\n""",
+                """        if not verifiers:\n            return "", None\n""",
+            )
+        ],
     ),
     Mutant(
         "budget-checked-only-after-success",
