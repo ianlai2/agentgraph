@@ -2163,6 +2163,17 @@ MUTANTS += [
             )
         ],
     ),
+    Mutant(  # codex's whole-PR read of PR 5, row 1.7: a job's metrics reach the next agent unlabelled
+        "a-jobs-metrics-reach-the-next-agent-unlabelled",
+        "tests/runners/test_job.py::test_successful_job_reports_metrics",
+        [
+            (
+                "agentgraph/runners/job.py",
+                '"content": f"{JOB_OUTPUT_LABEL}\\n{json.dumps(report)}"',
+                '"content": json.dumps(report)',
+            )
+        ],
+    ),
     Mutant(  # codex's whole-PR read of PR 5, row 1.5: an entry type the ACL check does not model is read
         "the-acl-check-reads-any-entry-type",
         "tests/runners/test_codex_probe.py::test_the_acl_check_fails_on_output_it_cannot_read",
