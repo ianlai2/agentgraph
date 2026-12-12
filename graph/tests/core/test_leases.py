@@ -7,7 +7,7 @@ import pytest
 
 from agentgraph.core import Node
 
-from .conftest import Beats, FakeClock, FnRunner, StepClock, act, drive, records
+from .conftest import Beats, FakeClock, FnRunner, StepClock, Wake, act, drive, records
 
 
 def _until(event: threading.Event) -> bool:
@@ -21,10 +21,12 @@ def test_long_run_keeps_its_lease_and_runs_once(make_orc):
     heartbeat's sleep is scripted on a step clock (C85): six renewals move the clock twice past the lease, and
     no real time decides whether one was late (C37, C77 flaked on loaded runners)."""
     clock = StepClock()
-    beats = Beats(clock, n=6)
+    wake = Wake()
+    beats = Beats(clock, n=6, wake=wake)
 
     def slow(inp, ctx):
-        _until(beats.done)  # six renewals: 240 s on the clock, twice the 120 s lease
+        wake.register(ctx.cancel)
+        _until(ctx.cancel)  # six renewals: 240 s on the clock, twice the 120 s lease; the seventh beat ends it
         return act(final="ok")
 
     r = FnRunner(slow)
@@ -43,15 +45,11 @@ def test_crashed_workers_messages_are_retried(make_orc):
     crashed = orc._claim("a")  # a worker leases the message, then dies without finishing
     assert crashed and r.calls == []
     clock.advance(orc.limits.lease_seconds + 1)  # its lease expires
-
-    async def go():
-        orc.start()
-        try:
-            return await orc.wait(run_id, timeout=10)
-        finally:
-            await orc.stop()
-
-    assert asyncio.run(go())["status"] == "done"
+    again = orc._claim("a")  # the next worker to look
+    assert [m["id"] for m in again] == [m["id"] for m in crashed]  # reclaimed
+    asyncio.run(orc._handle(orc.nodes["a"], again))
+    status = orc.store.db.execute("SELECT status FROM runs WHERE id=?", (run_id,)).fetchone()["status"]
+    assert status == "done"
     assert len(r.calls) == 1
 
 
@@ -185,8 +183,10 @@ def test_a_heartbeat_that_fails_cancels_the_runner_as_lease_lost(make_orc):
     renewed, so another worker could reclaim while it worked. Now it is cancelled, as a lost lease."""
     clock = StepClock()
     seen = {}
+    wake = Wake()  # a third beat, which a heartbeat that gave up never asks for, ends the call
 
     def waits(inp, ctx):
+        wake.register(ctx.cancel)
         seen["cancelled"] = _until(ctx.cancel)  # the cancel is an event: wait on it, not on a clock
         clock.tick = 1000.0  # decided: from here time runs, so the lost lease dead-letters and the run ends
         return act(final="too late")
@@ -196,11 +196,12 @@ def test_a_heartbeat_that_fails_cancels_the_runner_as_lease_lost(make_orc):
         lease_seconds=120.0,
         max_attempts=1,
         clock=clock,
-        sleep=Beats(clock),
+        sleep=Beats(clock, n=2, wake=wake),
     )
     renew, _ = _failing()
     renew(orc)  # every renewal fails: retried at 40 s, given up at 80 s, when the next would land too late
     row = drive(orc, "g", "a")
+    assert not wake.fired, "the heartbeat went on renewing after a renewal it could not retry in time"
     assert seen["cancelled"] is True
     assert records(orc, row["id"])[0]["outcome"] == "lease_lost"
     assert row["status"] != "done"
@@ -215,7 +216,10 @@ def test_a_heartbeat_whose_error_log_also_fails_still_cancels_the_runner(make_or
     clock = StepClock()
     seen = {}
 
+    wake = Wake()  # the failing error log ends the call: a heartbeat that logged first never cancelled it
+
     def waits(inp, ctx):
+        wake.register(ctx.cancel)
         seen["cancelled"] = _until(ctx.cancel)
         clock.tick = 1000.0  # decided: from here time runs, so the lost lease dead-letters and the run ends
         return act(final="too late")
@@ -231,6 +235,8 @@ def test_a_heartbeat_whose_error_log_also_fails_still_cancels_the_runner(make_or
 
     def log(run_id, agent, kind, detail=""):
         if kind == "heartbeat_error":
+            if not detail.endswith("retrying"):  # the give-up's log, not the retry's at 40 s
+                wake.fire()
             raise sqlite3.OperationalError("database is locked")
         return real_log(run_id, agent, kind, detail)
 
@@ -249,12 +255,13 @@ def test_one_failed_renewal_while_the_lease_is_still_valid_does_not_cancel(make_
     valid, and spent an attempt. Now a renewal that raises is retried while the next one can still land
     before the lease expires."""
     clock = StepClock()
-    beats = Beats(clock, n=4)
-    seen = {}
+    wake = Wake()
+    beats = Beats(clock, n=4, wake=wake)
 
     def waits(inp, ctx):
-        _until(beats.done)  # the failed renewal at 40 s, then renewals at 80, 120 and 160 s
-        seen["cancelled"] = ctx.cancelled()
+        wake.register(ctx.cancel)
+        _until(ctx.cancel)  # the failed renewal at 40 s, then renewals at 80, 120 and 160 s; the fifth beat ends it
+        clock.tick = 1000.0  # decided: from here time runs, so a run whose lease was lost still ends
         return act(final="done")
 
     orc = make_orc(
@@ -267,9 +274,9 @@ def test_one_failed_renewal_while_the_lease_is_still_valid_does_not_cancel(make_
     renew, calls = _failing(times=1)
     renew(orc)
     row = drive(orc, "g", "a")
-    assert seen == {"cancelled": False} and len(calls) == 4
+    assert len(calls) == 4 and wake.fired  # the heartbeat renewed on after its one failure
     assert row["status"] == "done"
-    assert [r["outcome"] for r in records(orc, row["id"])] == ["ok"]
+    assert [r["outcome"] for r in records(orc, row["id"])] == ["ok"]  # never stopped as a lost lease
 
 
 def test_a_renewal_that_blocks_past_the_lease_and_then_fails_cancels(make_orc):
@@ -340,8 +347,8 @@ def test_a_renewal_that_never_returns_cancels_the_runner_when_the_lease_runs_out
     seen = {}
 
     def waits(inp, ctx):
-        try:
-            seen["cancelled"] = ctx.cancel.wait()  # set by the heartbeat, or by stop() if it never is
+        try:  # the deadline is real time (asyncio's): only a capped wait, then the check, can see it missed
+            seen["cancelled"] = _until(ctx.cancel)
         finally:
             release.set()
             clock.tick = 1000.0  # decided: from here time runs, so the run ends
@@ -361,6 +368,6 @@ def test_a_renewal_that_never_returns_cancels_the_runner_when_the_lease_runs_out
         return real(run_id, fence)
 
     orc._renew = hangs
-    row = drive(orc, "g", "a")
+    row = drive(orc, "g", "a", timeout=30.0)  # past the runner's own 10 s cap, so its check is what fails
     assert seen["cancelled"] is True
     assert records(orc, row["id"])[0]["outcome"] == "lease_lost"

@@ -23,8 +23,10 @@ Each: a test seen failing first, the smallest change that passes, and a named mu
 - [x] 3.1 A mutant counts only when its target fails in its own call by an assertion, `pytest.fail` or `pytest.raises`, or an expected type with a reason; never a name, import, syntax, attribute or timeout error, a set-up error or a run with no record: `test_a_mutant_counts_only_when_its_target_fails_by_an_assertion`, `test_no_mutant_expects_a_name_import_syntax_or_attribute_error`; the harness's own mutants.
 - [x] 3.2 The target first passes unchanged, alone, in the mutant's own copy, with a temporary directory of its own: `test_the_target_must_pass_unchanged_in_the_mutants_own_copy`.
 - [x] 3.3 Row 5: the forked-child test asserts the next waiter's state within scripted steps.
-- [x] 3.4 Every mutant re-run; each that no longer counts is fixed, given its expected type with a reason, or listed in `UNCOUNTED` (`test_a_listed_mutant_is_reported_uncounted_and_never_fails_the_run`); the Windows list is reported on this head's run and enforced on the next.
+- [x] 3.4 Every mutant re-run; each that no longer counts is fixed or given its expected type with a reason (the list of those not yet fixed, kept until 3.6, is gone); the Windows list was reported on this head's run and is enforced from 3.7.
 - [x] 3.5 Each run's temporary directory sits in the system's, no deeper than a plain run's but for its own name, and is removed after the run: `test_each_run_has_a_short_temp_folder_of_its_own_removed_after_it`, harness mutants `a-runs-temp-folder-lengthens-every-path`, `a-runs-temp-folder-is-shared`, `a-runs-temp-folder-is-left-behind`.
+- [x] 3.6 No mutant stays listed as not counting: each of the 16 Linux ones and the 5 the Windows leg reported is made to count (its edit no longer crashes the code before the guarantee is tested, its test asserts the state, or the symptom it names is the defect's own); `UNCOUNTED` is gone.
+- [x] 3.7 The Windows leg fails the job on a mutant that survives or does not count, as Linux does; report-only ends: `test_every_leg_fails_the_run_on_a_mutant_that_does_not_count`, harness mutants `the-windows-leg-counts-what-it-should-not`, `the-windows-leg-runs-a-target-that-failed-unchanged`.
 
 ## 4. Codex round 18, rows 1 to 4, as the owner decided
 
