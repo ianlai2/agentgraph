@@ -43,6 +43,26 @@ EXPECTED: dict[str, set[str]] = {
     "tests/runners/test_gate_probe.py::test_the_probe_reads_a_sandboxed_gates_control_log_before_the_copy_is_removed": {
         "win32"
     },
+    "tests/runners/test_gate_probe.py::test_the_script_runs_the_packages_probe": {"win32"},
+    "tests/runners/test_sandbox.py::test_gate_readiness_names_the_one_reason_a_gate_is_not_isolated_here": {"win32"},
+    "tests/test_gate_e2e.py::test_the_leaking_engine_changes_only_the_network_flag": {"win32"},
+    "tests/cli/test_commands.py::test_the_dry_run_and_gate_status_say_why_each_gate_is_not_isolated_and_start_no_container": {
+        "win32"
+    },
+    "tests/cli/test_gate_cache.py::test_a_gate_cache_inside_the_repository_a_worktree_or_the_state_directory_is_refused_through_a_link_too": {
+        "win32"
+    },
+    "tests/runners/test_gate_probe.py::test_a_cancelled_probe_stops_its_whole_tree_and_is_never_clean": {"win32"},
+    "tests/runners/test_gate_probe.py::test_the_probe_is_clean_only_when_its_child_exits_0_and_names_nothing_it_reached": {
+        "win32"
+    },
+    "tests/runners/test_handoff.py::test_the_kernel_probe_comes_from_the_trusted_package_never_a_planted_copy": {
+        "win32"
+    },
+    "tests/runners/test_handoff.py::test_a_cancelled_run_or_a_lost_lease_stops_the_kernel_probe_and_leaves_no_descendant": {
+        "win32"
+    },
+    "tests/runners/test_gate_probe.py::test_the_gate_runs_the_whole_probe_in_a_child_of_the_trusted_package": {"win32"},
     # junctions: Windows only
     "tests/runners/test_worktree.py::test_the_walk_never_enters_a_junction": {"linux", "darwin"},
     # process start times: Linux and Windows only; pidfds: Linux only

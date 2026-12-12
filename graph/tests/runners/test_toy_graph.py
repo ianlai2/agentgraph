@@ -122,3 +122,84 @@ def test_every_role_sees_in_full_the_artifacts_its_decision_depends_on(role, nee
     for key in needs:
         assert board[key] in prompt, f"{role} does not see `{key}` in full"
     assert board["other"] not in prompt  # progressive disclosure still holds for everything else
+
+
+def test_the_bundled_graphs_take_the_gate_choice_for_every_verifier(monkeypatch, tmp_path):
+    """Gate wiring 2.3: every bundled graph's callable takes `gate`, and each verifier it builds runs its test
+    gate in the choice's sandbox with the choice's kernel probe; with no choice, the host gate as before."""
+    import inspect
+
+    from agentgraph.cli import GRAPHS
+    from agentgraph.examples import dogfood_graph, toy_ml_graph
+    from agentgraph.runners import kernel_probe
+    from agentgraph.runners.handoff import VerifierHandoff
+    from agentgraph.runners.sandbox import GateChoice, HostSandbox, PodmanSandbox
+    from agentgraph.runners.scripted import ScriptedRunner
+
+    def make(agent, permission):
+        return ScriptedRunner(lambda i: {"final": "done"}, latency=(0, 0))
+
+    def verifiers(nodes):
+        return [n.runner for n in nodes if isinstance(n.runner, VerifierHandoff)]
+
+    callables = [toy_ml_graph.graph, dogfood_graph.graph]
+    for spec in GRAPHS.values():
+        mod, _, fn = spec.partition(":")
+        callables.append(getattr(__import__(mod, fromlist=[fn]), fn))
+    assert all("gate" in inspect.signature(fn).parameters for fn in callables), callables
+    (pod,) = verifiers(toy_ml_graph.build(make, gate=GateChoice("podman")))
+    assert isinstance(pod.sandbox, PodmanSandbox) and pod.kernel_probe is kernel_probe.run
+    (host,) = verifiers(toy_ml_graph.build(make))
+    assert isinstance(host.sandbox, HostSandbox) and host.kernel_probe is None
+    monkeypatch.setenv("DOGFOOD_WORKDIR", str(tmp_path))
+    monkeypatch.setattr(
+        "agentgraph.runners.specs.make_runner", lambda agent, spec, permission, **kw: make(agent, permission)
+    )
+    (dog,) = verifiers(dogfood_graph.graph(gate=GateChoice("podman")))
+    assert isinstance(dog.sandbox, PodmanSandbox) and dog.kernel_probe is kernel_probe.run
+
+
+def test_a_podman_gate_command_names_the_images_interpreter_never_the_hosts(monkeypatch, tmp_path):
+    """Codex review of b19356b, row 2: the bundled graphs put the host interpreter's absolute path in the gate
+    command, and inside the podman image that path does not exist. A podman gate's command names the image's
+    interpreter (`python`, on the image's PATH, where the cache's venv comes first); the host gate keeps the
+    host's. CI's gate-probe job runs the toy's own command in the image (`.github/workflows/gate-probe.yml`)."""
+    import shlex
+
+    from agentgraph.examples import dogfood_graph, toy_ml_graph
+    from agentgraph.runners.handoff import VerifierHandoff
+    from agentgraph.runners.sandbox import GateChoice
+    from agentgraph.runners.scripted import ScriptedRunner
+
+    def make(agent, permission):
+        return ScriptedRunner(lambda i: {"final": "done"}, latency=(0, 0))
+
+    def command(nodes) -> list[str]:
+        (verifier,) = [n.runner for n in nodes if isinstance(n.runner, VerifierHandoff)]
+        assert verifier.test_command is not None
+        return verifier.test_command
+
+    assert command(toy_ml_graph.build(make, gate=GateChoice("podman"))) == ["python", "-m", "unittest"]
+    assert command(toy_ml_graph.build(make)) == [sys.executable, "-m", "unittest"]
+    monkeypatch.setenv("DOGFOOD_WORKDIR", str(tmp_path))
+    monkeypatch.setattr(
+        "agentgraph.runners.specs.make_runner", lambda agent, spec, permission, **kw: make(agent, permission)
+    )
+    pod = command(dogfood_graph.graph(gate=GateChoice("podman")))
+    assert sys.executable not in " ".join(pod) and "exec python -m pytest" in pod[-1], pod
+    assert f"exec {shlex.quote(sys.executable)} -m pytest" in command(dogfood_graph.graph())[-1]
+
+
+def test_the_toy_verifier_is_told_what_the_gate_artifact_holds_and_that_isolation_is_not_its_to_judge():
+    """Steering, after gate wiring group 1: the verifier's instructions are true after a probe that stopped
+    the test command, and carry the owner's rule that the verifier judges the change only."""
+    from agentgraph.examples.toy_ml_graph import VERIFIER
+
+    assert "already run" not in VERIFIER
+    assert "The `gate` artifact says whether agentgraph ran `" in " ".join(
+        VERIFIER.split()
+    ) and "on this checkout and, if it did, holds its output." in " ".join(VERIFIER.split()), VERIFIER
+    assert (
+        "Judge the change only: whether the gate is isolated is reported by the gate and is not a ground to fail "
+        "the change." in " ".join(VERIFIER.split())
+    ), VERIFIER

@@ -64,7 +64,7 @@ def reviewer(inp):
     return {"notes": "approved", "send": [{"to": "planner", "content": "APPROVED `code`."}]}
 
 
-def scripted_graph():
+def scripted_graph(gate=None):  # no test gate here: the choice has nothing to run (gate wiring 2.3)
     return [
         Node("planner", Scripted(planner), "Plan and coordinate.", ["researcher", "coder", "human"], can_finish=True),
         Node("researcher", Scripted(researcher), "Research.", ["coder", "planner"]),
@@ -84,7 +84,7 @@ LIVE_DEFAULTS = {  # runner specs; each drives a terminal agent you're logged in
 LIVE_PERMISSIONS = {"planner": "read-only", "researcher": "read-only", "coder": "edit", "reviewer": "read-only"}
 
 
-def live_graph():
+def live_graph(gate=None):  # no test gate here: the choice has nothing to run (gate wiring 2.3)
     from agentgraph.runners.specs import make_runner, parse_spec
 
     specs = dict(LIVE_DEFAULTS)

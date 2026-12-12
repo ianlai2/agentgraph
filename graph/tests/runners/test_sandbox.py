@@ -99,6 +99,7 @@ class _Podman:
         self.work_at_run: list[set[str]] = []
         self.calls_before_run = -1
         self.in_modes = (0, 0)
+        self.in_files: dict[str, bytes] = {}
 
     def call(self, argv: list[str]) -> tuple[int, str]:
         self.calls.append(list(argv))
@@ -122,6 +123,7 @@ class _Podman:
             if a.startswith("type=bind,src=") and ",dst=/in," in a + ",":
                 d = Path(a.split("src=")[1].split(",")[0])
                 self.in_modes = (d.stat().st_mode & 0o777, (d / "requirements.txt").stat().st_mode & 0o777)
+                self.in_files = {f.name: f.read_bytes() for f in d.iterdir()}
         src = next(a.split("src=")[1].split(",")[0] for a in argv if a.startswith("type=bind,src="))
         self.work_at_run.append({p.name for p in Path(src).iterdir()})
         if self.run_raises:
@@ -254,6 +256,19 @@ def test_the_cache_is_built_from_wheels_only_with_hashes_and_no_host_mounts_but_
         assert part in script, part
 
 
+def test_each_cache_build_names_its_own_container_and_removes_only_that_one(tmp_path):
+    """Codex's second review, row 1: the build's container name was overwritten by a loop over the scratch
+    files, so every build ran as `base.lock` and its cleanup removed that name, whoever's it was."""
+    pm = _Podman()
+    build_cache(b"", tmp_path / "c1", call=pm.call, run=pm.run)
+    build_cache(b"", tmp_path / "c2", call=pm.call, run=pm.run)
+    names = [argv[argv.index("--name") + 1] for argv in pm.ran]
+    assert all(n.startswith("agentgraph-cache-") for n in names), names
+    assert len(set(names)) == 2, names
+    removed = [c[-1] for c in pm.calls if c[1:3] == ["rm", "-f"]]
+    assert removed == names, (removed, names)
+
+
 def test_a_gate_with_a_cache_mounts_it_read_only_and_finds_its_tools_first(tmp_path):
     pm = _Podman()
     cache = tmp_path / "cache"
@@ -324,7 +339,7 @@ def test_a_cache_counts_only_if_it_holds_the_bases_requirements(tmp_path):
     assert not PodmanSandbox(call=_Podman().call, cache=cache).covers(co), "no requirements to match"
     pm = _Podman()
     build_cache(b"", tmp_path / "c2", call=pm.call, run=pm.run)
-    assert "cp /in/requirements.txt /deps/requirements.txt" in pm.ran[0][-1]
+    assert "cp /in/requirements.txt /in/lockfile /in/base.lock /deps/" in pm.ran[0][-1]
 
 
 def test_the_bases_files_are_read_from_the_ref_never_from_a_working_tree(tmp_path):
@@ -381,3 +396,175 @@ def test_a_job_reads_what_it_wrote_where_the_backend_ran_it(tmp_path):
     host = JobRunner([sys.executable, "-c", write], "analyst", sandbox=HostSandbox())
     res = host.run(inp(), RunContext("r", "trainer", workdir=str(co), state_dir=state))
     assert json.loads(res.action["send"][0]["content"])["metrics"] == {"acc": 0.7}
+
+
+def test_a_gate_choice_builds_its_sandbox_and_probe_and_refuses_a_bad_combination(tmp_path):
+    """Gate wiring 2.1, D1: one `GateChoice(backend, cache)` builds every gate's sandbox and its kernel probe
+    (none for the host gate, the package's whole probe for podman). A bad combination is refused when the
+    choice is built, before anything runs. Building it starts no container."""
+    from agentgraph.runners import kernel_probe
+    from agentgraph.runners.sandbox import GateChoice
+
+    host = GateChoice()
+    assert (host.backend, host.cache, host.probe()) == ("host", None, None)
+    assert isinstance(host.sandbox(), HostSandbox)
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    pod = GateChoice("podman", cache)
+    box = pod.sandbox()
+    assert isinstance(box, PodmanSandbox) and box.cache == cache and pod.probe() is kernel_probe.run
+    assert pod.sandbox() is not box, "each gate gets a sandbox of its own"
+    for backend, given, why in (
+        ("docker", None, "unknown gate backend 'docker'"),
+        ("host", cache, "--gate-cache needs --gate-backend podman"),
+        ("podman", tmp_path / "none", "not a directory"),
+    ):
+        with pytest.raises(ValueError, match=why):
+            GateChoice(backend, given)
+
+
+# --- gate wiring 3.1: why a gate is not isolated, here
+
+
+def _fake_podman(tmp_path: Path, *, rootless: str = "true", version: str = "5.7.0") -> Path:
+    """A `podman` on PATH that answers the identity's three questions and logs every call, so a test reads
+    whether anything else (a container) was started. Not swapped in through `call=`: its identity is not
+    marked substituted, so it can match an entry."""
+    bin_ = tmp_path / "bin"
+    bin_.mkdir(exist_ok=True)
+    log = tmp_path / "podman.log"
+    script = bin_ / "podman"
+    script.write_text(
+        "#!/bin/sh\n"
+        f'echo "$*" >> {log}\n'
+        'case "$1" in\n'
+        f"  version) echo {version} ;;\n"
+        f"  info) echo {rootless} ;;\n"
+        "  image) exit 0 ;;\n"
+        "  *) exit 3 ;;\n"
+        "esac\n"
+    )
+    script.chmod(0o755)
+    return log
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a scripted podman is a POSIX shell script")
+def test_gate_readiness_names_the_one_reason_a_gate_is_not_isolated_here(tmp_path, monkeypatch):
+    """Gate wiring 3.1, D3: `gate_readiness(choice, checkout)` says whether a gate can be isolated on this
+    machine and, when not, the one fixed reason, in this order: host sandbox, not Linux, podman missing,
+    podman rootful, no entry, the cache does not cover this checkout, a kernel release no probe can cover.
+    It asks podman only the identity's questions: nothing starts a container."""
+    from agentgraph.core import orchestrator
+    from agentgraph.runners.sandbox import GateChoice, PodmanSandbox, gate_readiness
+
+    co = _checkout(tmp_path)
+    assert gate_readiness(GateChoice()).reason == "host sandbox"
+    monkeypatch.setenv("PATH", str(tmp_path / "nowhere"))
+    assert gate_readiness(GateChoice("podman")).reason == "podman missing"
+    log = _fake_podman(tmp_path, rootless="false")
+    monkeypatch.setenv("PATH", str(tmp_path / "bin"))
+    assert gate_readiness(GateChoice("podman")).reason == "podman rootful"
+    _fake_podman(tmp_path)
+    key = PodmanSandbox().identity().key()
+    assert gate_readiness(GateChoice("podman")).reason == "no entry for this identity: none is recorded"
+    fields = key.split(" | ")
+    near = _entry(" | ".join([fields[0], "9.9.9", *fields[2:]]), (platform.release(),))
+    monkeypatch.setattr(orchestrator, "ISOLATED_GATES", frozenset({near}))
+    assert (
+        gate_readiness(GateChoice("podman")).reason
+        == "no entry for this identity (the nearest entry differs in version)"
+    )
+    entry = _entry(key, ())  # no release covered: the probe must run
+    monkeypatch.setattr(orchestrator, "ISOLATED_GATES", frozenset({entry}))
+    ready = gate_readiness(GateChoice("podman"), co)
+    assert (ready.reason, ready.entry, ready.probe_wired, ready.covered) == (None, True, True, True), ready
+    assert gate_readiness_without_a_probe(co).reason == f"kernel {platform.release()} not covered and no probe wired"
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    cached = PodmanSandbox(cache=cache).identity().key()
+    monkeypatch.setattr(
+        orchestrator,
+        "ISOLATED_GATES",
+        frozenset({_entry(cached, ())}),
+    )
+    assert gate_readiness(GateChoice("podman", cache), co).reason == "the cache does not cover this checkout"
+    monkeypatch.setattr(platform, "system", lambda: "Darwin")
+    assert gate_readiness(GateChoice("podman")).reason == "not Linux"
+    assert all(line.split()[0] in ("version", "info", "image") for line in log.read_text().splitlines())
+
+
+def _entry(key: str, releases: tuple[str, ...]):
+    """An `ISOLATED_GATES` entry for `key` (its five fields), covering `releases`."""
+    from agentgraph.core.orchestrator import GateEntry
+
+    backend, version, os_, image, flags = key.split(" | ")
+    return GateEntry(backend, version, os_, image, flags, "p", "1", "0" * 40, releases)
+
+
+def gate_readiness_without_a_probe(checkout: Path):
+    from agentgraph.runners.sandbox import PodmanSandbox, readiness
+
+    return readiness(PodmanSandbox(), None, checkout)
+
+
+def test_two_caches_built_from_one_lockfile_give_one_identity(tmp_path):
+    """Gate wiring 3.4: where a cache lives is not part of the gate's identity, so two caches built from one
+    lockfile give one identity and each covers the same checkout; a cache built from another lockfile keeps
+    that identity but covers nothing (`readiness` then reads "the cache does not cover this checkout")."""
+    co = _checkout(tmp_path)
+    (co / "uv.lock").write_bytes(b"base\n")
+    reqs = b"pytest==8 --hash=sha256:00\n"
+    boxes = []
+    for name, held in (("a", reqs), ("b", reqs), ("other", b"pytest==9 --hash=sha256:11\n")):
+        cache = tmp_path / name
+        cache.mkdir()
+        (cache / "requirements.txt").write_bytes(held)
+        boxes.append(
+            PodmanSandbox(call=_Podman().call, cache=cache, lockfile="uv.lock", base_lock=b"base\n", requirements=reqs)
+        )
+    keys = {b.identity().key() for b in boxes}
+    assert len(keys) == 1, keys
+    assert keys != {PodmanSandbox(call=_Podman().call).identity().key()}, "a cache is mounted: the flags differ"
+    assert [b.covers(co) for b in boxes] == [True, True, False]
+
+
+def test_a_gate_on_windows_or_macos_reads_not_linux(monkeypatch):
+    """Gate wiring 3.1 on every system the suite runs on, the Windows leg included: a podman gate anywhere
+    but Linux reads "not Linux" before any other reason, and a host gate reads "host sandbox"."""
+    from agentgraph.runners.sandbox import HostSandbox, readiness
+
+    for system in ("Windows", "Darwin"):
+        monkeypatch.setattr(platform, "system", lambda system=system: system)
+        assert readiness(PodmanSandbox(call=_Podman().call), None).reason == "not Linux", system
+        assert readiness(HostSandbox(), None).reason == "host sandbox", system
+
+
+def test_the_cache_records_the_base_lockfile_and_a_differing_checkout_is_not_covered(tmp_path):
+    """Gate wiring 2.7, D2b: `build_cache` hands the container the base's requirements, its lockfile and that
+    lockfile's path, and the build copies all three into the cache; the gate choice reads them back, so a
+    checkout whose lockfile differs from the base's is not covered, and a directory no build filled (no
+    record) covers nothing."""
+    from agentgraph.runners.sandbox import GateChoice
+
+    pm = _Podman()
+    out = tmp_path / "cache"
+    reqs = b"pytest==8 --hash=sha256:00\n"
+    build_cache(reqs, out, lockfile="uv.lock", base_lock=b"base\n", call=pm.call, run=pm.run)
+    assert pm.in_files == {"requirements.txt": reqs, "lockfile": b"uv.lock", "base.lock": b"base\n"}, pm.in_files
+    assert "cp /in/requirements.txt /in/lockfile /in/base.lock /deps/" in pm.ran[0][-1], pm.ran[0][-1]
+    for name, data in pm.in_files.items():  # what the container's copy leaves in the cache
+        (out / name).write_bytes(data)
+    co = _checkout(tmp_path)
+    (co / "uv.lock").write_bytes(b"base\n")
+    box = GateChoice("podman", out).sandbox()
+    assert box.covers(co)
+    (co / "uv.lock").write_bytes(b"changed\n")
+    assert not box.covers(co)
+    bare = tmp_path / "bare"
+    bare.mkdir()
+    (co / "uv.lock").write_bytes(b"base\n")
+    assert not GateChoice("podman", bare).sandbox().covers(co), "a directory no build filled covers nothing"
+    (bare / "requirements.txt").write_bytes(reqs)
+    (bare / "lockfile").write_bytes(b"")
+    (bare / "base.lock").write_bytes(b"")
+    assert not GateChoice("podman", bare).sandbox().covers(co), "a record that names no lockfile covers nothing"

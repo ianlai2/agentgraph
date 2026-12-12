@@ -1,5 +1,6 @@
 """Guardrails: no LLM SDK imports (ruff TID251) and core layering (import-linter)."""
 
+import ast
 import shutil
 import subprocess
 import sys
@@ -634,3 +635,65 @@ def test_no_test_caps_a_wait_for_an_event_below_the_floor(tmp_path):
         encoding="utf-8",
     )
     assert len(_short_event_caps(bad)) == 6, _short_event_caps(bad)
+
+
+def loop_rebinds(src: str) -> list[tuple[int, str]]:
+    """Each `for` whose target rebinds a name its function bound before the loop and reads after it, before
+    binding it again: the loop silently changes what the later read sees (codex's second review, row 1: a loop
+    over file names replaced the cache build's container name). Nested functions are their own scope."""
+
+    def own(fn: ast.AST):
+        stack = list(ast.iter_child_nodes(fn))
+        while stack:
+            n = stack.pop()
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+                continue
+            yield n
+            stack.extend(ast.iter_child_nodes(n))
+
+    found = []
+    for fn in ast.walk(ast.parse(src)):
+        if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        nodes = list(own(fn))
+        args = fn.args.posonlyargs + fn.args.args + fn.args.kwonlyargs
+        binds = [(a.arg, fn.lineno) for a in args]
+        binds += [(n.id, n.lineno) for n in nodes if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load)]
+        loads = [(n.id, n.lineno) for n in nodes if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)]
+        for loop in (n for n in nodes if isinstance(n, (ast.For, ast.AsyncFor))):
+            end = loop.end_lineno or loop.lineno
+            for t in (x for x in ast.walk(loop.target) if isinstance(x, ast.Name)):
+                if not any(i == t.id and line < loop.lineno for i, line in binds):
+                    continue
+                rebound = min((line for i, line in binds if i == t.id and line > end), default=10**9)
+                if any(i == t.id and end < line < rebound for i, line in loads):
+                    found.append((loop.lineno, t.id))
+    return found
+
+
+def test_no_loop_rebinds_a_name_read_after_it():
+    planted = """
+def build(files):
+    name = "agentgraph-cache-1"
+    for name in files:
+        print(name)
+    return name
+"""
+    assert loop_rebinds(planted) == [(4, "name")]
+    fine = """
+def walk(rows, more):
+    name = "a"
+    for name in rows:
+        print(name)
+    for name in more:
+        print(name)
+    name = "b"
+    return name
+"""
+    assert loop_rebinds(fine) == [], "a loop name reused, or bound again before its next read, is fine"
+    found = {
+        f"{p.relative_to(GRAPH).as_posix()}:{line} {name}": None
+        for p in sorted([*(GRAPH / "agentgraph").rglob("*.py"), *(GRAPH / "scripts").glob("*.py")])
+        for line, name in loop_rebinds(p.read_text(encoding="utf-8"))
+    }
+    assert not found, list(found)

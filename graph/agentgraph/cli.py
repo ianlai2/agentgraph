@@ -17,11 +17,14 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import dataclasses
 import importlib
+import inspect
 import json
 import os
 import signal
 import sqlite3
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -68,7 +71,80 @@ def runs_db_path(args) -> str:
     return os.path.abspath(args.runs_db or os.path.join(os.path.dirname(db_path(args)), "runs.db"))
 
 
-def load_graph(spec: str) -> list[Node]:
+def gate_choice(args) -> tuple[Any, bool]:
+    """Gate wiring D1: the operator's choice of gate backend, built once, and whether it was chosen (by the flag
+    or `AGENTGRAPH_GATE_BACKEND`, the flag winning) rather than defaulted. This is the one read of the
+    variable; no child environment carries it. A bad combination is refused here, before anything runs."""
+    from agentgraph.runners.env import GATE_BACKEND_VAR
+    from agentgraph.runners.sandbox import GateChoice
+
+    backend = getattr(args, "gate_backend", None) or os.environ.get(GATE_BACKEND_VAR) or None
+    cache = getattr(args, "gate_cache", None)
+    try:
+        choice = GateChoice(backend or "host", Path(cache).resolve() if cache else None)
+    except ValueError as e:
+        raise CliError(str(e)) from None
+    if choice.cache is not None:
+        refuse_a_cache_inside(choice.cache, args)
+    return choice, backend is not None
+
+
+def _repo_places(where: Path) -> list[tuple[str, Path]]:
+    """The repository `where` is in and each of its worktrees (none when it is in no repository), asked of git
+    with no repo hook or fsmonitor. Any other failure is a refusal: the cache check never skips silently."""
+    from agentgraph.runners.worktree import NO_REPO_CODE
+
+    def git(cwd: Path, *argv: str) -> str | None:
+        try:
+            res = subprocess.run(
+                ["git", *NO_REPO_CODE, "-C", str(cwd), *argv], capture_output=True, text=True, timeout=60
+            )
+        except (OSError, subprocess.TimeoutExpired) as e:
+            raise CliError(f"cannot tell where the repository of {cwd} is: {e}") from None
+        if res.returncode == 0:
+            return res.stdout
+        if "not a git repository" in res.stderr:
+            return None
+        raise CliError(f"cannot tell where the repository of {cwd} is: {res.stderr.strip()[:200]}")
+
+    start = where if where.is_dir() else where.parent
+    top = git(start, "rev-parse", "--show-toplevel")
+    if top is None or not top.strip():
+        return []
+    repo = Path(top.strip())
+    listing = git(repo, "worktree", "list", "--porcelain") or ""
+    worktrees = [Path(line[9:]) for line in listing.splitlines() if line.startswith("worktree ")]
+    return [("the repository", repo)] + [("a worktree", w) for w in worktrees]
+
+
+def refuse_a_cache_inside(
+    cache: Path, args, workdirs: list[str] | tuple[str, ...] = (), repos: list[Path] | tuple[Path, ...] = ()
+) -> None:
+    """Gate wiring 2.7, D2b: a gate cache and the places a run or an agent writes stay apart: the state
+    directory, the repository this command runs in and every agent's workdir is in, and each of their
+    worktrees, and each repository in `repos` (the one a cache is built for) and its worktrees. The cache may be
+    in none of them, nor hold one, each path read through links first."""
+    places = [("the state directory", Path(db_path(args)).parent), *_repo_places(Path.cwd())]
+    for repo in repos:
+        places += _repo_places(repo)
+    for workdir in workdirs:
+        places += [("an agent's workdir", Path(workdir)), *_repo_places(Path(workdir))]
+    where = cache.resolve()
+    for what, place in places:
+        place = place.resolve()
+        if where == place or place in where.parents:
+            raise CliError(
+                f"the gate cache {cache} is inside {what} {place}; keep it outside the repository, its worktrees, "
+                "every agent's workdir and the state directory"
+            )
+        if where in place.parents:
+            raise CliError(f"the gate cache {cache} contains {what} {place}; keep the two apart")
+
+
+def load_graph(spec: str, gate: Any = None, chosen: bool = False) -> list[Node]:
+    """Build the graph `module:callable`. A callable that takes `gate` gets the gate choice (gate wiring D1);
+    a podman choice the operator made, with a callable that takes none, is refused rather than run on the
+    host sandbox."""
     mod_name, _, fn_name = spec.partition(":")
     if not mod_name or not fn_name:
         raise CliError(f"--graph must look like module:callable, got {spec!r}")
@@ -79,8 +155,14 @@ def load_graph(spec: str) -> list[Node]:
     fn = getattr(mod, fn_name, None)
     if not callable(fn):
         raise CliError(f"{mod_name!r} has no callable {fn_name!r}")
+    takes_gate = "gate" in inspect.signature(fn).parameters
+    if chosen and getattr(gate, "backend", "host") == "podman" and not takes_gate:
+        raise CliError(
+            f"--gate-backend podman was chosen, but graph {spec} does not take a `gate`, so its gates would run "
+            "in the host sandbox"
+        )
     with contextlib.redirect_stdout(sys.stderr):  # a graph's own chatter must not corrupt --json output
-        nodes = fn()
+        nodes = fn(gate=gate) if takes_gate and gate is not None else fn()
     if not isinstance(nodes, list) or not all(isinstance(n, Node) for n in nodes):
         raise CliError(f"{spec} must return a list of Node")
     return nodes
@@ -97,7 +179,10 @@ def limits_from(args) -> Limits:
 
 
 def validated(args) -> tuple[list[Node], Limits]:
-    nodes = load_graph(args.graph or GRAPHS[mode(args)])
+    choice, chosen = gate_choice(args)
+    nodes = load_graph(args.graph or GRAPHS[mode(args)], choice, chosen)
+    if getattr(choice, "cache", None) is not None:  # 2.7: nor inside any agent's repository
+        refuse_a_cache_inside(choice.cache, args, [n.workdir for n in nodes if n.workdir])
     limits = limits_from(args)
     try:
         check_graph(nodes, limits)
@@ -131,8 +216,23 @@ def plan(nodes: list[Node]) -> list[dict]:
             item["argv"] = command(RunContext("<dry-run>", n.name, workdir=n.workdir), "<scratch>").argv
         elif (fixed := getattr(runner, "command_argv", None)) is not None:
             item["argv"] = list(fixed)
+        verifier: Any = runner
+        if getattr(verifier, "role", None) == "verifier" and getattr(verifier, "test_command", None):
+            item["gate"] = gate_readiness_of(verifier.sandbox, verifier.kernel_probe)  # gate wiring 3.2
         out.append(item)
     return out
+
+
+def gate_readiness_of(sandbox: Any, probe: Any) -> dict:
+    """A gate's readiness on this machine (gate wiring D3), as plain data: the engine is asked only its
+    identity's questions, so no container starts."""
+    from agentgraph.runners.sandbox import readiness
+
+    return dataclasses.asdict(readiness(sandbox, probe))
+
+
+def gate_line(ready: dict) -> str:
+    return "gate: isolated" if ready["reason"] is None else f"gate: not isolated ({ready['reason']})"
 
 
 def print_plan(agents: list[dict], as_json: bool, header: str) -> None:
@@ -143,6 +243,8 @@ def print_plan(agents: list[dict], as_json: bool, header: str) -> None:
     for a in agents:
         argv = " ".join(a["argv"]) if a["argv"] else "(in-process)"
         print(f"  {a['agent']}: {a['runner']} [{a['permission']}] {argv}")
+        if "gate" in a:
+            print(f"    {gate_line(a['gate'])}")
 
 
 def ro_connect(path: str) -> sqlite3.Connection | None:
@@ -183,6 +285,54 @@ def cmd_start(args) -> int:
         raise CliError(str(e)) from None
     finally:
         store.close()
+    return 0
+
+
+def cmd_gate_cache_build(args) -> int:
+    """Gate wiring 2.7, D2b: fill a gate cache from the files the base ref has (never a working tree), in a
+    container of its own (`build_cache`), at a place outside the repository, its worktrees and the state
+    directory."""
+    from agentgraph.core.types import RunnerError
+    from agentgraph.runners import sandbox
+
+    out = Path(args.dir).resolve()
+    found = _repo_places(Path(args.repo or ".").resolve())  # the target first: the cache is checked against it
+    if not found:
+        raise CliError(f"{args.repo or Path.cwd()} is not in a git repository")
+    repo = found[0][1]
+    refuse_a_cache_inside(out, args, repos=[repo])
+    try:
+        reqs = sandbox.base_file(repo, args.base, args.requirements)
+        base_lock = sandbox.base_file(repo, args.base, args.lockfile)
+    except RunnerError as e:
+        raise CliError(str(e)) from None
+    if getattr(args, "dry_run", False):
+        print(f"dry run: would build a gate cache at {out} from {args.requirements} and {args.lockfile} at {args.base}")
+        return 0
+    try:
+        res = sandbox.build_cache(reqs, out, lockfile=args.lockfile, base_lock=base_lock)
+    except (OSError, RunnerError) as e:  # no podman, say
+        raise CliError(f"the cache build could not run: {e}") from None
+    if res.returncode != 0:
+        print(res.stdout[-4000:] + res.stderr[-4000:], file=sys.stderr)
+        raise CliError(f"the cache build exited {res.returncode}")
+    print(out)
+    return 0
+
+
+def cmd_gate_status(args) -> int:
+    """Gate wiring 3.2: whether the gate the operator's choice builds is isolated on this machine, and why
+    not; read-only, and no container starts."""
+    from agentgraph.runners.sandbox import gate_readiness
+
+    choice, _ = gate_choice(args)
+    ready = dataclasses.asdict(gate_readiness(choice))
+    if args.json:
+        print(json.dumps(ready, indent=1))
+        return 0
+    print(gate_line(ready))
+    print(f"identity: {ready['identity']}")
+    print(f"kernel: {ready['kernel'] or 'unknown'}")
     return 0
 
 
@@ -394,6 +544,13 @@ def parser() -> argparse.ArgumentParser:
             action="store_true",
             help="run a CLI whose flags have no probe evidence (codex, gemini, opencode, an unprobed claude version), at any level",
         )
+        p.add_argument(
+            "--gate-backend",
+            choices=["host", "podman"],
+            help="where every test gate runs agent-written code (default: AGENTGRAPH_GATE_BACKEND or host); "
+            "podman needs a graph that takes `gate`",
+        )
+        p.add_argument("--gate-cache", help="with --gate-backend podman: a dependency cache from `build_cache`")
         p.add_argument("--json", action="store_true", help="with --dry-run: print the plan as JSON")
 
     p = sub.add_parser("start", help="start a run", parents=[common])
@@ -426,6 +583,28 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("run")
     p.add_argument("--why", default="")
     p.set_defaults(fn=lambda args: _steer(args, "reject", lambda c: c.reject(args.run, args.why)))
+
+    p = sub.add_parser(
+        "gate-status", help="whether a test gate would be isolated on this machine, and why not", parents=[common]
+    )
+    p.add_argument("--gate-backend", choices=["host", "podman"], help="default: AGENTGRAPH_GATE_BACKEND or host")
+    p.add_argument("--gate-cache", help="with --gate-backend podman: a dependency cache from `build_cache`")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_gate_status)
+
+    p = sub.add_parser("gate-cache", help="the podman gate's dependency cache", parents=[common])
+    cache_sub = p.add_subparsers(dest="cache_cmd", required=True)
+    p = cache_sub.add_parser(
+        "build", help="fill a cache from the base ref's hash-pinned requirements", parents=[common]
+    )
+    p.add_argument("--base", required=True, help="the approved base ref the files are read at (never a working tree)")
+    p.add_argument("--requirements", required=True, help="hash-pinned requirements file, as a path in the repo")
+    p.add_argument(
+        "--lockfile", required=True, help="the lockfile a checkout must match to be covered, as a path in the repo"
+    )
+    p.add_argument("--repo", help="the repository (default: the one this command runs in)")
+    p.add_argument("dir", help="the cache directory: outside the repository, its worktrees and the state directory")
+    p.set_defaults(fn=cmd_gate_cache_build)
 
     p = sub.add_parser("status", help="show runs", parents=[common])
     p.add_argument("run", nargs="?")
