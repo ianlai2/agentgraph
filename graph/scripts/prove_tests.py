@@ -1868,6 +1868,11 @@ MUTANTS += [
             ),
         ],
     ),
+    Mutant(  # task 3.6: the reviewed entry covers a kernel release its evidence did not
+        "the-reviewed-entry-is-changed",
+        "tests/core/test_gate_isolation.py::test_the_only_gate_recorded_isolated_is_the_reviewed_entry",
+        [(ORC, 'kernels=("7.0.0-1018-aws",),', 'kernels=("7.0.0-1018-aws", "7.0.0-1024-azure"),')],
+    ),
     Mutant(  # the kernel rule: the release is pinned in the key after all
         "the-kernel-release-is-in-the-identity-key",
         "tests/core/test_gate_isolation.py::test_an_entry_names_the_identity_the_way_the_backend_does",
