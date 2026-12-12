@@ -23,9 +23,10 @@ def fake_cli(tmp_path, name: str, version_line: str) -> str:
 def test_missing_cli_fails_naming_agent_and_cli(tmp_path):
     empty = tmp_path / "empty"
     empty.mkdir()
-    with pytest.raises(ValueError) as e:
+    with pytest.raises((ValueError, OSError)) as e:
         make_runner("researcher", "gemini-cli:gemini-2.5-pro", path=str(empty))
-    assert "researcher" in str(e.value) and "`gemini`" in str(e.value)
+    # refused by name before anything starts, not an error from starting a CLI that is not there
+    assert e.type is ValueError and "researcher" in str(e.value) and "`gemini`" in str(e.value), e.value
 
 
 def test_unknown_runner(tmp_path):

@@ -381,7 +381,6 @@ def test_a_mutant_counts_only_when_its_target_fails_by_an_assertion(tmp_path, mo
     fails in its own call by an assertion, `pytest.fail` or `pytest.raises`, or by an exception type the
     mutant names as the defect's expected symptom; never by a name or other error, a set-up error, a timeout
     or a run that ended before pytest could record it."""
-    monkeypatch.setattr(prove_tests, "ENFORCE", True)
     src = _fixture_tree(tmp_path)
     wrong = ("return x * 2", "return x * 3")
     named = ("return x * 2", "return x * two")
@@ -419,7 +418,6 @@ def test_the_target_must_pass_unchanged_in_the_mutants_own_copy(tmp_path, monkey
     beside another test (here, one that needs test_a's state) passed there and then failed alone in the
     mutant's copy, which counted as catching the mutant. Each target now runs unchanged, alone, in the
     mutant's own copy first, and must pass."""
-    monkeypatch.setattr(prove_tests, "ENFORCE", True)
     src = _fixture_tree(tmp_path)
     ms = [
         Mutant("a", "tests/test_m.py::test_a_sets_state", [("agentgraph/m.py", "return x * 2", "return x * 3")]),
@@ -438,23 +436,21 @@ def test_no_mutant_expects_a_name_import_syntax_or_attribute_error():
     assert not [m.name for m in prove_tests.MUTANTS if m.expect and not m.why], "an expected type with no reason"
 
 
-def test_a_listed_mutant_is_reported_uncounted_and_never_fails_the_run(tmp_path, monkeypatch):
-    """The sweep's list of mutants that no longer count and are not yet fixed: each is reported with its
-    reason, never as killed, and does not fail the run; every listed name is a mutant."""
-    assert set(prove_tests.UNCOUNTED) <= {m.name for m in prove_tests.MUTANTS}
-    monkeypatch.setattr(prove_tests, "ENFORCE", True)
-    monkeypatch.setattr(prove_tests, "UNCOUNTED", {"e": "a reason"})
+def test_every_leg_fails_the_run_on_a_mutant_that_does_not_count(tmp_path, monkeypatch):
+    """Report-only ends (steering, after the harness sweep): Windows judges every mutant as Linux does, so a
+    mutant whose target fails by anything but an assertion or its named symptom, or whose target does not pass
+    unchanged in its copy, fails the run on either system; and no mutant is listed as not counting."""
+    assert not hasattr(prove_tests, "UNCOUNTED") and not hasattr(prove_tests, "ENFORCE")
     src = _fixture_tree(tmp_path)
-    m = Mutant("e", "tests/test_m.py::test_double", [("agentgraph/m.py", "return x * 2", "return x * two")])
-    code, (res,) = prove_tests.prove([m], src, jobs=1)
-    assert (code, res.status) == (0, "uncounted") and "a reason" in res.detail and "NameError" in res.detail
-
-
-def test_a_report_only_leg_prints_what_would_not_count_and_still_counts_it(tmp_path, monkeypatch, capsys):
-    """For the sweep's first head only: Windows prints each mutant that would no longer count, so its list
-    comes from a run, and still counts it; Linux enforces."""
-    assert prove_tests.ENFORCE or not sys.platform.startswith("linux")  # Linux enforces
-    monkeypatch.setattr(prove_tests, "ENFORCE", False)
-    src = _fixture_tree(tmp_path)
-    assert _judge(src, "e", "test_double", "return x * 2", "return x * two") == "killed"
-    assert "would-not-count e: failed by NameError" in capsys.readouterr().out
+    crash = Mutant("e", "tests/test_m.py::test_double", [("agentgraph/m.py", "return x * 2", "return x * two")])
+    edit = [("agentgraph/m.py", "return x * 2", "return x * 3")]
+    sets = Mutant("a", "tests/test_m.py::test_a_sets_state", edit)  # the baseline runs b after a, as it passes
+    lone = Mutant("b", "tests/test_m.py::test_b_needs_a", edit)  # alone in its own copy it fails unchanged
+    got = {}
+    for system in ("linux", "win32"):
+        with monkeypatch.context() as mp:
+            mp.setattr(sys, "platform", system)  # read when each mutant is judged, never at import
+            code, results = prove_tests.prove([crash, sets, lone], src, jobs=1)
+        got[system] = (code != 0, sorted((r.name, r.status) for r in results))
+    want = (True, [("a", "survived"), ("b", "error"), ("e", "not-caught")])
+    assert got == {"linux": want, "win32": want}, got

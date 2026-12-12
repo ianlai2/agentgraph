@@ -346,11 +346,13 @@ def test_the_verifier_takes_only_a_full_commit_id(repo, form):
     _, head = _two_commits(repo)
     sha = {"prefix": head[:7], "upper": head.upper(), "newline": head + "\n"}[form]
     inner = Inner()
-    with pytest.raises(InvalidAction, match="no valid"):
+    with pytest.raises((InvalidAction, PreconditionMissing)) as refused:
         VerifierHandoff(inner, change_id="c1").run(
             inp({HANDOFF: json.dumps({"branch": "c1", "sha": sha})}),
             RunContext("r1", "ver", 1, str(repo), state_dir=str(repo.parent / "state")),
         )
+    # the handoff's reader refuses it, not a later check that happens to compare the branch head
+    assert refused.type is InvalidAction and "no valid" in str(refused.value), refused.value
     assert inner.seen == []
     with pytest.raises(ValueError, match="bad sha"):
         Worktrees(repo, repo.parent / "state").verifier(sha)

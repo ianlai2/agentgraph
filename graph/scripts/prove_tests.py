@@ -38,6 +38,11 @@ SPECS_ = "agentgraph/runners/cli_specs.py"
 RSPECS = "agentgraph/runners/specs.py"
 JOB = "agentgraph/runners/job.py"
 WT = "agentgraph/runners/worktree.py"
+WIN_NO_UNLOCK = (
+    WT,
+    "        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)\n",
+    "        pass\n",
+)  # never locked, so never unlocked
 CLI = "agentgraph/cli.py"
 TOY = "agentgraph/examples/toy_ml_graph.py"
 SCRIPTED = "agentgraph/runners/scripted.py"
@@ -391,7 +396,13 @@ MUTANTS += [
     Mutant(
         "missing-cli-not-caught",
         "tests/runners/test_specs.py::test_missing_cli_fails_naming_agent_and_cli",
-        [(RSPECS, "if not exe:", "if False:")],
+        [
+            (
+                RSPECS,
+                "if not exe:",
+                "if not exe:\n        exe = spec.exe  # the bare name, started as if it were there\n    if False:",
+            )
+        ],
     ),
     Mutant(
         "gpu-budget-only-after-the-job",
@@ -608,7 +619,15 @@ MUTANTS += [
     Mutant(
         "verifier-trusts-a-garbled-handoff",
         "tests/runners/test_handoff.py::test_verifier_refuses_a_bad_handoff_before_checking_anything_out",
-        [(HANDOFF_, "        if sha is None:\n", "        if False:\n")],
+        [  # a garbled handoff falls back to the branch head, so the verifier checks out and runs it
+            (
+                HANDOFF_,
+                "        if sha is None:\n            raise InvalidAction(",
+                '        if sha is None:\n            handoff = {"branch": self.change_id}\n'
+                '            sha = parse_commit(_git(Path(ctx.workdir or "."), "rev-parse", self.change_id))\n'
+                "        if sha is None:\n            raise InvalidAction(",
+            )
+        ],
     ),
     Mutant(
         "gate-result-from-the-agent",
@@ -1316,7 +1335,12 @@ MUTANTS += [
                 "agentgraph/runners/job.py",
                 "    if not ctx.state_dir:\n        raise RunnerError(",
                 "    if False:\n        raise RunnerError(",
-            )
+            ),
+            (  # with no refusal the record falls back to the workdir, so the job runs and nothing is refused
+                "agentgraph/runners/job.py",
+                '    return Path(ctx.state_dir, "jobs", name)',
+                '    return Path(ctx.state_dir or ctx.workdir or ".", "jobs", name)',
+            ),
         ],
     ),
     Mutant(
@@ -2258,7 +2282,14 @@ MUTANTS += [
     Mutant(
         "a-quiet-run-with-nothing-dead-ends-dead-lettered",
         "tests/core/test_run_ends.py::test_a_quiet_run_with_nothing_dead_still_ends_stalled",
-        [(ORC, "                if dead:  # run-ends 2.1", "                if True:  # run-ends 2.1")],
+        [  # every quiet run is called dead-lettered, one with nothing dead included
+            (ORC, "                if dead:  # run-ends 2.1", "                if True:  # run-ends 2.1"),
+            (
+                ORC,
+                "                    last = dead[-1]\n",
+                '                    last = dead[-1] if dead else {"recipient": "", "error": ""}\n',
+            ),
+        ],
     ),
     Mutant(
         "a-dead-lettered-run-cannot-be-revived",
@@ -2563,25 +2594,26 @@ MUTANTS += [
             )
         ],
     ),
-    Mutant(
-        "the-report-only-leg-prints-nothing",
-        "tests/test_prove_tests.py::test_a_report_only_leg_prints_what_would_not_count_and_still_counts_it",
+    Mutant(  # steering, after the harness sweep: no leg only reports
+        "the-windows-leg-counts-what-it-should-not",
+        "tests/test_prove_tests.py::test_every_leg_fails_the_run_on_a_mutant_that_does_not_count",
         [
             (
                 "scripts/prove_tests.py",
-                '        print(f"would-not-count {m.name}: {why}", flush=True)\n        return Result(',
-                "        return Result(",
+                '        return Result(m.name, "not-caught", why)  # on every system: no leg only reports (steering)\n',
+                '        return Result(m.name, "killed" if sys.platform == "win32" else "not-caught", why)\n',
             )
         ],
     ),
     Mutant(
-        "a-listed-mutant-fails-the-run",
-        "tests/test_prove_tests.py::test_a_listed_mutant_is_reported_uncounted_and_never_fails_the_run",
+        "the-windows-leg-runs-a-target-that-failed-unchanged",
+        "tests/test_prove_tests.py::test_every_leg_fails_the_run_on_a_mutant_that_does_not_count",
         [
             (
                 "scripts/prove_tests.py",
-                "        if m.name in UNCOUNTED:\n            return Result(",
-                "        if False:\n            return Result(",
+                '            return Result(m.name, "error", f"{why}: {proc.stdout[-400:]}{proc.stderr[-400:]}")\n',
+                '            if sys.platform != "win32":\n'
+                '                return Result(m.name, "error", f"{why}: {proc.stdout[-400:]}{proc.stderr[-400:]}")\n',
             )
         ],
     ),
@@ -3103,6 +3135,8 @@ MUTANTS += [
         f"{CP_TESTS}::test_other_codex_processes_are_found_by_command_line_and_the_probe_is_not_one",
         [(CODEX_PROBE, '"{0}`t{1}`t{2}" -f', '"{0} {1} {2}" -f')],
         platform="win32",  # Win32_Process through PowerShell
+        expect=("OSError",),
+        why="the probe refuses for want of a process list it can no longer read",
     ),
     Mutant(
         "codex-probe-compares-unscrubbed-case-names",
@@ -3462,7 +3496,14 @@ MUTANTS += [
     Mutant(
         "acceptance-of-a-run-not-waiting",
         "tests/core/test_gate_isolation.py::test_acceptance_is_refused_unless_the_run_waits_for_it_and_the_handoff_is_unchanged",
-        [("agentgraph/core/control.py", 'if not cur or cur["status"] != AWAITING:', "if not cur:")],
+        [  # a run that never asked is accepted as if it had asked about nothing
+            ("agentgraph/core/control.py", 'if not cur or cur["status"] != AWAITING:', "if not cur:"),
+            (
+                "agentgraph/core/control.py",
+                'asked = json.loads(ev["detail"])',
+                'asked = json.loads(ev["detail"]) if ev else {"artifacts": {}, "final": ""}',
+            ),
+        ],
     ),
     Mutant(
         "a-waiting-run-keeps-its-queue",
@@ -4094,7 +4135,7 @@ MUTANTS += [
     Mutant(
         "a-helper-that-passes-limits-on-is-not-a-builder",
         "tests/test_guardrails.py::test_the_real_clock_rule_fails_on_the_gate_reads_tests_as_they_were_at_7c3d147",
-        [("tests/test_guardrails.py", "passers[(f, d.name)] = passing", "pass")],
+        [("tests/test_guardrails.py", "if (f, d.name) not in passers and passing:", "if False:")],
     ),
     Mutant(  # codex round 17, row 2: an expansion the rule cannot read is a run on the real clock
         "any-expansion-passes-limits-on",
@@ -4279,7 +4320,7 @@ MUTANTS += [
     Mutant(
         "the-windows-lock-is-never-taken",
         "tests/runners/test_worktree.py::test_two_holders_in_one_process_exclude_each_other",
-        [(WT, "            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)\n", "            pass\n")],
+        [(WT, "            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)\n", "            pass\n"), WIN_NO_UNLOCK],
         platform="win32",
     ),
     Mutant(
@@ -4308,7 +4349,21 @@ LOCK_TWINS = (
     "an-old-holder-is-not-refused",
     "a-waiter-takes-a-lock-whose-holder-lives",
 )
-MUTANTS += [Mutant(m.name + "-on-windows", m.test, m.edits, platform="win32") for m in MUTANTS if m.name in LOCK_TWINS]
+# A lock never taken is never released either: on Windows, unlocking a byte that was never locked raises, which
+# would end the test before its own check (the harness sweep), so those twins drop the release with the take.
+NEVER_TAKEN = ("the-lock-is-never-taken", "a-waiter-takes-a-lock-whose-holder-lives")
+MUTANTS += [
+    Mutant(
+        m.name + "-on-windows",
+        m.test,
+        [*m.edits, WIN_NO_UNLOCK] if m.name in NEVER_TAKEN else m.edits,
+        platform="win32",
+        expect=m.expect,
+        why=m.why,
+    )
+    for m in MUTANTS
+    if m.name in LOCK_TWINS
+]
 
 
 EXEMPT = {
@@ -4321,7 +4376,7 @@ IGNORE = shutil.ignore_patterns(".venv", "__pycache__", ".pytest_cache", ".ruff_
 @dataclass
 class Result:
     name: str
-    status: str  # killed | survived | not-caught | uncounted | missing | error
+    status: str  # killed | survived | not-caught | missing | error
     detail: str = ""
     seconds: float = 0.0  # wall time of the mutant's copy, edit and test run (the owner wants speed measured)
 
@@ -4339,35 +4394,6 @@ COUNTS = ("assert", "fail")
 NEVER_EXPECTED = frozenset({"NameError", "UnboundLocalError", "ImportError", "ModuleNotFoundError", "SyntaxError"})
 NEVER_EXPECTED |= {"IndentationError", "AttributeError"}
 NEVER_EXPECTED |= {"TimeoutError"}  # a wait that ran out proves nothing about the state (round 18, row 5)
-# Mutants that no longer count under the rule above and are not yet fixed (the harness sweep): each is reported
-# as "uncounted" with its reason and does not fail the run. The list only shrinks; a listed mutant that is
-# caught by an assertion again is reported so, and must then leave the list.
-UNCOUNTED = {
-    **dict.fromkeys(
-        [
-            "no-heartbeat",
-            "expired-lease-never-reclaimed",
-            "no-stall-detection",
-            "heartbeat-error-swallowed",
-            "heartbeat-logs-before-it-cancels",
-            "heartbeat-cancels-on-one-failure",
-            "a-renewal-has-no-deadline",
-            "a-quiet-run-with-nothing-dead-ends-dead-lettered",
-        ],
-        "caught only by the real-time cap of the run it drives (`drive`, `orc.wait`): the run never ends",
-    ),
-    "job-runs-without-a-state-dir": "the job runs and crashes with a TypeError, not the refusal the test names",
-    "a-run-with-no-wall-clock-has-one-of-zero": "the handler crashes with an IndexError before the test's check",
-    "the-verifier-takes-a-short-sha": "a later check refuses the short id as a missing precondition",
-    "cmd-shim-reparses-the-workdir": "the runner crashes with an AttributeError before the refusal the test names",
-    "acceptance-of-a-run-not-waiting": "accept crashes with a TypeError reading an event the run never had",
-    "missing-cli-not-caught": "the runner is built with no executable and crashes with a TypeError",
-    "verifier-trusts-a-garbled-handoff": "the verifier crashes with an AttributeError on the garbled handoff",
-    "a-helper-that-passes-limits-on-is-not-a-builder": "the real-clock rule loops to the 60 s limit, a timeout, not a failed assertion",
-}
-# The Windows leg reports what would no longer count and still counts it, for one head, so its list comes from
-# a run (the sweep's first head); Linux enforces.
-ENFORCE = sys.platform != "win32"
 PLUGIN = "prove_outcome"
 # Loaded into each test run from outside the copy, so no mutant can change it: it records every failing
 # phase of every test and each call's outcome, with the kind of failure, to the file PROVE_OUTCOME names.
@@ -4528,9 +4554,7 @@ def _run_mutant(src: Path, m: Mutant, examples: Path | None) -> Result:
         proc = _pytest(work, m.test, outcome=unchanged)
         if proc.returncode != 0 or not _ran_clean(_reports(unchanged) or [], m.test):
             why = f"{m.test} does not pass unchanged in the mutant's copy (pytest exit {proc.returncode})"
-            if ENFORCE:
-                return Result(m.name, "error", f"{why}: {proc.stdout[-400:]}{proc.stderr[-400:]}")
-            print(f"would-not-count {m.name}: {why}", flush=True)
+            return Result(m.name, "error", f"{why}: {proc.stdout[-400:]}{proc.stderr[-400:]}")
         missing = _apply(work, m)
         if missing:
             return Result(m.name, "missing", missing)
@@ -4544,14 +4568,8 @@ def _run_mutant(src: Path, m: Mutant, examples: Path | None) -> Result:
         why = caught(reports, m)
         if why is None:
             first = next(r for r in reports or [] if r["outcome"] == "failed")
-            listed = "; caught again, take it off UNCOUNTED" if m.name in UNCOUNTED else ""
-            return Result(m.name, "killed", f"{m.test} by {first['type']} at {first.get('site')}{listed}")
-        if m.name in UNCOUNTED:
-            return Result(m.name, "uncounted", f"{why}; listed: {UNCOUNTED[m.name]}")
-        if ENFORCE:
-            return Result(m.name, "not-caught", why)
-        print(f"would-not-count {m.name}: {why}", flush=True)
-        return Result(m.name, "killed", f"{m.test} (would not count: {why})")
+            return Result(m.name, "killed", f"{m.test} by {first['type']} at {first.get('site')}")
+        return Result(m.name, "not-caught", why)  # on every system: no leg only reports (steering)
     finally:
         shutil.rmtree(work.parent, ignore_errors=True)
 
@@ -4620,7 +4638,7 @@ def prove(
         cache.mkdir(parents=True, exist_ok=True)
         times.update({r.name: round(r.seconds, 1) for r in results})
         _times_file(cache).write_text(json.dumps(times, indent=0, sort_keys=True), encoding="utf-8")
-    bad = [r for r in results if r.status not in ("killed", "uncounted")]
+    bad = [r for r in results if r.status != "killed"]
     return (1 if bad else 0), results
 
 
@@ -4684,10 +4702,7 @@ def main(argv: list[str] | None = None) -> int:
     code, results = prove(chosen, GRAPH, args.jobs, args.cache)
     for r in results:
         print(f"{r.status:9} {r.name:32} {r.detail}")
-    counts = {
-        s: sum(r.status == s for r in results)
-        for s in ("killed", "survived", "not-caught", "uncounted", "missing", "error")
-    }
+    counts = {s: sum(r.status == s for r in results) for s in ("killed", "survived", "not-caught", "missing", "error")}
     print(" ".join(f"{k}={v}" for k, v in counts.items()), f"of {len(chosen)} mutants")
     summarize(results)
     return code

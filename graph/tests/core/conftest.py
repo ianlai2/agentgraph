@@ -44,19 +44,47 @@ class StepClock:
         self.now += seconds
 
 
+class Wake:
+    """Ends a runner's wait at a point the test scripts (a beat a heartbeat that gave up never asks for, a log
+    it should never write first): each call registers its cancel event, and firing sets every one, now or once
+    registered. A mutant that never cancels the runner then ends in the test's own assertions on what the run
+    recorded, not at a cap on real time (the harness sweep)."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._events: list[threading.Event] = []
+        self.fired = False
+
+    def register(self, event: threading.Event) -> None:
+        with self._lock:
+            self._events.append(event)
+            if self.fired:
+                event.set()
+
+    def fire(self) -> None:
+        with self._lock:
+            self.fired = True
+            for event in self._events:
+                event.set()
+
+
 class Beats:
     """The heartbeat's sleep, scripted (C85): each call moves `clock` by the time asked plus the next scripted
     lateness, and records what was asked. After `n` beats it sets `done` and waits until it is cancelled, so
     no renewal is late because a loaded machine was slow, and a test decides how late each one is."""
 
-    def __init__(self, clock: StepClock, late: tuple[float, ...] = (), n: int | None = None) -> None:
-        self.clock, self.late, self.n = clock, list(late), n
+    def __init__(
+        self, clock: StepClock, late: tuple[float, ...] = (), n: int | None = None, wake: Wake | None = None
+    ) -> None:
+        self.clock, self.late, self.n, self.wake = clock, list(late), n, wake
         self.asked: list[float] = []
         self.done = threading.Event()
 
     async def __call__(self, seconds: float) -> None:
         if self.n is not None and len(self.asked) >= self.n:
             self.done.set()
+            if self.wake is not None:
+                self.wake.fire()
             await asyncio.Event().wait()  # never set: the heartbeat is cancelled when the runner ends
         self.asked.append(seconds)
         self.clock.advance(seconds + (self.late.pop(0) if self.late else 0.0))
