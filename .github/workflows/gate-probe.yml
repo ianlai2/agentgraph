@@ -116,13 +116,16 @@ jobs:
           uv run -q python - "$work" <<'PY'
           import json, sys
           from agentgraph.core.types import AgentInput, RunContext
-          from agentgraph.runners.job import JobRunner
+          from agentgraph.runners.job import JOB_OUTPUT_LABEL, JobRunner
           from agentgraph.runners.sandbox import PodmanSandbox
           write = "import json; json.dump({'acc': 0.5}, open('metrics.json', 'w'))"
           job = JobRunner(["python", "-c", write], "analyst", timeout=120, sandbox=PodmanSandbox())
           inp = AgentInput("probe", "job", "trainer", "", [], {}, ["analyst"], False)
           res = job.run(inp, RunContext("probe", "trainer", workdir=sys.argv[1], state_dir=sys.argv[1] + "-state"))
-          metrics = json.loads(res.action["send"][0]["content"])["metrics"]
+          content = res.action["send"][0]["content"]  # the report comes after the untrusted-data label
+          label, newline, report = content.partition(chr(10))
+          assert label == JOB_OUTPUT_LABEL and newline, content[:200]
+          metrics = json.loads(report)["metrics"]
           print("metrics:", metrics, "; identity:", res.meta["job_isolation"])
           assert metrics == {"acc": 0.5}, metrics
           PY
