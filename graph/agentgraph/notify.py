@@ -28,7 +28,7 @@ import urllib.request
 
 from .core import HUMAN
 from .core.control import ACCEPTED
-from .core.orchestrator import DOGFOOD_END, INCONCLUSIVE, RUN_ENDS
+from .core.orchestrator import DOGFOOD_END, GATE_NOT_ISOLATED_EVENT, INCONCLUSIVE, RUN_ENDS
 from .core.redaction import redact
 
 LOOPBACK = frozenset({"localhost", "127.0.0.1", "::1"})
@@ -136,6 +136,11 @@ class Notifier:
                     dogfood = (e["detail"] or "").startswith(DOGFOOD_END)
                     tag = "grey_question"
                     kind = "accepted for dogfood" if dogfood else "accepted by the human gate, test gate inconclusive"
+                    why = db.execute(  # gate wiring D3: the verifier's latest reason its gate was not isolated
+                        "SELECT detail FROM events WHERE run_id=? AND kind=? ORDER BY id DESC LIMIT 1",
+                        (e["run_id"], GATE_NOT_ISOLATED_EVENT),
+                    ).fetchone()
+                    kind += f" ({why['detail']})" if why and why["detail"] else ""
                 out.append(
                     (f"Run {kind}: {e['goal'][:80]}", e["detail"] or "", prio, [tag], e["run_id"], (last_msg, e["id"]))
                 )

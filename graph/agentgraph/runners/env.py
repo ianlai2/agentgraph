@@ -11,7 +11,7 @@ from collections.abc import Mapping
 
 from agentgraph.core.redaction import SECRET_ENV, redact, register_secret
 
-__all__ = ["ALLOW", "DENY", "child_env", "redact", "register_secret"]
+__all__ = ["ALLOW", "DENY", "GATE_BACKEND_VAR", "child_env", "redact", "register_secret"]
 
 ALLOW = frozenset(
     {
@@ -62,7 +62,9 @@ ALLOW = frozenset(
     }  # fmt: skip
 )
 ALLOW_PREFIXES = ("LC_", "XDG_")
-DENY = SECRET_ENV | {"CLAUDECODE", "AGENTGRAPH_CHILD_ENV_ALLOW"}
+# Gate wiring D1: the gate backend is the CLI's to read, once; no child carries it, even if the operator names it
+GATE_BACKEND_VAR = "AGENTGRAPH_GATE_BACKEND"
+DENY = SECRET_ENV | {"CLAUDECODE", "AGENTGRAPH_CHILD_ENV_ALLOW", GATE_BACKEND_VAR}
 EXTRA_VAR = "AGENTGRAPH_CHILD_ENV_ALLOW"
 
 

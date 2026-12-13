@@ -70,6 +70,45 @@ jobs:
           echo "- podman gate identity: $(grep -o '"identity": "[^"]*"' podman.err | head -1)" | tee -a "$GITHUB_STEP_SUMMARY"
           python3 -c "import json; d=json.load(open('podman.json')); print('podman gate:', d['result'], '; kernel:', d.get('kernel'), '; reached:', ', '.join(d['reached']) or 'none', '; inconclusive because:', '; '.join(d['why']) or 'n/a')" | tee -a "$GITHUB_STEP_SUMMARY" || tail -20 podman.err
           test "$rc" -eq 0 && test "$(python3 -c "import json; print(json.load(open('podman.json'))['result'])")" = clean
+      - name: the probe as the gate runs it, timed (expected clean)
+        working-directory: graph
+        run: |
+          # Gate wiring 1.3: kernel_probe.run, the call the verifier's gate makes on an uncovered kernel release
+          # (a child of the package, identity checked), timed for one gate.
+          root=$(mktemp -d)
+          start=$(date +%s)
+          uv run -q python -c "import sys; from pathlib import Path; from agentgraph.runners.kernel_probe import run; from agentgraph.runners.sandbox import PodmanSandbox; v = run(PodmanSandbox(), Path(sys.argv[1])); print('the gate s probe:', v.result, '; reached:', ', '.join(v.reached) or 'none', '; inconclusive because:', '; '.join(v.why) or 'n/a')" "$root" | tee probe-run.txt | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "- seconds for one whole probe as the gate runs it: $(( $(date +%s) - start ))" | tee -a "$GITHUB_STEP_SUMMARY"
+          grep -q "probe: clean ;" probe-run.txt
+      - name: the toy graph's own gate command in the podman gate (expected to run)
+        working-directory: graph
+        run: |
+          # Codex review of b19356b, row 2: the command the bundled toy graph builds for a podman gate, run in the
+          # image. A passing and a failing test tell its interpreter ran (a missing one would exit 127). No pipe on
+          # the check: the step's shell has no pipefail, so its exit status alone decides the step.
+          rc=0; uv run -q python - > toy-gate.txt <<'PY' || rc=$?
+          import tempfile
+          from pathlib import Path
+          from agentgraph.examples import toy_ml_graph
+          from agentgraph.runners.handoff import VerifierHandoff
+          from agentgraph.runners.sandbox import GateChoice
+          from agentgraph.runners.scripted import ScriptedRunner
+          def make(agent, permission):
+              return ScriptedRunner(lambda i: {"final": "done"}, latency=(0, 0))
+          nodes = toy_ml_graph.build(make, gate=GateChoice("podman"))
+          (v,) = [n.runner for n in nodes if isinstance(n.runner, VerifierHandoff)]
+          nl, codes = chr(10), {}
+          for name, body in (("passing", "pass"), ("failing", "self.fail('planted')")):
+              work = Path(tempfile.mkdtemp())
+              lines = ["import unittest", "", "class T(unittest.TestCase):", "    def test_it(self):", "        " + body]
+              (work / "test_it.py").write_text(nl.join(lines) + nl)
+              r = v.sandbox.run(v.test_command, work, timeout=300, cap=64 * 1024, cancelled=lambda: False)
+              codes[name] = r.returncode
+          print("- the toy graph's podman gate command", v.test_command, "in the image: exit", codes["passing"], "on a passing test,", codes["failing"], "on a failing one")
+          assert codes == {"passing": 0, "failing": 1}, codes
+          PY
+          tee -a "$GITHUB_STEP_SUMMARY" < toy-gate.txt
+          test "$rc" -eq 0
       - name: the podman gate with the dependency cache (expected clean, pytest found in the gate)
         working-directory: graph
         run: |

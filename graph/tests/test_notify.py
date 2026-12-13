@@ -288,3 +288,29 @@ def test_a_run_ended_at_the_human_gate_sends_its_completion_notice(store, decide
         else "Run failed: ship it"
     ], new
     assert all("white_check_mark" not in i[3] for i in new)
+
+
+def test_an_accepted_run_says_why_its_gate_was_not_isolated(store):
+    """Gate wiring 3.3, D3: the notice of a run the human gate accepted says why its test gate was not
+    isolated, from the verifier's latest `gate_not_isolated` event; the console lists that event too."""
+    from agentgraph.core.control import AWAITING
+
+    c = Control(store)
+    rid = c.start_run("ship it", "planner")
+    with store.tx() as db:
+        db.execute("UPDATE runs SET status=? WHERE id=?", (AWAITING, rid))
+        for reason in ("podman missing", "podman rootful"):  # the latest one is the run's
+            db.execute(
+                "INSERT INTO events(run_id,ts,agent,kind,detail) VALUES(?,?,?,?,?)",
+                (rid, 0, "verifier", "gate_not_isolated", reason),
+            )
+        db.execute(
+            "INSERT INTO events(run_id,ts,agent,kind,detail) VALUES(?,?,?,?,?)",
+            (rid, 0, "orchestrator", AWAITING, json.dumps({"final": "shipped", "artifacts": {}})),
+        )
+    n = Notifier(store.path, "t", server="http://127.0.0.1:9", interval=0.05)
+    *_, before = n.poll_once(10**9, 0)
+    c.accept(rid)
+    *_, items = n.poll_once(10**9, 0)
+    new = [i[0] for i in items if i not in before]
+    assert new == ["Run accepted by the human gate, test gate inconclusive (podman rootful): ship it"], new

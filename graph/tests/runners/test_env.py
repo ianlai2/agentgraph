@@ -112,8 +112,6 @@ def test_any_process_running_agents_on_the_database_redacts_the_console_token(tm
 def test_the_token_file_is_private_from_the_moment_it_exists(tmp_path, monkeypatch):
     """Runner hardening 3.1: the file was written with the default mode and only then chmod-ed to 0600; a reader
     in between, or a failed chmod, saw it world-readable. It is created 0600."""
-    from pathlib import Path
-
     from agentgraph.console.server import load_or_create_token
 
     monkeypatch.delenv("MONITOR_TOKEN", raising=False)
@@ -159,3 +157,19 @@ def test_a_short_monitor_token_is_refused_without_echoing_it(tmp_path, monkeypat
     with pytest.raises(ValueError, match="24") as e:
         load_or_create_token(str(tmp_path))
     assert short not in str(e.value).replace("MONITOR_TOKEN", "")
+
+
+def test_the_gate_backend_variable_never_reaches_a_child(monkeypatch):
+    """Gate wiring 2.8, D1: `AGENTGRAPH_GATE_BACKEND` is the CLI's, read once when `start` or `serve` builds the
+    choice: no child environment carries it, even when the operator's extra allowlist names it, and no other
+    module of the package reads it."""
+    from agentgraph.runners.env import EXTRA_VAR
+
+    parent = {"PATH": "/bin", "AGENTGRAPH_GATE_BACKEND": "podman", EXTRA_VAR: "AGENTGRAPH_GATE_BACKEND"}
+    assert "AGENTGRAPH_GATE_BACKEND" not in child_env(parent)
+    assert "AGENTGRAPH_GATE_BACKEND" not in child_env(parent, extra=("AGENTGRAPH_GATE_BACKEND",))
+    pkg = Path(__file__).resolve().parents[2] / "agentgraph"
+    texts = {p.relative_to(pkg).as_posix(): p.read_text(encoding="utf-8") for p in pkg.rglob("*.py")}
+    assert sorted(f for f, t in texts.items() if "AGENTGRAPH_GATE_BACKEND" in t) == ["cli.py", "runners/env.py"]
+    readers = sorted(f for f, t in texts.items() if "GATE_BACKEND_VAR" in t and f != "runners/env.py")
+    assert readers == ["cli.py"], readers

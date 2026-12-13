@@ -230,6 +230,47 @@ the checkout without `.git` as the only writable mount, and dependencies from a 
 branch's lockfile. `scripts/gate_probe.py` decides whether a backend isolates: it plants canaries, runs a
 hostile test command through the gate and judges from the host side. Windows gates are never isolated.
 
+Choose the backend once, for every gate of a run: `graph start --gate-backend podman` (and `serve`), or
+`AGENTGRAPH_GATE_BACKEND=podman`, the flag winning; `--gate-cache DIR` adds a dependency cache. A graph whose
+callable takes `gate` gets the choice; a podman choice with a graph that takes none is refused before anything
+runs. `graph --dry-run start ...` prints a `gate:` line for every verifier, and `graph gate-status` says
+whether a gate can be isolated on this machine; neither starts a container. When a gate is not isolated it
+says why, in one fixed reason, in its report, in an event, in the question the run stops on, in the notice
+and on the console:
+
+- `host sandbox`: the gate runs on the host (the default);
+- `not Linux`, `podman missing`, `podman rootful`;
+- `no entry for this identity: none is recorded`, or `no entry for this identity (the nearest entry differs
+  in <fields>)`, naming which of backend, version, OS, image and flags differ;
+- `the cache does not cover this checkout`: the checkout's lockfile is not the one the cache was built from;
+- `kernel <release> not covered and no probe wired`, or `kernel <release> not covered: its probe was <result>`.
+
+`graph gate-cache build --base REF --requirements PATH --lockfile PATH DIR` builds the cache from the base
+ref's files (never the working tree) in a container of its own, and refuses a directory inside, or holding,
+the state directory, the repository or an agent's, or one of their worktrees.
+
+### Getting an isolated gate
+
+For a project that vendors `graph/` (the template among them), a gate is an isolated pass only when all of
+these hold; otherwise it reads "inconclusive (gate not isolated: <reason>)" and the run waits for you:
+
+1. Linux, with rootless podman at the version an `ISOLATED_GATES` entry names.
+2. The entry's image pulled by digest (`podman pull <IMAGE>`; the gate never pulls).
+3. Every gate and job built from one `GateChoice` (the graph declares `gate`), so the identity is read from
+   the sandbox the command ran in, never from the agent's runner.
+4. A kernel release the entry lists, or the probe the podman choice wires, run first in the same job and
+   clean.
+5. A test command the entry's image can run: the uncached image has only the standard library, so
+   `python -m unittest` works and `pytest` needs a cached entry (built with `graph gate-cache build`).
+
+Start `graph` with no `PYTHONPATH` that names a checkout, a worktree or the state directory. A package there
+is imported before agentgraph's own, and nothing in agentgraph can refuse it (a gap line in the change).
+
+A project whose gates do not go through `VerifierHandoff` records their facts with `gate_facts(sandbox,
+checkout, probe, cancelled)`; a gate that writes those keys by hand is not supported. No entry is recorded
+on this branch, so today every gate reads not isolated; an entry needs its own PR, probe evidence and the
+owner's review.
+
 ## Files
 
 | File | What |
