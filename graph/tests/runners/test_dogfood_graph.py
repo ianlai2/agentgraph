@@ -61,7 +61,7 @@ def test_rehearsal_of_the_dogfood_run(tmp_path):
     argv = [
         sys.executable, str(VERIFY), "--graph", "tests.runners.dogfood_rehearsal:rehearsal",
         "--goal", GOAL, "--entry", "coordinator", "--allow-same-vendor", "--allow-full", "--max-calls", "12",
-        "--timeout", "120", "--out", str(out),
+        "--timeout", "120", "--stall-seconds", "1", "--retry-base", "0.01", "--out", str(out),
     ]  # fmt: skip
     env = {**os.environ, "DOGFOOD_WORKDIR": str(repo)}
     p = subprocess.run(argv, cwd=GRAPH, env=env, capture_output=True, text=True, timeout=200)

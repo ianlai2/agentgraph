@@ -25,14 +25,45 @@ def wait_gone(pid: int, seconds: float = 5.0) -> bool:
     return False
 
 
-def test_timeout_kills_the_tree(tmp_path):
+def _held_whole(t: ProcessTree) -> bool:
+    """Whether the tree is held so that killing it reaches every descendant, read as it starts: on POSIX
+    the child leads a process group of its own, on Windows the tree's job kills on close."""
+    if sys.platform == "win32":
+        return t.job is not None and t.job.kills_on_close()  # the child is assigned before it runs
+    return os.getpgid(t.pid) == t.pid
+
+
+def _check_before_the_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Refuse, before any process exists, a child that would not be held whole, so a tree that could not be
+    killed whole fails at once instead of in the kill of a tree that is not its own."""
+    if sys.platform == "win32":
+        real_start = procs.start_in_job
+
+        def start_in_job(start, job):
+            assert job.kills_on_close(), "the tree's job would not kill on close"
+            return real_start(start, job)
+
+        monkeypatch.setattr(procs, "start_in_job", start_in_job)
+    else:
+        real_popen = procs.subprocess.Popen
+
+        def popen(*a, **kw):
+            assert kw.get("start_new_session") is True, "the child would not lead a process group of its own"
+            return real_popen(*a, **kw)
+
+        monkeypatch.setattr(procs.subprocess, "Popen", popen)
+
+
+def test_timeout_kills_the_tree(tmp_path, monkeypatch):
+    _check_before_the_start(monkeypatch)
     pidfile = tmp_path / "pids"
     started = {}
     res = run_tree(
         [sys.executable, str(FAKES / "spawner.py"), str(pidfile)],
         timeout=1.5,
-        on_start=lambda t: started.setdefault("pid", t.pid),
+        on_start=lambda t: started.update(pid=t.pid, whole=_held_whole(t)),
     )
+    assert started["whole"], "the tree was not held whole: no process group of its own, or no kill-on-close job"
     assert res.timed_out and res.returncode is None
     grandchild = int(pidfile.read_text().split()[0])
     assert wait_gone(started["pid"]), "the CLI survived"
