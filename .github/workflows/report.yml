@@ -1,0 +1,64 @@
+name: report
+# A PR report may say "Ready to merge: yes" only beside a green CI run of the PR's head, every job in it (C46).
+# The same job checks the body's checklist, retro and metrics, public text, and claimed results against CI.
+# Its own workflow (C59): an edit of the PR text reruns this check only, and creates no check run named like
+# a ci.yml job, so a body edit can never show a red head as green.
+# Judged from the default branch (report-from-base): GitHub runs this event's file, and checks out, the default
+# branch whatever the PR's base, so the scripts are the default branch's, never the PR's. The commands name the
+# PR's base and head by commit; the PR's head is fetched as git data only (diffs and files read with git),
+# never checked out or run. The token is read-only and the job uses no secrets.
+# tests/repo/test_report_from_base.py holds this file to that, with mutants.
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, edited]
+concurrency:
+  group: report-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read  # the PR's events: whether its base changed since the cited run
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # the public-text and claims checks read the diff from the PR's base
+          persist-credentials: false
+      - name: fetch the PR's head as git data, never checked out
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: git fetch --no-tags origin "refs/pull/$PR_NUMBER/head"
+      - name: check the report against its CI run
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 scripts/check_report.py --online
+      - name: the PR body answers the checklist, with a retro and the per-phase metrics
+        if: ${{ !cancelled() }}
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 scripts/check_pr_body.py --base "$BASE_SHA" --head "$HEAD_SHA"
+      - name: no private text in the PR body or in what the PR adds
+        if: ${{ !cancelled() }}
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 scripts/check_public_text.py --base "$BASE_SHA" --head "$HEAD_SHA"
+      - name: run results and mutant counts claimed in the body and notes match CI
+        if: ${{ !cancelled() }}
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 scripts/check_claims.py --base "$BASE_SHA" --head "$HEAD_SHA"

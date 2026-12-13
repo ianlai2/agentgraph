@@ -1,0 +1,38 @@
+schema: spec-driven
+githubCopilot:
+  cloudAgent: false
+
+# Project context: shown to the agent for every artifact.
+context: |
+  Solo developer. Several different AI agents and models work on this repo,
+  often one after another on the same change. Every artifact must stand on its
+  own: an agent with no chat history must be able to continue from the change
+  folder alone. AGENTS.md has the project's commands and conventions.
+
+# Per-artifact rules
+rules:
+  proposal:
+    - State what is out of scope.
+    - Keep it under about 400 words.
+  specs:
+    - Write each requirement with at least one Given/When/Then scenario that could become an automated test.
+  design:
+    - Record each decision with the alternatives rejected and why.
+    - Name the riskiest assumption and the test that will check it.
+  tasks:
+    - Keep each task small enough for one sitting (under about an hour) and independently checkable.
+    - For each task, name the test that proves it. The test is written first.
+    - Order tasks so the build and tests stay green after each one.
+    - End with a verification task covering the full test suite, lint, and a review against the spec deltas.
+
+# Per-operation guidance
+operations:
+  apply:
+    guidance:
+      - Use the Superpowers test-driven-development skill when available; otherwise write a failing test, watch it fail, then implement.
+      - If plan.md exists in the change folder, follow it, but tick progress in tasks.md.
+      - Tick each task in tasks.md as soon as its test passes.
+      - Before ending a session, append a handoff entry to notes.md in the change folder (done, next, watch out).
+  archive:
+    guidance:
+      - Archive only after the full test suite passes and the verify workflow reports no gaps.

@@ -1,0 +1,72 @@
+name: ci
+on:
+  push:
+    branches: [main, terminal-runners]
+  pull_request:
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  graph:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - name: install
+        working-directory: graph
+        run: uv sync --locked
+      - name: checks (ruff, format, pyright, import-linter, pytest, mutants)
+        run: graph/scripts/check.sh
+      - name: repo-level tests (AGENTS.md, features/, skills)
+        run: if [ -d tests/repo ]; then uv run --project graph pytest tests/repo; else echo "no repo tests yet"; fi
+
+  vendored:
+    # Proves the vendoring claim: graph/ copied alone into an empty directory passes its own checks.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - name: copy graph/ alone
+        run: |
+          dest="$RUNNER_TEMP/vendored"
+          mkdir -p "$dest"
+          cp -r graph "$dest/graph"
+          echo "VENDORED=$dest/graph" >> "$GITHUB_ENV"
+      - name: checks in the copy
+        run: |
+          cd "$VENDORED"
+          git init -q .   # a vendoring repo has its own git; graph/ must not need ours
+          uv sync --locked
+          scripts/check.sh
+
+  docker:
+    # Task 6.3: the deploy image builds, answers /healthz, has the graph CLI, and stops cleanly.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: build and smoke-test the image
+        run: graph/scripts/docker_smoke.sh
+
+  openspec:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: validate changes and specs
+        run: npx -y @fission-ai/openspec@2.3.0 validate --all --strict --no-interactive

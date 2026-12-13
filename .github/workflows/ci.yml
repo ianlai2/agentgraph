@@ -1,0 +1,70 @@
+name: ci
+# report-from-base: the judging scripts' tests, the report workflow's guard and the workflow lint, and the
+# OpenSpec change, on Linux and (the judges) Windows. The runner work, with its own jobs, comes on top of this.
+on:
+  push:
+    branches: [main]
+  pull_request:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  judges:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # the claims and public-text tests read history
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - name: the judging scripts, the report workflow's guard and the workflow lint
+        run: uv run --no-project --with pytest==9.2.0 --with pyyaml==6.0.2 pytest -q -p no:cacheprovider tests/repo
+      - name: the judging scripts' mutants, each counted only by an assertion (checklist item 35)
+        run: uv run --no-project --with pytest==9.2.0 --with pyyaml==6.0.2 python scripts/prove_judges.py
+
+  judges-windows:
+    # The other vendor's second read of PR 11, row 4 (checklist item 30): the judges' tests and mutants run on
+    # Windows too, in plain bash, with the checkout's line ends as committed; the minimum requires this job.
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: keep the checkout's line ends as committed
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # the claims and public-text tests read history
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - name: the judging scripts, the report workflow's guard and the workflow lint
+        run: uv run --no-project --with pytest==9.2.0 --with pyyaml==6.0.2 pytest -q -p no:cacheprovider tests/repo
+      - name: the judging scripts' mutants, each counted only by an assertion (checklist item 35)
+        run: uv run --no-project --with pytest==9.2.0 --with pyyaml==6.0.2 python scripts/prove_judges.py
+
+  canonical:
+    # Checklist item 26: the judges' tests read only the committed copy of agentic-starter's checklist, pinned by
+    # its blob id; this check of its own compares that copy with agentic-starter at the pinned commit, live.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: the committed checklist copy is agentic-starter's file at the pinned commit (live)
+        run: python3 scripts/check_canonical.py
+
+  openspec:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: validate changes and specs
+        run: npx -y @fission-ai/openspec@2.3.0 validate --all --strict --no-interactive
