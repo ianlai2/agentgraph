@@ -13,7 +13,7 @@
 
 ## 3. The other vendor's whole read of PR 11 (8 rows), and checklist items 34 and 35
 
-- [x] 3.1 Row 1: the judge holds a minimum CI (`MINIMUM` in `scripts/check_report.py`): every job of this branch's CI, step for step, on Linux; the job list a run is checked against, by the report and the claims check, refuses a `ci.yml` below it
+- [x] 3.1 Row 1: the judge holds a minimum CI (`MINIMUM` in `scripts/check_report.py`): every job of this branch's CI, step for step, on Linux; the job list the report check reads refuses a `ci.yml` below it (a claim is checked against its run's own CI)
 - [x] 3.2 Row 2: the workflow reader refuses any line under `steps` it does not read (a step list at another indent, a flow step, a deeper line under a valued key, a flow step list, a job id or key twice); folded values and `env`/`with` blocks are read as YAML reads them, on every revision of `ci.yml`
 - [x] 3.3 Row 3: the report workflow's guard lists the workflow, job and step keys, the runner, each `env` value and each step condition
 - [x] 3.4 Row 4: the execution proof needs each judge to exit 0 and say it passed, with a body every judge passes; it no longer skips; its control shows it fails when a judge runs the head's script or no judge runs

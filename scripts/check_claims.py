@@ -112,7 +112,8 @@ def check(
     concl = run.get("conclusion")
     if c.result == "green":
         try:  # codex round 11, row 1: the jobs ci.yml had at the run's commit, never a list kept here
-            need = (need_at or check_report.jobs_at)(run.get("head_sha"))
+            # a claim says what a run recorded on the CI it had: the judge's minimum backs "ready", not a claim
+            need = need_at(run.get("head_sha")) if need_at else check_report.jobs_at(run.get("head_sha"), minimum={})
         except check_report.WorkflowError as e:
             return [f"{where}: {e}: {c.line}"]
         ran = {j.get("name") for j in jobs if j.get("name") in need and check_report.ran(j, need[j.get("name")])}

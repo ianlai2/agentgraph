@@ -58,12 +58,6 @@ MUTANTS = [
         [(CR, "if short := minimum_problems(res.stdout, minimum):", "if short := minimum_problems(res.stdout, {}):")],
     ),
     Mutant(
-        "row1-claims-without-the-minimum",
-        "tests/repo/test_claims.py::test_a_claim_on_a_run_whose_ci_is_below_the_judges_minimum_fails",
-        [(CR, "if short := minimum_problems(res.stdout, minimum):", "if short := minimum_problems(res.stdout, {}):"),
-         ("tests/repo/test_claims.py", 'raise cc.check_report.WorkflowError(f"below the judge\'s minimum: {short}")', "pass")],
-    ),
-    Mutant(
         "row2-unread-step-line-passed-over",
         "tests/repo/test_check_report.py::test_anything_under_steps_the_reader_does_not_understand_is_an_error",
         [(CR, 'raise WorkflowError(f"{where}: a line under steps this reader does not read: {body!r}")', "pass")],

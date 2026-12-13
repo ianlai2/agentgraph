@@ -32,8 +32,8 @@ LOG = "killed    x  t\nkilled=286 survived=0 missing=0 error=0 of 286 mutants\n"
 
 # The other vendor's whole read of PR 11, row 5: these tests read ci.yml from a stack commit, d52188d, which is
 # not in this branch's history (CI's full-depth checkout fetched every branch, so it was there by chance). The
-# run's ci.yml is now this fixture, with the job whose log carries the mutant count; the judge's minimum is
-# tested on a claim below (and on the job list in test_check_report.py), so it is not applied to the fixture.
+# run's ci.yml is now this fixture, with the job whose log carries the mutant count. A claim is checked against
+# its run's own CI: the judge's minimum backs "ready" (test_check_report.py), not what a run recorded.
 CI_TEXT = """jobs:
   changes:
     runs-on: ubuntu-latest
@@ -57,10 +57,9 @@ CI_TEXT = """jobs:
 """
 
 
-def _jobs_at(sha: object, path: object = ".github/workflows/ci.yml", repo: str = ".", minimum=None) -> dict:
+def _jobs_at(sha: object, path: object = ".github/workflows/ci.yml", repo: str = ".", minimum: object = None) -> dict:
     assert sha == SHA and path == cc.check_report.WORKFLOW, (sha, path)
-    if short := cc.check_report.minimum_problems(CI_TEXT, {} if minimum is None else minimum):
-        raise cc.check_report.WorkflowError(f"below the judge's minimum: {short}")
+    assert minimum in (None, {}), "a claim is checked against its run's own CI, with no minimum"
     return cc.check_report.required_jobs(CI_TEXT)
 
 
@@ -197,16 +196,6 @@ def test_an_added_line_that_looks_like_a_file_header_hides_no_claim(tmp_path):
     added = "++ CI run 1 on d52188d: green\n++ b/README.md\n- CI run 2 on d52188d: green\n"
     diff = _diff(tmp_path, {notes: "start\n"}, {notes: "start\n" + added})
     assert [c.run for c in cc.claims_in_diff(diff)] == [1, 2]
-
-
-def test_a_claim_on_a_run_whose_ci_is_below_the_judges_minimum_fails(monkeypatch):
-    """Row 1 of the other vendor's read of PR 11, on the claims side: a green claim is checked against the same
-    job list as "ready", which refuses a ci.yml below the judge's minimum. The control: the fixture passes when no
-    minimum is asked of it."""
-    claim = cc.claims("CI run 1 on d52188d: green")[0]
-    assert cc.check(claim, recorded(GREEN)) == []
-    monkeypatch.setattr(cc.check_report, "jobs_at", lambda sha, **kw: _jobs_at(sha, minimum=cc.check_report.MINIMUM))
-    assert any("minimum" in p for p in cc.check(claim, recorded(GREEN)))
 
 
 def test_no_repo_test_reads_a_commit_outside_this_branch():

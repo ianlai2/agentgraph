@@ -22,12 +22,12 @@ The scripts the report workflow runs, and their tests, SHALL be on the branch th
 - **THEN** the judging scripts' tests run, and the report on that PR is still judged by the default branch's copy
 
 ### Requirement: The judge holds the least CI it accepts
-The report check and the claims check SHALL back a green run only when the run's `ci.yml` meets the judge's own minimum, held in the default branch's `scripts/check_report.py`: each of its jobs with exactly its keys and steps, and no workflow-level `env` or `defaults`. A head MAY add jobs; it SHALL NOT make the minimum weaker. The workflow reader SHALL refuse any line under `steps` it does not read.
+The report check SHALL back "ready" with a green run only when the run's `ci.yml` meets the judge's own minimum, held in the default branch's `scripts/check_report.py`: each of its jobs with exactly its keys and steps, and no workflow-level `env` or `defaults`. A head MAY add jobs; it SHALL NOT make the minimum weaker. The workflow reader SHALL refuse any line under `steps` it does not read.
 
 #### Scenario: A head replaces its CI with one step
 - **GIVEN** a head whose `ci.yml` has one job with one `echo ok` step under a minimum job's name
-- **WHEN** the report check or the claims check reads that run's job list
-- **THEN** the job list is refused as below the minimum, and nothing is backed by that run
+- **WHEN** the report check reads that run's job list
+- **THEN** the job list is refused as below the minimum, and that run backs no "ready"
 
 ### Requirement: The judges' mutants count only by an assertion
 Each mutant of the judging scripts and their tests SHALL count only when its target passes unchanged in the mutant's own copy and fails, with the mutant, by an assertion, `pytest.raises` or `pytest.fail`, or an exception the mutant names; CI SHALL run every such mutant, and the harness that decides this SHALL be tested.
