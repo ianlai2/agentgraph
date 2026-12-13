@@ -3,14 +3,15 @@ and no reference to whose machine ran something.
 
 Found: a home directory with a user name in it (Linux, macOS, Windows; a CI runner's and a test's placeholder names are fine), the root user's
 home, an email address (but for a commit trailer's no-reply address, git's SSH address and the reserved example
-domains; a version pin like `pkg@1.2.3` is no address), and the phrases that name the owner's machine. Write "a run on Windows", and an owner's decision
+domains; a version pin like `pkg@1.2.3` is no address), and the phrases that say whose machine ran something. Write "a run on Windows", and an owner's decision
 in your own words.
 
     python scripts/check_public_text.py --base BASE [--head HEAD] [body.md]   # the diff's added lines and a body
     (CI) python scripts/check_public_text.py --base BASE --head HEAD          # the body from PR_BODY
 
 What it cannot observe: names of people or machines, an owner's words paraphrased or quoted without a marker,
-binary files, commit messages, comments on the PR, and history before the PR's base.
+commit messages, comments on the PR, and history before the PR's base. The diff is read as text (a file git
+takes for binary included) and with no renames (a moved file's lines are read as added).
 """
 
 from __future__ import annotations
@@ -23,14 +24,16 @@ from pathlib import Path
 
 # user names that stand for nobody, as tests write them: a CI runner, and one-letter or generic placeholders
 PLACEHOLDER = r"(?:runner|x|u|someone|example)"
-PATTERNS = (
-    ("a local user path", re.compile(rf"(?<![\w.])/home/(?!{PLACEHOLDER}/)[A-Za-z0-9._-]+/")),
-    ("a local user path", re.compile(rf"(?<![\w.])/Users/(?!{PLACEHOLDER}/)[A-Za-z0-9._ -]+/")),
+MACHINE = r"(?:PC|laptop|machine|computer|desktop|workstation)"
+PATTERNS = (  # a home folder named with or without a slash after it (the adversarial self-read: a slashless one)
+    ("a local user path", re.compile(rf"(?<![\w.])/(?:var/)?home/(?!{PLACEHOLDER}\b)[A-Za-z0-9_-][A-Za-z0-9._-]*")),  # not a dot-folder
+    ("a local user path", re.compile(rf"(?<![\w.])(?:/mnt/[A-Za-z])?/Users/(?!{PLACEHOLDER}\b)[A-Za-z0-9_-][A-Za-z0-9._-]*")),
     ("a local user path", re.compile(rf"\b[A-Za-z]:\\+Users\\+(?!{PLACEHOLDER}\\)[^\\\s]+", re.I)),
     ("a local user path", re.compile(r"(?<![\w.])/r[o]ot/")),
+    ("a local user path", re.compile(rf"(?<![\w.~])~(?!{PLACEHOLDER}/)[A-Za-z][\w.-]*/")),  # a tilde path: a user's home by name
     ("an email address", re.compile(r"\b[\w.+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}\b")),
-    ("whose machine it was", re.compile(r"\b(my|your)\s+PC\b", re.I)),
-    ("whose machine it was", re.compile(r"\bthe\s+user['’]s\s+PC\b", re.I)),
+    ("whose machine it was", re.compile(rf"\b(my|your|his|her|their)\s+{MACHINE}\b", re.I)),
+    ("whose machine it was", re.compile(rf"\b(the\s+)?(user|owner)['’]s\s+{MACHINE}\b", re.I)),
 )
 # a commit trailer's address, git's SSH address, and the domains reserved for examples (RFC 2606)
 ALLOWED_MAIL = re.compile(
@@ -90,7 +93,7 @@ def added_lines(diff: str) -> list[tuple[str, int, str]]:
     header. A diff this does not read fails, rather than being passed over."""
     out: list[tuple[str, int, str]] = []
     path, line, old, new, header = "?", 0, 0, 0, False
-    for n, raw in enumerate(diff.splitlines(), 1):
+    for n, raw in enumerate(diff.removesuffix("\n").split("\n") if diff else [], 1):  # git's lines end at \n only
         if old or new:  # inside a hunk: its lines, by count
             if raw.startswith("+") and new:
                 out.append((path, line, raw[1:]))
@@ -119,9 +122,9 @@ def added_lines(diff: str) -> list[tuple[str, int, str]]:
 def check_diff(base: str, head: str, cwd: Path | None = None) -> list[str]:
     """Problems in the lines the diff from `base` to `head` adds, by file and line of the new file."""
     diff = subprocess.run(
-        ["git", "diff", "--unified=0", "--no-color", "--no-ext-diff", base, head],
-        cwd=cwd, check=True, capture_output=True, text=True, encoding="utf-8", errors="replace",
-    ).stdout  # fmt: skip
+        ["git", "diff", "--text", "--no-renames", "--unified=0", "--no-color", "--no-ext-diff", base, head],
+        cwd=cwd, check=True, capture_output=True,
+    ).stdout.decode("utf-8", errors="replace")  # fmt: skip  # bytes: text mode would read a lone CR as a line end
     out = []
     for path, line, text in added_lines(diff):
         out += [p.replace("diff:1:", f"{path}:{line}:") for p in problems(text, "diff")]
@@ -135,6 +138,9 @@ def main(argv: list[str]) -> int:
     flags = ("--base", "--head")
     rest = [a for i, a in enumerate(args) if a not in flags and (i == 0 or args[i - 1] not in flags)]
     body = Path(rest[0]).read_text(encoding="utf-8") if rest else os.environ.get("PR_BODY", "")
+    if not body.strip():  # checklist item 16: an empty input is no pass (a workflow that lost the body)
+        print("public text: no PR body to read", file=sys.stderr)
+        return 1
     found = problems(body, "PR body")
     if base:
         found += check_diff(base, head)

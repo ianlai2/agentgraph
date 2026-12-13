@@ -15,6 +15,7 @@ Enforced by tests/repo/test_workflow_lint.py over every file in .github/workflow
 from __future__ import annotations
 
 import importlib.util
+import re
 import sys
 from pathlib import Path
 
@@ -44,12 +45,17 @@ def lint(text: str) -> list[str]:
         for step in job["steps"]:
             text = step.get("run") or ""
             joined = text.replace("\\\n", "")  # round 14, row 2: the shell joins a continued line
+            # the adversarial self-read of PR 11: the shell joins quoted pieces too (`"GRAPH_""SHARD=fast"`), and
+            # an action's input can set a variable (`core.exportVariable`); both are read with quotes removed
+            joined = re.sub(r"[\"'\\]", "", joined)
+            given = re.sub(r"[\"'\\]", "", " ".join(str(v) for k, v in step.items() if k not in ("name", "run", "env")))
             out += [
-                f"a run step names {var}{'' if var in text else ' across a continued line'} in job {job_id!r}: set"
-                " it in the job's or the step's env, where the shard audit reads it"
+                f"a run step names {var}{'' if var in text else ' across a continued line or in quotes'} in job"
+                f" {job_id!r}: set it in the job's or the step's env, where the shard audit reads it"
                 for var in SHARD_VARS
                 if var in joined
             ]
+            out += [f"a step's input names {var} in job {job_id!r}: set it in an env" for var in SHARD_VARS if var in given]
     return out
 
 

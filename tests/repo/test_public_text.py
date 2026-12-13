@@ -28,10 +28,14 @@ WIN = "C:" + "\\Users\\alice\\src"
 ROOTHOME = "/ro" + "ot/.config"
 MAIL = "alice" + "@" + "example-mail.com"
 PHRASES = ("my " + "PC", "on your " + "PC", "Your " + "PC's version", "the user's " + "PC", "the user’s " + "PC", "My " + "pc")
+# the adversarial self-read of PR 11: each passed before (a WSL path, Silverblue's home, no slash after the name,
+# a tilde path, and other words for the machine)
+MISSED = ("/mnt/c/Us" + "ers/alice/Documents", "/var/ho" + "me/alice/src", "cd /ho" + "me/alice", "~ali" + "ce/src",
+          "ran it on my " + "laptop", "on the owner's " + "machine", "their " + "computer")
 
 
 def test_each_kind_of_private_text_is_found():
-    for text in (HOME, MAC, WIN, ROOTHOME, MAIL, *PHRASES):
+    for text in (HOME, MAC, WIN, ROOTHOME, MAIL, *PHRASES, *MISSED):
         assert cpt.problems(f"a line with {text} in it", "body"), text
 
 
@@ -49,6 +53,9 @@ def test_ordinary_text_passes():
         "C:" + "\\Users\\someone\\.codex",
         "/ho" + "me/u/.codex/bin",
         "the PC's fan",
+        "~/.config and ~runner/work",
+        "<tmp>/ho" + "me/.codex (a throwaway home's dot-folder, as a recorded fixture has it)",
+        "a machine of its own",
         "",
     )
     for text in ok:
@@ -131,7 +138,45 @@ def test_a_file_whose_name_git_quotes_is_read_by_its_real_name(tmp_path):
     found = cpt.check_diff(base, "HEAD", cwd=tmp_path)
     assert [f.split(":")[:2] for f in found] == [["docs/\u00e9.md", "1"]], found
     assert cpt.git_path('"b/\\303\\251"') == "b/\u00e9"
+
+
+def test_a_moved_file_and_a_file_git_takes_for_binary_are_read(tmp_path):
+    """The adversarial self-read of PR 11: a NUL byte made git print "Binary files ... differ", and a file
+    moved whole showed no added lines, so neither was read. The diff is read as text, with no renames."""
+
+    def git(*a: str) -> str:
+        return subprocess.run(["git", *a], cwd=tmp_path, check=True, capture_output=True, text=True, encoding="utf-8").stdout.strip()
+
+    git("init", "-q")
+    git("config", "user.email", "t@example.com")
+    git("config", "user.name", "t")
+    (tmp_path / "old").mkdir()
+    (tmp_path / "old" / "a.txt").write_text(f"kept {MAIL}\n", encoding="utf-8", newline="\n")
+    git("add", ".")
+    git("commit", "-qm", "base")
+    base = git("rev-parse", "HEAD")
+    git("mv", "old/a.txt", "docs.md")
+    (tmp_path / "b.txt").write_text(f"\0\nadded {MAIL}\n", encoding="utf-8", newline="\n")
+    git("add", ".")
+    git("commit", "-qm", "head")
+    found = sorted(f.split(":")[0] for f in cpt.check_diff(base, "HEAD", cwd=tmp_path))
+    assert found == ["b.txt", "docs.md"], found
+    # Found on the runner stack's PNG: read as text, a lone CR, a form feed or a byte that is not UTF-8 crashed the
+    # reader or moved the lines; git ends a line at \n only, and so does the reader.
+    (tmp_path / "c.png").write_bytes(b"\x89PNG\r\x1a\n\xff\x0c a\rb\n" + f"added {MAIL}\n".encode())
+    git("add", ".")
+    git("commit", "-qm", "an image")
+    assert [f.split(":")[:2] for f in cpt.check_diff("HEAD~1", "HEAD", cwd=tmp_path)] == [["c.png", "3"]]
     assert cpt.git_path('"a\\"b\\\\c\\td"') == 'a"b\\c\td'
     for bad in ('"b/x', '"b/\\q"', '"\\377"', '"a"b"'):
         with pytest.raises(ValueError):
             cpt.git_path(bad)
+
+
+def test_an_empty_body_fails(monkeypatch, capsys):
+    """Checklist item 16 (the other vendor's third read): an empty body passed, so a workflow that lost it
+    checked nothing. An empty or blank body fails; `problems` on an empty text still finds nothing in it."""
+    for empty in ("", "  \n"):
+        monkeypatch.setenv("PR_BODY", empty)
+        assert cpt.main(["check_public_text.py"]) == 1
+        assert "no PR body" in capsys.readouterr().err

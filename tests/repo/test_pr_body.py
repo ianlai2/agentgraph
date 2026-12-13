@@ -11,10 +11,14 @@ GitHub has not delivered to the workflow, and the canonical copy at any commit b
 
 from __future__ import annotations
 
+import ast
 import importlib.util
+import os
+import re
 import subprocess
 
 from conftest import ROOT
+from inventory import discovered
 
 _spec = importlib.util.spec_from_file_location("check_pr_body", ROOT / "scripts" / "check_pr_body.py")
 assert _spec and _spec.loader
@@ -33,6 +37,10 @@ AWAITING_PIN: tuple[int, ...] = ()  # items decided by the owner whose canonical
 ITEM34 = f"inconclusive | Evidence: {cpb.DOGFOOD}; {cpb.OWNER_DECIDES}"  # the only answer short of a probe record
 
 
+READ = "c" * 40
+REVIEW = f"## Review\n\n- Reviewing vendor: OpenAI (codex, read only)\n- Verdict (PASS/FAIL): FAIL\n- Head SHA: {READ}\n"
+
+
 def _body(answer: str = "pass", evidence: str = "run 1") -> str:
     lines = [
         f"- {item} | Answer: {answer if n != cpb.ISOLATION_ITEM else ITEM34} | Evidence: {evidence}"
@@ -40,7 +48,7 @@ def _body(answer: str = "pass", evidence: str = "run 1") -> str:
         for n, item in enumerate(cpb.items(), 1)
     ]
     metrics = "\n".join(f"- {m}: 0" for m in cpb.METRICS)
-    return f"## Retro\n\nWent well.\n\n## Per-phase metrics\n\n{metrics}\n\n## Checklist\n\n" + "\n".join(lines)
+    return f"{REVIEW}\n## Retro\n\nWent well.\n\n## Per-phase metrics\n\n{metrics}\n\n## Checklist\n\n" + "\n".join(lines)
 
 
 def test_the_checklist_is_the_canonical_copy_word_for_word():
@@ -67,7 +75,7 @@ def test_a_missing_reworded_or_unanswered_item_fails():
     body = _body()
     first = cpb.items()[0]
     # the control: an empty body fails on every item, the retro and every metric
-    assert len(cpb.problems("")) == len(cpb.items()) + 1 + len(cpb.METRICS)
+    assert len(cpb.problems("")) == len(cpb.items()) + 1 + len(cpb.METRICS) + 1  # the items, the retro, the metrics, the review
     missing = body.replace(f"- {first} | Answer: pass | Evidence: run 1\n", "")
     assert any("item 1 is missing" in p for p in cpb.problems(missing))
     reworded = body.replace(first, first.replace("broken variant", "broken variant, mostly"))
@@ -119,10 +127,10 @@ def test_the_report_workflow_tells_the_body_check_what_the_pr_changed():
 
 
 def test_a_pr_that_changes_what_judges_it_names_each_change_under_its_heading():
-    """F53: report.yml runs on `pull_request` from the PR's own checkout, so a PR can change the scripts and
-    the workflow that judge it. Until the judges run from the base, each such change must be named in the body
-    under `## Changes to what judges this PR`. Cannot observe: a PR that also removes this check, since the
-    check itself runs from the PR (listed under "Spec gaps not closed")."""
+    """F53: a PR can change the scripts and the workflow that judge it, so each such change is named in the body
+    under `## Changes to what judges this PR`. report.yml now runs on `pull_request_target` from the default
+    branch, so the check that asks for the names is main's, which the PR cannot remove. Cannot observe: whether
+    a named change is what the body says it is (the owner reads those)."""
     body = _body()
     judge = "scripts/check_report.py"
     # the second read of PR 11, row 1: every judging input, not only the judging scripts
@@ -131,7 +139,7 @@ def test_a_pr_that_changes_what_judges_it_names_each_change_under_its_heading():
                  "graph/tests/conftest.py", "pyproject.toml", "uv.toml", "evidence/isolation/probe.json",
                  ".npmrc", "package.json", "node_modules/@fission-ai/openspec/package.json", ".venv/bin/python"):
         assert cpb.judges(path), path
-    for path in ("README.md", "openspec/changes/x/notes.md", "graph/pyproject.toml", "docs/scripts/x.py"):
+    for path in ("README.md", "openspec/changes/x/notes.md", "agentgraph.py", "static/app.js"):
         assert not cpb.judges(path), path
     assert cpb.problems(body, judges_changed=[]) == []  # the control
     assert any(judge in p for p in cpb.problems(body, judges_changed=[judge]))
@@ -205,3 +213,146 @@ def test_the_live_check_fails_on_any_other_file():
     assert canon.problems(data, data) == []
     assert canon.problems(data + b"\n", data) != []
     assert canon.problems(data, data.replace(b"- A mutant counts", b"- A mutant counted", 1)) != []
+
+
+def test_what_is_not_a_judging_input_is_named_and_every_other_file_judges():
+    """The other vendor's third read of PR 11, row 1, class C (a protected set kept as a list misses a member,
+    twice: the workflow keys, then `tests/__init__.py`, which pytest runs at collection). The list is inverted:
+    what does NOT judge is named (the product and the documents), every other file judges, and a changed file
+    in neither named class is an error until it is classified."""
+    for path in ("tests/__init__.py", "tests/repo/__init__.py", "yaml.py", "pytest.py", "openspec/changes/x/conftest.py",
+                 "docs/x.py", "static.py", "graph/tests/x.py", "graph/scripts/check.sh", "graph/pyproject.toml",
+                 "README.md.py", ".github/x", "scripts/x.md", "openspec/config.yaml", "openspec/schemas/s/schema.yaml",
+                 "AGENTS.md", "features/x.md", ".claude/skills/x/SKILL.md", "graph/deploy/Dockerfile"):
+        assert cpb.judges(path), path
+    for path in ("README.md", "LICENSE", "agentgraph.py", "static/app.js", "openspec/changes/x/notes.md",
+                 "docs/x.md", "graph/agentgraph/core/x.py"):
+        assert not cpb.judges(path), path
+    assert cpb.classified("tests/__init__.py") and cpb.classified("README.md")
+    for path in ("yaml.py", "pytest.py", "newdir/x.txt", "docs/x.py"):
+        assert not cpb.classified(path), path
+    body = _body()
+    assert cpb.problems(body, unclassified=[]) == []  # the control
+    assert any("yaml.py" in p and "classify" in p for p in cpb.problems(body, unclassified=["yaml.py"]))
+
+
+def test_every_tracked_file_is_classified():
+    """Class C at the repository's level: a file is either named as not judging or is a known judging input, so
+    a new kind of file is classified on purpose, never by a list's silence."""
+    files = discovered(
+        subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z"], capture_output=True, text=True, encoding="utf-8", check=True)
+        .stdout.strip("\0").split("\0"),
+        "the tracked files",
+    )
+    assert [f for f in files if not cpb.classified(f)] == []
+
+
+def test_the_review_section_is_always_checked():
+    """The third read, row 4: the Review section's vendor, verdict and read commit were checked by nothing, so a
+    body with the section deleted passed. It is checked on every body: a vendor (one, and not one that wrote
+    the PR's commits), a verdict (PASS, FAIL, or PENDING before a read), and the full commit read, which is the
+    PR's."""
+    body = _body()
+    assert cpb.problems(body, implementers={"anthropic"}, in_pr=lambda sha: sha == READ) == []  # the control
+    gone = body.replace(REVIEW, "")
+    assert any("Review" in p for p in cpb.problems(gone))
+    for old, new, why in (
+        ("OpenAI (codex, read only)", "", "no vendor"),
+        ("OpenAI (codex, read only)", "Anthropic (Claude)", "the implementer's vendor"),
+        ("OpenAI (codex, read only)", "OpenAI and Google", "two vendors"),
+        ("OpenAI (codex, read only)", "a friend", "no vendor it can name"),
+        ("Verdict (PASS/FAIL): FAIL", "Verdict (PASS/FAIL): fine", "a verdict"),
+        (f"Head SHA: {READ}", "Head SHA: ccccccc", "a short commit"),
+        (f"Head SHA: {READ}", "Head SHA: " + "d" * 40, "a commit that is not the PR's"),
+    ):
+        bad = body.replace(old, new)
+        assert bad != body, why
+        assert any("Review" in p for p in cpb.problems(bad, implementers={"anthropic"}, in_pr=lambda sha: sha == READ)), why
+    pending = body.replace("Verdict (PASS/FAIL): FAIL", "Verdict (PASS/FAIL): PENDING")
+    assert cpb.problems(pending, implementers={"anthropic"}, in_pr=lambda sha: sha == READ) == []
+    assert cpb.implementers(["Claude Opus <noreply@anthropic.com>", "Codex <codex@openai.invalid>"]) == ({"anthropic", "openai"}, [])
+    assert cpb.implementers(["A Stranger <x@example.invalid>"]) == (set(), ["A Stranger <x@example.invalid>"])
+
+
+def test_a_file_moved_out_of_what_judges_is_still_named(tmp_path):
+    """The adversarial self-read of PR 11: git lists a rename by its new name alone, so a guard test moved to a
+    path that does not judge (`docs/`) was named nowhere. The changed files are read with no renames."""
+
+    def git(*a: str) -> str:
+        return subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *a],
+                              check=True, capture_output=True, text=True, encoding="utf-8").stdout.strip()
+
+    git("init", "-q")
+    (tmp_path / "tests" / "repo").mkdir(parents=True)
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "tests" / "repo" / "test_guard.py").write_text("def test_a():\n    assert True\n", encoding="utf-8", newline="\n")
+    git("add", "-A")
+    git("commit", "-qm", "base")
+    base = git("rev-parse", "HEAD")
+    git("mv", "tests/repo/test_guard.py", "docs/test_guard.md")
+    git("commit", "-qm", "moved")
+    files = cpb.changed(base, "HEAD", tmp_path)
+    assert sorted(files) == ["docs/test_guard.md", "tests/repo/test_guard.py"]
+    assert [f for f in files if cpb.judges(f)] == ["tests/repo/test_guard.py"]
+
+
+def test_an_item_that_gives_its_answer_or_evidence_twice_fails():
+    """The adversarial self-read of PR 11: a line's fields were kept last-wins, so `Answer: fail ... | Answer:
+    pass` counted as pass while a reader sees fail. A line that gives its answer or its evidence twice fails."""
+    body = _body()
+    assert cpb.problems(body) == []  # the control
+    item = cpb.items()[0]
+    for twice in (" | Answer: fail | Evidence: x", " | Evidence: y"):
+        lines = [x + twice if x.startswith(f"- {item} | ") else x for x in body.splitlines()]
+        assert any("answer or its evidence twice" in p for p in cpb.problems("\n".join(lines))), twice
+
+
+def test_the_implementer_is_read_from_the_authors_as_well_as_the_trailers(tmp_path):
+    """The adversarial self-read of PR 11: only `Co-authored-by` trailers were read, so an agent's commits with
+    no trailer left the implementers empty and a same-vendor review passed. The commits' authors and committers
+    are read too: a vendor they name implemented; a person (no vendor named) adds none. What it cannot observe:
+    a commit that lies about who wrote it."""
+    def commit(name: str, mail: str, message: str) -> None:
+        who = {"GIT_AUTHOR_NAME": name, "GIT_AUTHOR_EMAIL": mail, "GIT_COMMITTER_NAME": name, "GIT_COMMITTER_EMAIL": mail}
+        subprocess.run(["git", "-C", str(tmp_path), "commit", "-q", "--allow-empty", "-m", message],
+                       check=True, capture_output=True, env={**os.environ, **who})
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    commit("A Person", "person@example.invalid", "base")
+    base = subprocess.run(["git", "-C", str(tmp_path), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+    commit("A Person", "person@example.invalid", "the owner's own commit")
+    assert cpb.implementers(cpb.coauthors(base, "HEAD", tmp_path), cpb.people(base, "HEAD", tmp_path)) == (set(), [])
+    commit("Claude", "noreply@anthropic.com", "an agent's commit with no trailer")
+    got = cpb.implementers(cpb.coauthors(base, "HEAD", tmp_path), cpb.people(base, "HEAD", tmp_path))
+    assert got == ({"anthropic"}, [])
+    review = "## Review\n\n- Reviewing vendor: Anthropic (Claude)\n- Verdict (PASS/FAIL): PASS\n- Head SHA: " + READ + "\n"
+    assert any("wrote the PR's commits" in p for p in cpb.review_problems(review, got[0], lambda sha: True))
+
+
+# Paths a judging script names but never reads, each with why it is no judging input.
+NAMED_NOT_READ = {
+    "docs/banned-patterns.md": "only its name is compared with the changed files: a change to it adds a section the body must have",
+}
+
+
+def test_every_path_a_judging_script_names_judges():
+    """The adversarial self-read's own fix read `graph/agentgraph/core/orchestrator.py` (the isolated gates) while
+    that folder was classified as not judging: class C again, from the other side. Every repository path a
+    script under scripts/ names, as a string or joined with `/`, read from the code, is a judging input unless it
+    is named here as never read. What it cannot observe: a path built at run time from parts that are not
+    literals."""
+    path_like = re.compile(r"[\w.-]+(?:/[\w.-]+)+\.[A-Za-z]{1,5}")
+    named: set[str] = set()
+    for script in discovered(sorted((ROOT / "scripts").glob("*.py")), "the judging scripts"):
+        for node in ast.walk(ast.parse(script.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str) and path_like.fullmatch(node.value):
+                named.add(node.value)
+            parts, x = [], node
+            while isinstance(x, ast.BinOp) and isinstance(x.op, ast.Div) and isinstance(x.right, ast.Constant):
+                parts.insert(0, str(x.right.value))
+                x = x.left
+            if len(parts) > 1 and path_like.fullmatch("/".join(parts)):
+                named.add("/".join(parts))
+    assert cpb.GATE_LIST in named and ".github/workflows/ci.yml" in named, "the control: the scripts' paths are read"
+    assert set(NAMED_NOT_READ) <= named, "a path named here as never read is no longer named by a script"
+    assert sorted(p for p in named - set(NAMED_NOT_READ) if not cpb.judges(p)) == []

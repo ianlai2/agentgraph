@@ -1,5 +1,8 @@
 """A repo test that skips or is expected to fail fails the run (tests/repo/conftest.py): the judges' tests run on
-Linux and on Windows, and a leg that skipped its checks must not show green."""
+Linux and on Windows, and a leg that skipped its checks must not show green; nor one that stopped before every
+collected test ran. What it cannot observe: a test that ends its own process (`os._exit(0)`, or a C `exit`)
+ends the run with that status before this check runs, green included; and what a workflow does with the exit
+status (the judge reads the steps' results, scripts/check_report.py)."""
 
 from __future__ import annotations
 
@@ -16,6 +19,7 @@ CASES = {
     "a skipif": "import pytest\n\nskipped = pytest.mark.skipif(True, reason='no')\n\n\n@skipped\ndef test_a():\n    pass\n",
     "an xfail": "import pytest\n\nexpected = pytest.mark.xfail(reason='no')\n\n\n@expected\ndef test_a():\n    assert False\n",
     "an xfail that passes": "import pytest\n\nexpected = pytest.mark.xfail(reason='no')\n\n\n@expected\ndef test_a():\n    pass\n",
+    "a session ended early": "import pytest\n\ndef test_a():\n    pytest.exit('x', returncode=0)\n\ndef test_zz():\n    assert False\n",
 }
 
 

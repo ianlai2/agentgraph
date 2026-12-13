@@ -35,7 +35,7 @@ MUTANTS = {
         "      - name: checks (slow tests)\n        run: graph/scripts/check.sh\n",
         "      - name: checks (slow tests)\n        run: GRAPH_SHARD=fast graph/scripts/check.sh\n",
     ),
-    "a run step names GRAPH_SHARD across a continued line": (
+    "a run step names GRAPH_SHARD across a continued line or in quotes in job": (
         "      - name: checks (slow tests)\n        run: graph/scripts/check.sh\n",
         "      - name: checks (slow tests)\n        run: |\n          GRAPH_\\\n          SHARD=fast graph/scripts/check.sh\n",
     ),
@@ -47,6 +47,16 @@ MUTANTS = {
     "an unnamed `uses:` step that is not a set-up action": (
         "      - name: checks (slow tests)\n        run: graph/scripts/check.sh\n",
         "      - name: checks (slow tests)\n        run: graph/scripts/check.sh\n      - uses: github/codeql-action/analyze@v3\n",
+    ),
+    # the adversarial self-read of PR 11: the name joined from quoted pieces, and set through an action's input
+    "a run step names GRAPH_SHARD across a continued line or in quotes in job 'graph-slow'": (
+        "      - name: checks (slow tests)\n        run: graph/scripts/check.sh\n",
+        "      - name: checks (slow tests)\n        run: |\n          echo \"GRAPH_\"\"SHARD=fast\" >> \"$GITHUB_ENV\"\n          graph/scripts/check.sh\n",
+    ),
+    "a step's input names GRAPH_SHARD": (
+        "      - name: checks (slow tests)\n        run: graph/scripts/check.sh\n",
+        "      - name: checks (slow tests)\n        run: graph/scripts/check.sh\n      - name: set the shard\n"
+        "        uses: actions/github-script@v7\n        with:\n          script: core.exportVariable('GRAPH_SHARD', 'fast')\n",
     ),
     "a run step names GRAPH_LIST_TESTS": (
         "      - name: checks (slow tests)\n        run: graph/scripts/check.sh\n",

@@ -68,3 +68,64 @@ Every repo test over a list it discovers (files by glob or by git, revisions in 
 - **GIVEN** a checkout with no tracked file under `openspec/`
 - **WHEN** the test that reads every change document runs
 - **THEN** it fails, rather than passing having read nothing
+
+### Requirement: What is not a judging input is named, and every other file judges
+The body check SHALL keep a short list of what does not judge a PR (the product's files and the documents) and treat every other tracked file as a judging input; a tracked file that is neither named as not judging nor a known judging input SHALL fail the check until it is classified.
+
+#### Scenario: A new file under tests
+- **GIVEN** a head that adds `tests/__init__.py`
+- **WHEN** the body check reads its changed files
+- **THEN** the file counts as a judging input and the body must name it under its heading
+
+### Requirement: An isolation record counts only when whole and held
+An isolation record SHALL count only when it has the probe's schema, a gate that is the key of an `ISOLATED_GATES` entry on the judge's tree, a known system, the full commit it was taken at (one the repository holds), and a nonempty list of canaries each run and held, with the result "isolated"; an empty, partial or failed record, or one outside the records folder, SHALL be refused.
+
+#### Scenario: An empty record
+- **GIVEN** a record file that holds `{}`
+- **WHEN** a body claims ready with item 34 pass
+- **THEN** the report check refuses it and names the record's problem
+
+### Requirement: The Review section is always checked
+Every body SHALL have a Review section naming one reviewing vendor that is not the implementer's (read from the commits' authors, committers and co-author trailers), a verdict PASS, FAIL or PENDING, and the full commit read, which SHALL be in the PR; a same-vendor read SHALL be PENDING. "Ready to merge: yes" SHALL need the verdict PASS on the head being judged.
+
+#### Scenario: The section deleted
+- **GIVEN** a body with no Review section
+- **WHEN** the body check reads it
+- **THEN** it fails, ready or not
+
+### Requirement: A mutant never edits its target's own test
+A judge mutant SHALL leave its target's test file byte for byte as it was, and a mutant that edits another test's inputs SHALL say what it proves; the harness SHALL copy only regular tracked files that resolve inside the worktree, and SHALL run the target with a named minimum of the environment, in a copy whose git names no path it was copied from.
+
+#### Scenario: A file under a linked folder
+- **GIVEN** a tracked file under a folder that is a link or junction to outside the worktree
+- **WHEN** the harness copies the tree
+- **THEN** it refuses the copy, naming the file
+
+### Requirement: A mutant count is read from the lines the harness prints
+The claims check SHALL read a claimed count only from the jobs whose steps run a harness (ci.yml at the run's commit), each succeeded: the judges' jobs each print the claimed line once; of the graph's legs, the largest set printed is the claim and every leg printing one killed all its own. It SHALL be tested on recorded lines of real runs.
+
+#### Scenario: A true claim about the judges jobs
+- **GIVEN** a run whose judges jobs each printed 35 of 35 mutants killed
+- **WHEN** a body claims 35 of 35 for that run
+- **THEN** the claims check passes it
+
+#### Scenario: A graph leg that left a mutant
+- **GIVEN** a run whose Windows graph leg printed 6 killed and 1 survived of 7 mutants
+- **WHEN** a body claims green, 294/294 mutants for that run
+- **THEN** the claims check refuses it
+
+### Requirement: The judge runs on exactly the events it names
+The guard on `report.yml` SHALL require its trigger to be `pull_request_target` with exactly the types opened, synchronize, reopened and edited.
+
+#### Scenario: synchronize dropped
+- **GIVEN** a `report.yml` whose types leave out `synchronize`
+- **WHEN** the repo tests run
+- **THEN** the guard fails, as a push would no longer be judged
+
+### Requirement: The judges read what a reader sees, whole
+A body SHALL hold exactly one line a reader takes for a verdict, a checklist line SHALL give its answer and its evidence once, and every claim SHALL name a result the claims check reads, with a mutant count or without, each claim on a line read from its own words. The changed files and the added lines SHALL be read with no rename detection and as text, and a repo test session SHALL fail when a collected test never ran.
+
+#### Scenario: A verdict folded away
+- **GIVEN** a body that shows "Ready to merge: yes" and holds "Ready to merge: no" inside a `<details>` block
+- **WHEN** the report check reads it
+- **THEN** it fails, naming two verdict lines

@@ -43,6 +43,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # Only a verdict line counts, at the start of a line, and the last one wins (C49): prose that quotes
 # the phrase is not a verdict. A run is cited the same way, and exactly one run may be cited.
+# Any line a reader takes for a verdict: after markup (quote, list, heading, emphasis, an HTML tag), it begins
+# with the phrase. The body holds exactly one, so no reader sees a verdict the check did not read.
+VERDICT_LIKE = re.compile(r"^[ \t>*_#-]*(?:<[^>\n]*>[ \t*_]*)*ready to merge\b", re.IGNORECASE | re.MULTILINE)
 VERDICT = re.compile(r"^[*_ \t]*ready to merge:[*_ \t]*(yes|no)\b", re.IGNORECASE | re.MULTILINE)
 RUN = re.compile(r"^[*_ \t]*full CI:[*_ \t]*run\s+(\d+)", re.IGNORECASE | re.MULTILINE)
 RUN_LINE = re.compile(r"^[*_ \t]*full CI:[*_ \t]*run\s+(\d+).*$", re.IGNORECASE | re.MULTILINE)
@@ -181,7 +184,7 @@ def _wf_scalar(v: str, where: str) -> object:
             raise WorkflowError(f"{where}: text after a quoted value: {v!r}")
         return s
     s = re.sub(r" +#.*$", "", v)
-    if s[0] in "-?:,[]{}#&*!|>%@`" or ": " in s or s.endswith(":") or "#" in s and " #" in s:
+    if s[0] in "-?:,[]{}#&*!|>%@`" or ": " in s or s.endswith(":"):
         raise WorkflowError(f"{where}: a value this reader does not read as plain text: {v!r}")
     if s in ("true", "false"):
         return s == "true"
@@ -419,10 +422,6 @@ def _read_jobs(text: str) -> dict[str, dict]:
                 nest[m[2]], nkey, literal = "", m[2], m[3].startswith("|")
         elif section == "steps":  # row 2: anything else under `steps` is an error, never passed over
             raise WorkflowError(f"{where}: a line under steps this reader does not read: {body!r}")
-    for j in jobs.values():
-        for st in j["steps"]:
-            if (st.get("run") or "").strip() == "|":
-                st["run"] = ""
     return jobs
 
 
@@ -583,6 +582,8 @@ def problems(
     body = visible(body)
     if not VERDICT.search(body):
         return ["the report has no 'Ready to merge: yes' or 'Ready to merge: no' line"]
+    if (n := len(VERDICT_LIKE.findall(body))) > 1:  # the adversarial self-read: a "no" in a fold hid a "yes"
+        return [f"the report has {n} lines a reader takes for a verdict; keep one 'Ready to merge: yes|no' line"]
     if not ready(body):
         return []
     runs = cited_runs(body)
@@ -651,16 +652,18 @@ def visible(body: str) -> str:
 def judging_inputs(judge: str, head: str, repo: Path = ROOT) -> list[str]:
     """The judging inputs (check_pr_body.judges) the head's tree holds differently from the judge's own commit,
     the default branch this check runs from (the other vendor's second read of PR 11, row 1). Names are read
-    with -z, never quoted (row 8). Raises if git cannot say."""
-    r = subprocess.run(["git", "diff", "--name-only", "-z", judge, head], cwd=repo, capture_output=True, check=True)
+    with -z, never quoted (row 8), and without rename detection, so a judging input moved to a path that does not
+    judge is still named (the adversarial self-read). Raises if git cannot say."""
+    r = subprocess.run(["git", "diff", "--no-renames", "--name-only", "-z", judge, head], cwd=repo, capture_output=True, check=True)
     return sorted(n for n in r.stdout.decode("utf-8").split("\0") if n and check_pr_body.judges(n))
 
 
-def gate_problems(body: str, judging_changed: list[str] | None, root: Path = ROOT) -> list[str]:
+def gate_problems(body: str, judging_changed: list[str] | None, root: Path = ROOT, head: str | None = None) -> list[str]:
     """Why a "Ready to merge: yes" may not stand however green its run (empty for a "no"): the PR changes what
     judges it (row 1: the owner reviews those; the judge alone never takes the verdict), or what changed could
     not be read; or its test gate is not shown isolated (row 3, checklist item 34: a probe record on the default
-    branch; otherwise the only state is DOGFOOD, and the owner decides)."""
+    branch; otherwise the only state is DOGFOOD, and the owner decides); or the Review section's verdict is not
+    PASS on `head`, the commit being judged (a different vendor's read of that exact head)."""
     if not ready(body):
         return []
     out = []
@@ -671,6 +674,14 @@ def gate_problems(body: str, judging_changed: list[str] | None, root: Path = ROO
         out.append("whether the PR changes what judges it could not be read, so the verdict cannot be the judge's alone")
     elif judging_changed:
         out.append(f"judging files changed: needs the owner's review ({', '.join(judging_changed)})")
+    # the third read, row 4: the different vendor's read passed, and it was a read of the head being judged
+    got = check_pr_body.review(body)
+    verdict, read = (got[1].split()[:1] or [""])[0] if got else "", (got[2].split()[:1] or [""])[0] if got else ""
+    if got is None or verdict != "PASS" or head is None or read != head:
+        out.append(
+            f"'Ready to merge: yes' needs the {check_pr_body.REVIEW_HEADING} section's verdict PASS on the head being"
+            f" judged ({head or 'not known'}); it reads {verdict or 'no verdict'} on {read[:12] or 'no commit'}"
+        )
     state, why = check_pr_body.isolation(body, root)
     if state != "isolated":
         out.append(
@@ -681,9 +692,11 @@ def gate_problems(body: str, judging_changed: list[str] | None, root: Path = ROO
 
 
 def ready(body: str) -> bool:
-    """Whether the last verdict line says yes."""
-    verdicts = VERDICT.findall(visible(body))
-    return bool(verdicts) and verdicts[-1].lower() == "yes"
+    """Whether the verdict line says yes; any second line that reads as a verdict makes it no, and `problems`
+    refuses the body."""
+    body = visible(body)
+    verdicts = VERDICT.findall(body)
+    return len(verdicts) == 1 and len(VERDICT_LIKE.findall(body)) == 1 and verdicts[0].lower() == "yes"
 
 
 def cited_runs(body: str) -> list[str]:
@@ -803,7 +816,7 @@ def main(argv: list[str]) -> int:
             judging = judging_inputs(here.stdout.strip(), head) if head else None
         except (OSError, subprocess.CalledProcessError):
             judging = None
-        found += gate_problems(body, judging)
+        found += gate_problems(body, judging, ROOT, head)
     for p in found:
         print(f"report: {p}", file=sys.stderr)
     print("report: ok" if not found else "report: not ready", file=sys.stderr)

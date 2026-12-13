@@ -1,6 +1,8 @@
 """C46: a report may say "Ready to merge: yes" only beside a green full CI run of the PR's head."""
 
+import hashlib
 import importlib.util
+import json
 import subprocess
 from pathlib import Path
 
@@ -64,7 +66,7 @@ def _online(monkeypatch, body: str, base: str | None = "mailbox-invariants", gat
     """CI's environment for main. These tests are about the run; the gates of a ready verdict (what the PR
     changes that judges it, the test gate's isolation) are tested on their own below, unless `gates`."""
     if not gates:
-        monkeypatch.setattr(check_report, "gate_problems", lambda body, judging, root=None: [])
+        monkeypatch.setattr(check_report, "gate_problems", lambda body, judging, root=None, head=None: [])
     for name, value in (("GITHUB_TOKEN", "t"), ("GITHUB_REPOSITORY", "o/r"), ("HEAD_SHA", HEAD), ("PR_BODY", body)):
         monkeypatch.setenv(name, value)
     if base is None:
@@ -100,9 +102,17 @@ def test_only_the_verdict_line_counts():
     # C49: the report explaining this rule quoted the phrase and was refused; a "no" verdict is what counts
     body = 'The `report` job fails a report that says "Ready to merge: yes" without a run.\n\n**Ready to merge: no**, because Windows has not run.'
     assert problems(body) == []
-    # the last verdict line wins, so an old "yes" left above a new "no" does not pass, nor the reverse
-    assert problems("Ready to merge: no\n\n**Ready to merge: yes**")
-    assert problems("Ready to merge: yes\n\nReady to merge: no") == []
+    # two verdict lines are refused, whichever comes last (the adversarial self-read: a "no" folded away under a
+    # shown "yes" made the body a "no", so nothing was checked while a reader saw "yes")
+    for two in (
+        "Ready to merge: no\n\n**Ready to merge: yes**",
+        "Ready to merge: yes\n\nReady to merge: no",
+        "**Ready to merge: yes**\n<details><summary>older draft</summary>\nReady to merge: no\n</details>",
+        "Ready to merge: no\n```\n> Ready to merge: yes\n```",
+        "Ready to merge: no\n\n<b>Ready to merge</b>: yes",
+    ):
+        assert any("lines a reader takes for a verdict" in p for p in problems(two)), two
+        assert not check_report.ready(two)
 
 
 def test_a_run_must_be_the_one_cited_and_checked_against_a_known_head():
@@ -248,6 +258,11 @@ def test_a_uses_step_that_may_check_something_is_named_and_counts_as_a_check():
         assert not check_report.name_problems(USES_WF.replace("STEP", f"      - uses: {setup}")), setup
 
 
+def _blob_id(data: bytes) -> str:
+    """The id git gives these bytes as a file."""
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
 def test_the_workflow_reader_reads_every_revision_of_ci_yml_as_a_yaml_parser_does():
     """Codex round 11, row 1: the required jobs are read from ci.yml at the run's commit, by a reader of the
     standard library (the report workflow has no YAML parser). It is proven exhaustively, not by example:
@@ -259,7 +274,9 @@ def test_the_workflow_reader_reads_every_revision_of_ci_yml_as_a_yaml_parser_doe
     blobs = {subprocess.run([*git, "rev-parse", f"{c}:{CI}"], capture_output=True, text=True, encoding="utf-8").stdout.strip() for c in shas}
     blobs.discard("")
     texts = {b: subprocess.run([*git, "cat-file", "blob", b], capture_output=True, text=True, encoding="utf-8", check=True).stdout for b in blobs}
-    texts |= {str(f): f.read_text(encoding="utf-8") for f in HISTORY}
+    # a fixture is keyed by its blob id, so a revision that is both a fixture and in this branch's own history
+    # (the runner stack, where the fixtures came from) is read once
+    texts |= {_blob_id(f.read_bytes()): f.read_text(encoding="utf-8") for f in HISTORY}
     assert len(texts) >= 12, "the history is too shallow for this check to mean anything"
     names, refused = [], []
     for blob, text in sorted(texts.items()):
@@ -759,14 +776,54 @@ def test_a_pr_that_changes_what_judges_it_is_never_ready_by_the_judge_alone(tmp_
     })
     changed = check_report.judging_inputs(judge, head, tmp_path)
     assert changed == sorted(["scripts/prove_judges.py", "tests/repo/test_a.py", "tests/conftest.py", "pyproject.toml", "scripts/\u00e9.py"])
+    # the adversarial self-read: a judging input moved to a path that does not judge (a rename, which git would
+    # list by its new name alone) is still named
+    subprocess.run(["git", "-C", str(tmp_path), "mv", "tests/repo/test_a.py", "docs/test_a.md"], check=True)
+    moved = _repo(tmp_path, {})
+    assert check_report.judging_inputs(head, moved, tmp_path) == ["tests/repo/test_a.py"]  # a pure move: git sees a rename
     body = (f"Full CI: run 1 (https://github.com/o/r/actions/runs/1)\n\n- {cpb_item34()} | Answer: pass | Evidence:"
-            " evidence/isolation/probe.json\n\nReady to merge: yes\n")
+            f" evidence/isolation/probe.json\n\n{PASSED}\nReady to merge: yes\n")
+    text = _isolated(tmp_path)
     (tmp_path / "evidence" / "isolation").mkdir(parents=True)
-    (tmp_path / "evidence" / "isolation" / "probe.json").write_text("{}", encoding="utf-8", newline="\n")
-    assert check_report.gate_problems(body, [], tmp_path) == []  # the control: nothing that judges changed
-    assert any("judging files changed: needs the owner's review" in p for p in check_report.gate_problems(body, changed, tmp_path))
-    assert any("could not be read" in p for p in check_report.gate_problems(body, None, tmp_path))
-    assert check_report.gate_problems(body.replace("yes", "no"), changed, tmp_path) == []
+    (tmp_path / "evidence" / "isolation" / "probe.json").write_text(text, encoding="utf-8", newline="\n")
+    assert check_report.gate_problems(body, [], tmp_path, H) == []  # the control: nothing that judges changed
+    assert any("judging files changed: needs the owner's review" in p for p in check_report.gate_problems(body, changed, tmp_path, H))
+    assert any("could not be read" in p for p in check_report.gate_problems(body, None, tmp_path, H))
+    assert check_report.gate_problems(body.replace("yes", "no"), changed, tmp_path, H) == []
+
+
+H = "e" * 40  # the head being judged
+# ISOLATED_GATES as the runner stack writes it (graph/agentgraph/core/orchestrator.py), one entry, shortened.
+GATES = """ISOLATED_GATES: frozenset[GateEntry] = frozenset(
+    {
+        GateEntry(
+            backend="podman-rootless",
+            version="5.7.0",
+            os="Linux",
+            image="python@sha256:5b5f",
+            flags="933702db",
+            probe="82e6793e",
+            ci_run="48703327025",
+            commit="17f5a061b79c",
+        )
+    }
+)
+"""
+
+
+def _isolated(root: Path) -> str:
+    """A whole isolation record, taken at a commit `root` holds (made a repository here if it is not one yet)."""
+    if not (root / ".git").exists():
+        subprocess.run(["git", "init", "-q", str(root)], check=True)
+    taken = _repo(root, {".seed": "seed\n"})
+    gates = root / "graph" / "agentgraph" / "core" / "orchestrator.py"
+    gates.parent.mkdir(parents=True, exist_ok=True)
+    gates.write_text(GATES, encoding="utf-8", newline="\n")
+    return json.dumps({
+        "schema": "isolation-probe/1", "gate": "podman-rootless | 5.7.0 | Linux | python@sha256:5b5f | 933702db", "system": "linux", "commit": taken,
+        "result": "isolated", "canaries": [{"name": "write the trusted tree", "ran": True, "held": True}],
+    })
+PASSED = f"## Review\n\n- Reviewing vendor: OpenAI (codex)\n- Verdict (PASS/FAIL): PASS\n- Head SHA: {H}\n"
 
 
 def cpb_item34() -> str:
@@ -782,28 +839,32 @@ def test_ready_needs_the_test_gates_isolation_evidence(tmp_path):
     item = cpb_item34()
     record = tmp_path / "evidence" / "isolation" / "probe.json"
     record.parent.mkdir(parents=True)
-    record.write_text("{}", encoding="utf-8", newline="\n")
+    text = _isolated(tmp_path)
+    record.write_text(text, encoding="utf-8", newline="\n")
     line = f"- {item} | Answer: pass | Evidence: evidence/isolation/probe.json"
-    yes, no = "\n\nReady to merge: yes\n", "\n\nReady to merge: no\n"
+    (tmp_path / "elsewhere.json").write_text(text, encoding="utf-8", newline="\n")
+    yes, no = f"\n\n{PASSED}\nReady to merge: yes\n", "\n\nReady to merge: no\n"
     # checklist item 30: the run is linked, not only named (the control first, then the run named but not linked)
     linked = "Full CI: run 7 (https://github.com/o/r/actions/runs/7)\n"
-    assert check_report.gate_problems(linked + line + yes, [], tmp_path) == []
-    assert any("not linked" in p for p in check_report.gate_problems("Full CI: run 7\n" + line + yes, [], tmp_path))
+    assert check_report.gate_problems(linked + line + yes, [], tmp_path, H) == []
+    assert any("not linked" in p for p in check_report.gate_problems("Full CI: run 7\n" + line + yes, [], tmp_path, H))
     assert any("not linked" in p for p in check_report.gate_problems(
-        "Full CI: run 7 (https://github.com/o/r/actions/runs/70)\n" + line + yes, [], tmp_path))
-    assert check_report.gate_problems(line + yes, [], tmp_path) == []
+        "Full CI: run 7 (https://github.com/o/r/actions/runs/70)\n" + line + yes, [], tmp_path, H))
+    assert check_report.gate_problems(line + yes, [], tmp_path, H) == []
     for bad in (
         f"- {item} | Answer: pass | Evidence: isolated, trust me",
         f"- {item} | Answer: pass | Evidence: evidence/isolation/missing.json",
-        f"- {item} | Answer: pass | Evidence: evidence/isolation/../../etc/passwd",
+        f"- {item} | Answer: pass | Evidence: evidence/isolation/../../elsewhere.json",  # a whole record, outside
         f"- {item} | Answer: inconclusive | Evidence: {cpb.DOGFOOD}; {cpb.OWNER_DECIDES}",
         f"<!-- {line} -->",
         f"{line}\n- {item} | Answer: inconclusive | Evidence: {cpb.DOGFOOD}; {cpb.OWNER_DECIDES}",
+        # the adversarial self-read: a second answer on the line counted, while a reader sees the first
+        f"- {item} | Answer: fail | Evidence: not isolated | Answer: pass | Evidence: evidence/isolation/probe.json",
         "",
     ):
-        assert any("isolation evidence" in p for p in check_report.gate_problems(bad + yes, [], tmp_path)), bad
+        assert any("isolation evidence" in p for p in check_report.gate_problems(bad + yes, [], tmp_path, H)), bad
     dogfood = f"- {item} | Answer: inconclusive | Evidence: {cpb.DOGFOOD}; {cpb.OWNER_DECIDES}"
-    assert check_report.gate_problems(dogfood + no, [], tmp_path) == []
+    assert check_report.gate_problems(dogfood + no, [], tmp_path, H) == []
     assert cpb.isolation(dogfood, tmp_path) == ("dogfood", None)
     assert cpb.isolation(f"- {item} | Answer: inconclusive | Evidence: {cpb.DOGFOOD}", tmp_path)[0] is None
     assert cpb.isolation(f"- {item} | Answer: n/a | Evidence: no gate", tmp_path)[0] is None
@@ -822,3 +883,63 @@ def test_main_applies_the_gates_of_a_ready_verdict(monkeypatch, capsys):
     assert check_report.main(["check_report.py", "--online"]) == 1
     err = capsys.readouterr().err
     assert "judging files changed" in err and "isolation evidence" in err
+
+
+def test_an_isolation_record_counts_only_when_it_is_whole_and_its_canaries_held(tmp_path):
+    """The other vendor's third read of PR 11, row 2: any file under evidence/isolation/ counted, `{}` among them.
+    The record is read: its schema, the gate it is for, the system, the full commit it was taken at, and canaries
+    that each ran and held; an empty, partial or failed record is refused."""
+    cpb = check_report.check_pr_body
+    record = tmp_path / "evidence" / "isolation" / "probe.json"
+    record.parent.mkdir(parents=True)
+    line = f"- {cpb_item34()} | Answer: pass | Evidence: evidence/isolation/probe.json"
+    text = _isolated(tmp_path)
+    good = json.loads(text)
+    record.write_text(text, encoding="utf-8", newline="\n")
+    assert cpb.isolation(line, tmp_path) == ("isolated", None)  # the control
+    canary = good["canaries"][0]
+    for why, bad in (
+        ("empty", {}),
+        ("not JSON", None),
+        ("another schema", {**good, "schema": "isolation-probe/0"}),
+        ("no gate", {**good, "gate": ""}),
+        ("an unknown system", {**good, "system": "plan9"}),
+        ("a short commit", {**good, "commit": H[:7]}),
+        ("a commit the repository does not hold", {**good, "commit": "0" * 40}),  # the adversarial self-read
+        ("no canary", {**good, "canaries": []}),
+        ("a canary that did not run", {**good, "canaries": [{**canary, "ran": False}]}),
+        ("a canary that did not hold", {**good, "canaries": [{**canary, "held": False}]}),
+        ("a canary with no name", {**good, "canaries": [{**canary, "name": ""}]}),
+        ("held written as text", {**good, "canaries": [{**canary, "held": "true"}]}),
+        ("not isolated", {**good, "result": "escaped"}),
+        ("a key it does not know", {**good, "note": "trust me"}),
+        ("a gate the judge's tree does not list", {**good, "gate": "anything"}),  # the adversarial self-read, finding 5
+    ):
+        record.write_text("{" if bad is None else json.dumps(bad), encoding="utf-8", newline="\n")
+        state, reason = cpb.isolation(line, tmp_path)
+        assert state is None and reason and "record" in reason, why
+    record.write_text(text, encoding="utf-8", newline="\n")
+    gates = tmp_path / cpb.GATE_LIST
+    for why, listing in (("no list", None), ("an entry it cannot read", GATES.replace('"5.7.0"', "VERSION"))):
+        gates.unlink() if listing is None else gates.write_text(listing, encoding="utf-8", newline="\n")
+        state, reason = cpb.isolation(line, tmp_path)
+        assert state is None and reason and "ISOLATED_GATES" in reason, why
+
+
+def test_ready_needs_a_passing_review_of_the_head_being_judged(tmp_path):
+    """The third read, row 4, on the readiness side: "Ready to merge: yes" needs the Review section's verdict
+    PASS, read at the head being judged; a FAIL, a read of another commit, or an unknown head is refused."""
+    text = _isolated(tmp_path)
+    (tmp_path / "evidence" / "isolation").mkdir(parents=True)
+    (tmp_path / "evidence" / "isolation" / "probe.json").write_text(text, encoding="utf-8", newline="\n")
+    item = f"- {cpb_item34()} | Answer: pass | Evidence: evidence/isolation/probe.json\n"
+    body = f"{item}\n{PASSED}\nReady to merge: yes\n"
+    assert check_report.gate_problems(body, [], tmp_path, H) == []  # the control
+    for why, bad, head in (
+        ("a failed read", body.replace("PASS\n", "FAIL\n"), H),
+        ("a pending read", body.replace("PASS\n", "PENDING\n"), H),
+        ("a read of another commit", body, "f" * 40),
+        ("no head known", body, None),
+        ("no review", body.replace(PASSED, ""), H),
+    ):
+        assert any("review" in p.lower() for p in check_report.gate_problems(bad, [], tmp_path, head)), why

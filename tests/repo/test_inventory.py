@@ -35,6 +35,17 @@ def test_the_finder_sees_a_listing_outside_the_helper():
     assert unguarded(GUARDED) == []
 
 
+def test_the_finder_sees_each_listing_the_adversarial_read_found_unseen():
+    """The adversarial self-read of PR 11: iglob, Path.walk, a git listing in one shell string or through a
+    helper, `git diff --name-only`, and a fallback after the listing inside the helper were each unseen."""
+    for source in ("import glob\nx = glob.iglob('*')\n", "x = ROOT.walk()\n", "subprocess.run('git ls-files x', shell=True)\n",
+                   "_git(ROOT, 'ls-files')\n", "subprocess.run(['git', 'diff', '--name-only', 'a', 'b'])\n",
+                   "x = discovered(os.listdir(d) or ['x'], 'w')\n"):
+        assert unguarded(source), source
+    assert unguarded("import ast\nx = ast.walk(t)\n") == []  # the control: a syntax tree is no listing
+    assert unguarded("x = discovered(subprocess.run(['git', 'ls-files']).stdout.split(), 'w')\n") == []
+
+
 def test_every_test_over_a_discovered_list_uses_the_helper():
     files = discovered((ROOT / "tests" / "repo").glob("*.py"), "the repo tests' files")
     found = {f.name: lines for f in files if (lines := unguarded(f.read_text(encoding="utf-8")))}

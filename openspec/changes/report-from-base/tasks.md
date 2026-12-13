@@ -34,3 +34,18 @@
 - [x] 4.6 Rows 6 and 7: the harness requires a passing, unskipped baseline and refuses a tracked link or submodule
 - [x] 4.7 Row 8: git's quoted file names are decoded in diff headers; changed names are read with `-z`
 - [x] 4.8 Item 26: the checklist is compared with a committed copy pinned by blob id, offline; `scripts/check_canonical.py`, the `canonical` job, compares it with agentic-starter live
+
+## 5. The other vendor's third read (7 rows) and the adversarial self-read
+
+- [x] 5.1 Row 1 (class C): judging inputs are every tracked file but a named list of what does not judge; an unclassified file fails; the harness copies only a regular file mode, and an unknown co-author fails
+- [x] 5.2 Row 2: an isolation record is validated (schema, gate, system, commit, canaries run and held, result)
+- [x] 5.3 Row 3: each copied file resolves inside the resolved worktree; a linked parent folder or junction is refused, tested on both systems
+- [x] 5.4 Row 4: the Review section's vendor, verdict and read commit are checked on every body; ready needs PASS on the head
+- [x] 5.5 Row 5: a mutant never edits its target's test file; mutants that edit a test's inputs say what they prove
+- [x] 5.6 Row 6: one reader for the harness's count line, tested against a recorded log of this PR's own run
+- [x] 5.7 Row 7: the trigger's exact event types, with mutants for each dropped type
+- [x] 5.8 Item 23: the harness runs the target with a named minimum of the environment
+- [x] 5.9 The adversarial self-read (same vendor), each finding with a test and a mutant: renames hid a judging input; a second verdict line, a field given twice and a claim with an unread result word passed; only trailers named the implementer; a record's commit was read for form only; any job's log backed a count; a NUL byte or a move hid added lines; a session that stopped early passed; public-text, listing and shard-variable misses; the target inherited the user's home
+- [x] 5.10 The self-read's open halves: a record's gate is an `ISOLATED_GATES` key on the judge's tree, and that file judges (every path a judging script names judges, read from the code); the copy's git names no source path; the exception type read from pytest's own crash line, pinned by a test
+- [x] 5.11 The stack under these rules: the graph harness's count line read from the jobs that run `check.sh`, tested on recorded lines of a real run and on the stack's eleven real count claims; every count a claim gives is read; a home name never starts with a dot; git's lines split at `\n` only, from bytes
+- [x] 5.12 Item 16: every script with a `main` fails on empty input, a list read from the code; every claim names a result the check reads
