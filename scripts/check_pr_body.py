@@ -29,7 +29,7 @@ TEMPLATE = ROOT / ".github" / "pull_request_template.md"
 ANSWERS = ("pass", "fail", "inconclusive", "n/a")
 METRICS = ("Review comments", "CI failures by class", "Gate rejections", "Reverts", "Time and tokens per task")
 SEP = " | Answer:"
-PINNED_ITEMS = 34  # items 1 to 34, agentic-starter's canonical copy at its pinned commit
+PINNED_ITEMS = 35  # items 1 to 35, agentic-starter's canonical copy at its pinned commit
 LOG = "docs/banned-patterns.md"
 # F53: what judges a PR. report.yml runs the default branch's copies (report-from-base), so a change here judges
 # PRs only once it is on the default branch, never its own; a PR that changes one still names it here.

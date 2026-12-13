@@ -43,7 +43,7 @@ every job in it run, Windows included (scripts/check_report.py). -->
 <!-- Answer every item after its text: `| Answer: pass | Evidence: <link or test id>`.
 Answers: pass, fail, inconclusive, n/a. An n/a needs the reason as its evidence.
 Keep each item's wording: CI (scripts/check_pr_body.py, in the report workflow) fails on a
-missing, reworded or unanswered item. Items 1-34 are agentic-starter's canonical copy, word for
+missing, reworded or unanswered item. Items 1-35 are agentic-starter's canonical copy, word for
 word (tests/repo/test_pr_body.py compares them). -->
 
 - Each test is shown failing on a broken variant. | Answer: | Evidence:
@@ -79,4 +79,5 @@ word (tests/repo/test_pr_body.py compares them). -->
 - A check counts as green only when its job ran every required step at the head SHA and ended in success. A skipped, cancelled, timed-out or superseded job is 'not run'. A later run never replaces a failed check of the same name unless it ran the same jobs. | Answer: | Evidence:
 - Any rule that decides which jobs to skip compares the head with the PR's base, never with the previous push; when the comparison cannot be made, every job runs. | Answer: | Evidence:
 - Every prevention test states, in the test and in the PR, what it cannot observe (for example other processes, another operating system, code outside the tests). | Answer: | Evidence:
-- A test gate gives pass or fail only when it is isolated (it cannot write the trusted tree, registry, evidence or scoring code; no user credentials in its environment or home; no network), and a probe with canaries proves it. Otherwise it reports 'inconclusive (gate not isolated)' and the human gate decides. The one exception is agentgraph's own dogfood in the cloud container behind `--allow-full`. | Answer: | Evidence:
+- A test gate gives pass or fail only when it is isolated (it cannot write the trusted tree, registry, evidence or scoring code; no user credentials in its environment or home; no network), and a probe with canaries proves it. Otherwise it reports 'inconclusive (gate not isolated)' and the human gate decides. In agentgraph's own dogfood in the cloud container behind `--allow-full`, a test gate that is not isolated is accepted for dogfood only and reports 'inconclusive (gate not isolated), accepted for dogfood', never 'pass'. | Answer: | Evidence:
+- A mutant counts as caught only when the unchanged target test passes in the same copy of the repository and the mutant makes that test fail by an assertion (or `pytest.raises`/`pytest.fail`, or an exception the mutant names as expected), never by a name, import or syntax error, a set-up error or a wait that runs out; the harness that decides this is itself under test. | Answer: | Evidence:

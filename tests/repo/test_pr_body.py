@@ -1,6 +1,6 @@
 """The PR body answers the merge checklist, has a retro and the per-phase metrics (scripts/check_pr_body.py).
 
-The checklist is .github/pull_request_template.md. Items 1 to 34 are agentic-starter's canonical copy, word for
+The checklist is .github/pull_request_template.md. Items 1 to 35 are agentic-starter's canonical copy, word for
 word, at a pinned commit: the comparison fetches that commit's `scripts/governance.py` and fails on any
 difference, or when it cannot fetch it. A later item awaiting its canonical copy is named here (AWAITING_PIN).
 
@@ -21,7 +21,7 @@ assert _spec and _spec.loader
 cpb = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(cpb)
 
-CANONICAL_SHA = "ed16d515c0152ec3a672ec929a6963a42b0cf9e0"  # agentic-starter, branch embed-graph
+CANONICAL_SHA = "8cbd90df365d48940f6facb5ca669b4d3dd2bc3b"  # agentic-starter, items 34 (reworded) and 35
 CANONICAL = f"https://raw.githubusercontent.com/ianlai2/agentic-starter/{CANONICAL_SHA}/scripts/governance.py"
 AWAITING_PIN: tuple[int, ...] = ()  # items decided by the owner whose canonical copy has not landed yet
 
@@ -43,14 +43,14 @@ def test_the_checklist_is_the_canonical_copy_word_for_word():
     text = max((c.value for c in ast.walk(node) if isinstance(c, ast.Constant) and isinstance(c.value, str)), key=len)
     canonical = [line[2:] for line in text.splitlines() if line.startswith("- ")]
     ours = cpb.items()
-    assert len(canonical) == 34, "the pinned canonical copy has not got the 34 items; check the pin"
+    assert len(canonical) == 35, "the pinned canonical copy has not got the 35 items; check the pin"
     assert ours[: len(canonical)] == canonical
     # every item past the canonical copy is one named as awaiting its pin, and nothing else
     assert tuple(range(len(canonical) + 1, len(ours) + 1)) == AWAITING_PIN
 
 
 def test_a_full_answer_passes_and_the_check_saw_every_item():
-    assert len(cpb.items()) == 34, "the template's checklist was not read"
+    assert len(cpb.items()) == 35, "the template's checklist was not read"
     assert cpb.problems(_body()) == []
 
 
@@ -163,12 +163,12 @@ def test_a_body_that_names_a_machines_system_version_fails():
 def test_an_empty_or_unreadable_template_fails_every_body(tmp_path):
     """Codex's whole-PR read of PR 5, row 3.6: with an empty template, or one whose items the reader does not
     know, the checklist loop ran no time and a body with no checklist passed. Fewer items than the pinned
-    canonical copy's 34 is itself a problem."""
+    canonical copy's 35 is itself a problem."""
     for text in ("", "- Item one | Answer: pass\n", "# a template in another layout\n- [ ] item\n"):
         template = tmp_path / "t.md"
         template.write_text(text, encoding="utf-8")
         found = cpb.problems(_body(), template)
-        assert any("template" in p and "34" in p for p in found), (text, found)
+        assert any("template" in p and "35" in p for p in found), (text, found)
     assert not [p for p in cpb.problems(_body()) if "template" in p]  # the real template reads whole
 
 
