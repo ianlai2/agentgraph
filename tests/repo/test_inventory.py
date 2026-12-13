@@ -4,6 +4,8 @@ LISTINGS and GIT_LISTINGS name them)."""
 
 from __future__ import annotations
 
+import ast
+
 import pytest
 from conftest import ROOT
 from inventory import discovered, unguarded
@@ -50,3 +52,39 @@ def test_every_test_over_a_discovered_list_uses_the_helper():
     files = discovered((ROOT / "tests" / "repo").glob("*.py"), "the repo tests' files")
     found = {f.name: lines for f in files if (lines := unguarded(f.read_text(encoding="utf-8")))}
     assert not found, f"a discovered list not checked for being empty (file: lines): {found}"
+
+
+def test_every_child_but_git_is_read_with_an_error_policy():
+    """The code-page class, seen twice (the second read's sweep named UTF-8 on every text-mode read; then
+    tests/repo/test_empty_input.py read a script's output as strict UTF-8 and the Windows leg's child wrote an
+    em dash in its code page). A child whose output is read as text, other than git, names `errors=`. Read from
+    the code of scripts/ and tests/repo; git is a call whose argument list starts with "git" or a list named in
+    the same file that does. What it cannot observe: a command list built some other way counts as not git."""
+    files = discovered([*(ROOT / "scripts").glob("*.py"), *(ROOT / "tests" / "repo").glob("*.py")], "the judges' code")
+    bare = []
+    for f in files:
+        tree = ast.parse(f.read_text(encoding="utf-8"))
+
+        def starts_with_git(node: ast.AST | None) -> bool:
+            if not (isinstance(node, ast.List) and node.elts):
+                return False
+            first = node.elts[0]
+            first = first.value if isinstance(first, ast.Starred) else first
+            return (isinstance(first, ast.Constant) and first.value == "git") or (
+                isinstance(first, ast.Name) and first.id in gits
+            )
+
+        gits: set[str] = set()
+        for _ in range(2):  # a list built on another list of git's
+            gits |= {t.id for n in ast.walk(tree) if isinstance(n, ast.Assign) and starts_with_git(n.value)
+                     for t in n.targets if isinstance(t, ast.Name)}
+        for n in ast.walk(tree):
+            if not (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and isinstance(n.func.value, ast.Name)
+                    and n.func.value.id == "subprocess" and n.func.attr in ("run", "check_output", "Popen")):
+                continue
+            kw = {k.arg for k in n.keywords}
+            arg = n.args[0] if n.args else None
+            git = starts_with_git(arg) or (isinstance(arg, ast.Name) and arg.id in gits)
+            if kw & {"text", "encoding", "universal_newlines"} and "errors" not in kw and not git:
+                bare.append(f"{f.relative_to(ROOT).as_posix()}:{n.lineno}")
+    assert bare == [], bare

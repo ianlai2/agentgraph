@@ -43,7 +43,8 @@ def test_every_check_fails_on_empty_input(tmp_path):
     env = {k: v for k, v in os.environ.items() if k not in ("GITHUB_TOKEN", "GH_TOKEN", "PR_BODY")} | {"PR_BODY": ""}
     for name, args in EMPTY.items():
         cmd = [sys.executable, str(ROOT / "scripts" / name), *(str(empty) if a == "{empty}" else a for a in args)]
-        res = subprocess.run(cmd, cwd=ROOT, env=env, capture_output=True, text=True, encoding="utf-8", timeout=120)
+        res = subprocess.run(cmd, cwd=ROOT, env=env, capture_output=True, text=True, encoding="utf-8",
+                             errors="replace", timeout=120)  # a Windows child writes in its code page
         said = res.stdout + res.stderr
         assert res.returncode != 0 and said.strip() and "Traceback" not in said, (name, res.returncode, said[-300:])
     spec = importlib.util.spec_from_file_location("check_canonical", ROOT / "scripts" / "check_canonical.py")

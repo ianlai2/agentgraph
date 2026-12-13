@@ -406,6 +406,12 @@ MUTANTS = [
         frozenset({"UnicodeDecodeError"}),
     ),
     Mutant(
+        "codepage-a-child-read-as-strict-utf8",
+        "tests/repo/test_inventory.py::test_every_child_but_git_is_read_with_an_error_policy",
+        [("tests/repo/test_empty_input.py", 'encoding="utf-8",\n                             errors="replace", timeout=120)', 'encoding="utf-8",\n                             timeout=120)')],
+        proves="the guard finds the read that turned the Windows leg red on 60b476f, as it was written",
+    ),
+    Mutant(
         "graph-count-a-leg-that-left-mutants-counts",
         "tests/repo/test_claims.py::test_the_graph_harness_count_is_read_from_its_legs",
         [(CC, "        if any(not clean or k != n for x in lines.values() for k, n, clean in x):", "        if any(k != n for x in lines.values() for k, n, clean in x):")],
