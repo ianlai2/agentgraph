@@ -12,6 +12,7 @@ a local result (no CI record exists), claims in lines a PR did not add, and logs
 from __future__ import annotations
 
 import importlib.util
+import re
 import subprocess
 import sys
 
@@ -24,7 +25,7 @@ cc = importlib.util.module_from_spec(_spec)
 sys.modules[_spec.name] = cc  # its dataclass looks the module up there
 _spec.loader.exec_module(cc)
 
-SHA = "d52188d655866da6003e10ccbe72bf0a60838a51"
+SHA = "d52188d" + "0" * 33  # a claim's id: data, no commit read (row 5)
 GREEN = {"id": 1, "head_sha": SHA, "conclusion": "success", "path": ".github/workflows/ci.yml", "run_attempt": 1}
 LOG = "killed    x  t\nkilled=286 survived=0 missing=0 error=0 of 286 mutants\n"
 
@@ -206,3 +207,22 @@ def test_a_claim_on_a_run_whose_ci_is_below_the_judges_minimum_fails(monkeypatch
     assert cc.check(claim, recorded(GREEN)) == []
     monkeypatch.setattr(cc.check_report, "jobs_at", lambda sha, **kw: _jobs_at(sha, minimum=cc.check_report.MINIMUM))
     assert any("minimum" in p for p in cc.check(claim, recorded(GREEN)))
+
+
+def test_no_repo_test_reads_a_commit_outside_this_branch():
+    """Row 5 of the other vendor's read of PR 11: the claims tests read CI from d52188d, a commit of the runner
+    stack that is not in this branch's history; CI found it only because its full-depth checkout fetches every
+    branch. Each full commit id the repo tests and the judges name is now either in this branch's history or
+    not in this repository at all (data, such as a claim's id or another repository's pin), never read from a
+    branch this one does not contain."""
+    git = ["git", "-C", str(ROOT)]
+    named = {
+        sha
+        for f in [*(ROOT / "tests" / "repo").glob("*.py"), *(ROOT / "scripts").glob("*.py")]
+        for sha in re.findall(r"\b[0-9a-f]{40}\b", f.read_text(encoding="utf-8"))
+    }
+    assert named, "the control: the tests name full commit ids"
+    for sha in sorted(named):
+        here = subprocess.run([*git, "cat-file", "-e", f"{sha}^{{commit}}"], capture_output=True).returncode == 0
+        ours = subprocess.run([*git, "merge-base", "--is-ancestor", sha, "HEAD"], capture_output=True).returncode == 0
+        assert ours or not here, f"{sha[:12]} is in this repository but not in this branch's history"

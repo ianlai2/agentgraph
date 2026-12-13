@@ -273,6 +273,10 @@ MINIMUM: dict[str, dict] = {
                 "name": "the judging scripts, the report workflow's guard and the workflow lint",
                 "run": "uv run --no-project --with pytest==9.2.0 --with pyyaml==6.0.2 pytest -q -p no:cacheprovider tests/repo",
             },
+            {
+                "name": "the judging scripts' mutants, each counted only by an assertion (checklist item 35)",
+                "run": "uv run --no-project --with pytest==9.2.0 --with pyyaml==6.0.2 python scripts/prove_judges.py",
+            },
         ],
     },
     "openspec": {
