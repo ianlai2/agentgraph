@@ -79,7 +79,8 @@ def test_serve_runs_workers_console_and_stops_cleanly(tmp_path):
     db = tmp_path / "data" / "agentgraph.db"
     proc = spawn("agentgraph.cli", ["serve", "--port", "0"], tmp_path, db)
     try:
-        url, _ = wait_for_console(proc)
+        url, lines = wait_for_console(proc)
+        assert re.search(r"^workers: [1-9]", "".join(lines), re.M), "serve started no worker: " + "".join(lines)
         assert get(url + "/healthz") == "ok"
         # The workers are live: a run started from another process finishes.
         started = graph_cli("start", "--goal", "add two numbers", "--entry", "planner", db=db)

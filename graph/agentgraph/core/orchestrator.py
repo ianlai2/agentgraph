@@ -331,6 +331,10 @@ class Orchestrator:
                 self._tasks.append(asyncio.create_task(self._worker(node), name=f"{node.name}#{i}"))
         self._tasks.append(asyncio.create_task(self._watchdog(), name="watchdog"))
 
+    def workers(self) -> int:
+        """How many worker tasks are running (the watchdog not counted)."""
+        return sum(1 for t in self._tasks if t.get_name() != "watchdog" and not t.done())
+
     def close(self) -> None:
         """Close both databases, mailbox and run records, so their files can be deleted, also on Windows.
         Call it after stop()."""
