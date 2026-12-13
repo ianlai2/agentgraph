@@ -12,6 +12,7 @@ a local result (no CI record exists), claims in lines a PR did not add, and logs
 from __future__ import annotations
 
 import importlib.util
+import subprocess
 import sys
 
 import pytest
@@ -167,10 +168,34 @@ def test_a_run_that_cannot_be_read_fails_closed():
     assert cc.check(cc.claims("CI run 1 on d52188d: green")[0], broken)
 
 
-def test_only_added_lines_and_the_body_are_read():
-    diff = "+++ b/openspec/changes/x/notes.md\n+- CI run 1 on d52188d: green\n- CI run 2 on d52188d: green\n"
-    diff += "+++ b/README.md\n+CI run 3 on d52188d: green\n"
+def _diff(tmp_path, before: dict[str, str], after: dict[str, str]) -> str:
+    def git(*a: str) -> str:
+        return subprocess.run(["git", *a], cwd=tmp_path, check=True, capture_output=True, text=True).stdout
+
+    git("init", "-q")
+    for files in (before, after):
+        for name, text in files.items():
+            (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+            (tmp_path / name).write_text(text, encoding="utf-8")
+        git("add", "-A")
+        git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "c")
+    return git("diff", "--unified=0", "--no-color", "--no-ext-diff", "HEAD~1", "HEAD")
+
+
+def test_only_added_lines_and_the_body_are_read(tmp_path):
+    notes = "openspec/changes/x/notes.md"
+    diff = _diff(tmp_path, {notes: "- CI run 2 on d52188d: green\n", "README.md": "x\n"},
+                 {notes: "- CI run 1 on d52188d: green\n", "README.md": "CI run 3 on d52188d: green\n"})
     assert [c.run for c in cc.claims_in_diff(diff)] == [1]  # notes only, added lines only
+
+
+def test_an_added_line_that_looks_like_a_file_header_hides_no_claim(tmp_path):
+    """Row 6 of the other vendor's read of PR 11: a notes line beginning `++ ` showed as `+++ ` and was taken for
+    a file header, so it moved the reader to another file and the claims after it went unread."""
+    notes = "openspec/changes/x/notes.md"
+    added = "++ CI run 1 on d52188d: green\n++ b/README.md\n- CI run 2 on d52188d: green\n"
+    diff = _diff(tmp_path, {notes: "start\n"}, {notes: "start\n" + added})
+    assert [c.run for c in cc.claims_in_diff(diff)] == [1, 2]
 
 
 def test_a_claim_on_a_run_whose_ci_is_below_the_judges_minimum_fails(monkeypatch):

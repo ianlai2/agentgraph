@@ -80,3 +80,24 @@ def test_no_change_document_names_whose_machine_ran_something():
     ).stdout.split()
     found = [p for f in files for p in cpt.problems((ROOT / f).read_text(encoding="utf-8", errors="replace"), f)]
     assert not found, found
+
+
+def test_an_added_line_that_looks_like_a_file_header_is_still_read(tmp_path):
+    """The other vendor's whole read of PR 11, row 6: an added line that itself begins `++ ` shows in the diff
+    as `+++ `, and was taken for a file header, so private text on it escaped. Headers are now read by their
+    place in the diff (after `diff --git`, before the first hunk), and hunk lines by the hunk's counts."""
+
+    def git(*a: str) -> str:
+        return subprocess.run(["git", *a], cwd=tmp_path, check=True, capture_output=True, text=True).stdout.strip()
+
+    git("init", "-q")
+    git("config", "user.email", "t@example.com")
+    git("config", "user.name", "t")
+    (tmp_path / "a.md").write_text("-- old\n")
+    git("add", ".")
+    git("commit", "-qm", "base")
+    base = git("rev-parse", "HEAD")
+    (tmp_path / "a.md").write_text(f"++ {MAIL}\n++ b/elsewhere.txt\nadded {MAIL}\n")
+    git("commit", "-qam", "head")
+    found = cpt.check_diff(base, "HEAD", cwd=tmp_path)
+    assert [f.split(":")[:2] for f in found] == [["a.md", "1"], ["a.md", "3"]], found

@@ -50,22 +50,50 @@ def problems(text: str, where: str) -> list[str]:
     return out
 
 
+_HUNK = re.compile(r"@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+
+
+def added_lines(diff: str) -> list[tuple[str, int, str]]:
+    """(path, line of the new file, text) for each line a unified diff adds. The other vendor's whole read of
+    PR 11, row 6: a header is read only where one stands, after `diff --git` and before the first hunk, and a
+    hunk's lines by its counts, so an added line that begins `++ ` (shown `+++ `) is an added line, never a
+    header. A diff this does not read fails, rather than being passed over."""
+    out: list[tuple[str, int, str]] = []
+    path, line, old, new, header = "?", 0, 0, 0, False
+    for n, raw in enumerate(diff.splitlines(), 1):
+        if old or new:  # inside a hunk: its lines, by count
+            if raw.startswith("+") and new:
+                out.append((path, line, raw[1:]))
+                line, new = line + 1, new - 1
+            elif raw.startswith("-") and old:
+                old -= 1
+            elif raw.startswith(" ") and old and new:
+                line, old, new = line + 1, old - 1, new - 1
+            elif not raw.startswith("\\"):  # "\ No newline at end of file" belongs to the line before it
+                raise ValueError(f"diff line {n}: a hunk line this reader does not read: {raw[:80]!r}")
+        elif raw.startswith("diff --git "):
+            path, header = "?", True
+        elif header and raw.startswith("+++ "):
+            path = raw[6:] if raw.startswith("+++ b/") else raw[4:]
+        elif (m := _HUNK.match(raw)) and path != "?":  # a hunk of the file whose header was read
+            old, line, new = int(m[1] or 1), int(m[2]), int(m[3] or 1)
+            header = False
+        elif not header and not raw.startswith("\\"):
+            raise ValueError(f"diff line {n}: a line outside any file or hunk: {raw[:80]!r}")
+    if old or new:
+        raise ValueError("the diff ends inside a hunk")
+    return out
+
+
 def check_diff(base: str, head: str, cwd: Path | None = None) -> list[str]:
     """Problems in the lines the diff from `base` to `head` adds, by file and line of the new file."""
     diff = subprocess.run(
         ["git", "diff", "--unified=0", "--no-color", "--no-ext-diff", base, head],
         cwd=cwd, check=True, capture_output=True, text=True, encoding="utf-8", errors="replace",
     ).stdout  # fmt: skip
-    out, path, line = [], "?", 0
-    for raw in diff.splitlines():
-        if raw.startswith("+++ "):
-            path = raw[6:] if raw.startswith("+++ b/") else raw[4:]
-        elif raw.startswith("@@"):
-            m = re.search(r"\+(\d+)", raw)
-            line = int(m.group(1)) if m else 0
-        elif raw.startswith("+"):
-            out += [p.replace("diff:1:", f"{path}:{line}:") for p in problems(raw[1:], "diff")]
-            line += 1
+    out = []
+    for path, line, text in added_lines(diff):
+        out += [p.replace("diff:1:", f"{path}:{line}:") for p in problems(text, "diff")]
     return out
 
 

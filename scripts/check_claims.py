@@ -35,6 +35,10 @@ _spec = importlib.util.spec_from_file_location("check_report", Path(__file__).re
 assert _spec and _spec.loader
 check_report = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(check_report)
+_spec = importlib.util.spec_from_file_location("check_public_text", Path(__file__).resolve().parent / "check_public_text.py")
+assert _spec and _spec.loader
+check_public_text = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(check_public_text)
 
 CLAIM = re.compile(r"\bCI run (\d{1,20}) (?:on|at) `?([0-9a-f]{7,40})\b`?", re.I)
 GREEN = re.compile(r"\b(green|success|passed)\b", re.I)
@@ -71,12 +75,10 @@ def claims(text: str) -> list[Claim]:
 
 def claims_in_diff(diff: str) -> list[Claim]:
     """Claims in the lines a unified diff adds to a notes.md."""
-    out, path = [], ""
-    for raw in diff.splitlines():
-        if raw.startswith("+++ "):
-            path = raw[4:]
-        elif raw.startswith("+") and path.endswith("notes.md"):
-            out += claims(raw[1:])
+    out = []
+    for path, _, text in check_public_text.added_lines(diff):  # row 6: headers read by place, not by prefix
+        if path.endswith("notes.md"):
+            out += claims(text)
     return out
 
 
