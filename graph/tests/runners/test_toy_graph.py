@@ -54,7 +54,8 @@ def test_rehearsal_of_the_real_run(tmp_path, graph, outcomes, same_vendor):
     argv = [
         sys.executable, str(VERIFY), "--graph", f"tests.runners.toy_rehearsal:{graph}",
         "--workdir", str(repo), "--goal", GOAL, "--entry", "coordinator", "--allow-full",
-        "--max-calls", "8", "--timeout", "90", "--raw-dir", str(raw), "--out", str(out),
+        "--max-calls", "8", "--timeout", "90", "--stall-seconds", "1", "--retry-base", "0.01",
+        "--raw-dir", str(raw), "--out", str(out),
     ] + (["--allow-same-vendor"] if same_vendor else [])  # fmt: skip
     p = subprocess.run(argv, cwd=tmp_path, capture_output=True, text=True, timeout=150)
     assert p.returncode == 1, p.stdout + p.stderr  # never `done` until a gate is isolated

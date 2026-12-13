@@ -345,7 +345,6 @@ MUTANTS += [
         "tests/runners/test_procs.py::test_timeout_kills_the_tree",
         [(PROCS, 'kwargs["start_new_session"] = True', 'kwargs["start_new_session"] = False')],
         platform="posix",
-        waits="a grandchild left alive is seen only by waiting for it to die (wait_gone's 5 s)",
     ),
     Mutant(
         "no-job-object",
@@ -355,7 +354,6 @@ MUTANTS += [
             (PROCS, "                self.job.terminate()", "                pass"),
         ],
         platform="win32",
-        waits="a grandchild left alive is seen only by waiting for it to die (wait_gone's 5 s)",
     ),
     Mutant(
         "no-output-cap",
@@ -501,7 +499,6 @@ MUTANTS += [
         "serve-without-workers",
         "tests/cli/test_serve.py::test_serve_runs_workers_console_and_stops_cleanly",
         [(CLI, "    orc.start()\n", "")],
-        waits="a real `graph serve` process: a run nobody works is seen only by its not ending",
     ),
     Mutant(
         "serve-ignores-sigint",
@@ -664,7 +661,6 @@ MUTANTS += [
         "toy-graph-without-handoff",
         "tests/runners/test_toy_graph.py::test_rehearsal_of_the_real_run",
         [(TOY, 'ImplementerHandoff(make("implementer", "edit"), change)', 'make("implementer", "edit")')],
-        waits="a real verify-graph run in its own process, which ends only when the run goes quiet",
     ),
     # C23 graph-topology: a node's input is a precondition checked in code, never retried.
     Mutant(
@@ -758,7 +754,6 @@ MUTANTS += [
             )
         ],
         platform="posix",  # the dogfood tests skip on Windows (the gate runs through sh)
-        waits="a real verify-graph run in its own process, which ends only when the run goes quiet",
     ),
     Mutant(
         "readme-example-drops-the-result",
