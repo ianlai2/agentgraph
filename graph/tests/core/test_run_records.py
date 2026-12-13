@@ -3,6 +3,7 @@
 import os
 
 from agentgraph.core import Node, RunRecords, RunResult
+from agentgraph.core.records import RECORDS_SQL
 
 from .conftest import FnRunner, act, drive, records
 
@@ -27,6 +28,7 @@ COLUMNS = {
     "gate_result",
     "verdict",
     "correction_class",
+    "job_isolation",
 }
 
 
@@ -39,6 +41,7 @@ def test_record_has_the_d5_columns(make_orc):
         "tokens_in": 10,
         "tokens_out": 5,
         "sha": "abc",
+        "job_isolation": "a runner that is not a job claims it",  # gate isolation 3.5: only a job's counts
     }
     r = FnRunner(lambda i, c: RunResult(act(final="ok"), meta), name="claude-cli")
     orc = make_orc([Node("a", r, "", can_finish=True)])
@@ -48,6 +51,26 @@ def test_record_has_the_d5_columns(make_orc):
     assert rec["outcome"] == "ok" and rec["runner"] == "claude-cli" and rec["vendor"] == "anthropic"
     assert rec["tokens_in"] == 10 and rec["session_id"] == "S" and rec["wall_seconds"] >= 0
     assert rec["gate_result"] is None and rec["verdict"] is None and rec["correction_class"] is None
+    assert rec["job_isolation"] is None
+
+
+def test_a_records_database_from_before_job_isolation_gains_its_column(tmp_path):
+    """Gate isolation 3.5: a runs database written before the column existed still takes a job's record."""
+    import sqlite3
+
+    path = str(tmp_path / "runs.db")
+    old = sqlite3.connect(path)
+    old.executescript(RECORDS_SQL.replace(", job_isolation TEXT", ""))
+    assert "job_isolation" not in {r[1] for r in old.execute("PRAGMA table_info(run_records)")}
+    old.close()
+    rr = RunRecords(path)
+    try:
+        rr.append(run_id="r", agent="a", attempt=1, runner="job:local", outcome="ok", wall_seconds=0.0,
+                  meta={"job_isolation": "job not isolated"})  # fmt: skip
+        got = rr.db.execute("SELECT job_isolation FROM run_records").fetchone()["job_isolation"]
+    finally:
+        rr.close()
+    assert got == "job not isolated"
 
 
 def test_invalid_output_is_classified_and_retried(make_orc):

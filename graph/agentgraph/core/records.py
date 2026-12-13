@@ -30,12 +30,13 @@ CREATE TABLE IF NOT EXISTS run_records(
   runner TEXT, vendor TEXT, model TEXT, cli_version TEXT, session_id TEXT, sha TEXT,
   tokens_in INT, tokens_out INT, gpu_hours REAL, wall_seconds REAL,
   outcome TEXT NOT NULL, detail TEXT, same_vendor_override INT DEFAULT 0,
-  gate_result TEXT, verdict TEXT, correction_class TEXT);
+  gate_result TEXT, verdict TEXT, correction_class TEXT, job_isolation TEXT);
 CREATE INDEX IF NOT EXISTS ix_records_run ON run_records(run_id, id);
 """
 
 _META = (
-    "vendor", "model", "cli_version", "session_id", "sha", "tokens_in", "tokens_out", "gpu_hours", "gate_result", "verdict"
+    "vendor", "model", "cli_version", "session_id", "sha", "tokens_in", "tokens_out", "gpu_hours", "gate_result", "verdict",
+    "job_isolation",
 )  # fmt: skip
 
 
@@ -45,6 +46,9 @@ class RunRecords:
         self.clock = clock
         self.db = connect(path)
         self.db.executescript(RECORDS_SQL)
+        # gate isolation 3.5: a runs database from before the column existed gains it
+        if "job_isolation" not in {r["name"] for r in self.db.execute("PRAGMA table_info(run_records)")}:
+            self.db.execute("ALTER TABLE run_records ADD COLUMN job_isolation TEXT")
 
     def append(
         self,
@@ -64,8 +68,8 @@ class RunRecords:
         m = meta or {}
         self.db.execute(
             "INSERT INTO run_records(run_id,agent,attempt,ts,runner,vendor,model,cli_version,session_id,sha,"
-            "tokens_in,tokens_out,gpu_hours,gate_result,verdict,wall_seconds,outcome,detail,same_vendor_override)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "tokens_in,tokens_out,gpu_hours,gate_result,verdict,job_isolation,wall_seconds,outcome,detail,"
+            "same_vendor_override) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 run_id,
                 agent,

@@ -214,6 +214,22 @@ the token can steer your agents, which in live mode means spending your agent
 subscriptions' usage and letting agents edit files in their working directories. Treat the token like a password and change it if it leaks: set
 a new `MONITOR_TOKEN`, or delete `console_token` and restart.
 
+## The test gate and its isolation
+
+A verifier can run a test command (the gate) on the commit it verifies. That command is the implementer's
+code, so by default it runs as you, with a throwaway home, and needs `--allow-full`. A passing gate counts
+only as "inconclusive (gate not isolated)": the run stops and you accept or reject it (`graph accept` /
+`graph reject`).
+
+A gate counts as an isolated pass only when the identity its sandbox reports for that run is an entry in
+`ISOLATED_GATES` (`agentgraph/core/orchestrator.py`). An entry pins the backend, its version, the OS, the
+toolchain image and the backend's command line, with the probe run that proved it; none is recorded yet.
+The first backend is rootless podman (`agentgraph/runners/sandbox.py`: `VerifierHandoff(...,
+sandbox=PodmanSandbox(...))`): no network, a read-only root, no capabilities, an unprivileged user, a copy of
+the checkout without `.git` as the only writable mount, and dependencies from a cache built from the base
+branch's lockfile. `scripts/gate_probe.py` decides whether a backend isolates: it plants canaries, runs a
+hostile test command through the gate and judges from the host side. Windows gates are never isolated.
+
 ## Files
 
 | File | What |
