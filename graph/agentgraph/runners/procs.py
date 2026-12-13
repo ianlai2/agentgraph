@@ -100,6 +100,7 @@ class _WinJob:
                 ("PeakJobMemoryUsed", ctypes.c_size_t),
             ]
 
+        self._extended = EXTENDED
         info = EXTENDED()
         info.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
         ok = self.k32.SetInformationJobObject(self.handle, 9, ctypes.byref(info), ctypes.sizeof(info))
@@ -119,6 +120,15 @@ class _WinJob:
         status = ntdll.NtResumeProcess(int(proc._handle))  # type: ignore[attr-defined]
         if status != 0:
             raise OSError(f"NtResumeProcess failed: NTSTATUS {status & 0xFFFFFFFF:#x}")
+
+    def kills_on_close(self) -> bool:
+        """Whether the job, read back from Windows, kills every process in it when its last handle closes."""
+        import ctypes
+
+        out = self._extended()
+        if not self.k32.QueryInformationJobObject(self.handle, 9, ctypes.byref(out), ctypes.sizeof(out), None):
+            raise OSError(_last_error(ctypes), "QueryInformationJobObject failed")
+        return bool(out.BasicLimitInformation.LimitFlags & 0x2000)
 
     def terminate(self) -> None:
         self.k32.TerminateJobObject(self.handle, 1)
