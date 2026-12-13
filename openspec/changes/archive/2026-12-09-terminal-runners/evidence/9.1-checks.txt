@@ -1,0 +1,50 @@
+# 9.1 full verification at 4e94cac5dd38fea8e668025fce96c8386226c123 (2026-12-09T08:54:12Z)
+
+$ graph/scripts/check.sh
+╚╣╠╝◀─────┐  ╔╝╚╗║║────▶╔╝╚╗   │
+ ║║   ╔══╦══╦╩╗╔╝║║  ╔╦═╩╗╔╝╔═╦══╗
+ ║║╔══╣╔╗║╔╗║╔╣║ ║║ ╔╬╣╔╗║║ ║│║╔═╝
+╔╣╠╣║║║╚╝║╚╝║║║╚╗║╚═╝║║║║║╚╗║═╣║
+╚══╩╩╩╣╔═╩══╩╝╚═╝╚═══╩╩╝╚╩═╩╩═╩╝
+  └──▶║║                    ▲ 
+      ╚╝────────────────────┘
+
+
+---------
+Contracts
+---------
+
+Analyzed 27 files, 46 dependencies.
+-----------------------------------
+
+core is stdlib-only and knows nothing of runners, console, cli, notify or serve KEPT
+
+Contracts: 1 kept, 0 broken.
+::endgroup::
+::group::uv run pytest
+........................................................................ [ 33%]
+........................................................................ [ 67%]
+......................................................................   [100%]
+214 passed in 83.82s (0:01:23)
+::endgroup::
+::group::uv run python scripts/prove_tests.py
+killed=89 survived=0 missing=0 error=0 of 89 mutants
+::endgroup::
+all checks passed
+named mutants killed: 89
+exit=0
+
+$ uv run pytest tests/core   # core suite, run 1 of 3
+40 passed in 7.87s
+
+$ uv run pytest tests/core   # core suite, run 2 of 3
+40 passed in 7.91s
+
+$ uv run pytest tests/core   # core suite, run 3 of 3
+40 passed in 8.09s
+
+$ uv run --project graph pytest tests/repo
+60 passed in 0.22s
+
+$ openspec validate terminal-runners --strict
+Change 'terminal-runners' is valid

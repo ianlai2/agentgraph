@@ -1,0 +1,4 @@
+# The Windows leg's slowest test files (speed item 3, measured on run 48673164922): check.sh runs them in the
+# graph-slow job and leaves them out of the Windows graph job. Linux and the vendored copy run every test.
+tests/runners/test_codex_probe.py
+tests/core/test_mailbox_invariants.py

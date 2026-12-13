@@ -4,3 +4,12 @@ data/
 agentgraph.env
 .venv/
 __pycache__/
+
+# Superpowers git worktrees
+.worktrees/
+
+# Agent tool worktrees (subagents)
+.claude/worktrees/
+
+# Mutant times and Hypothesis examples kept between CI runs (speed items 1 and 2)
+.prove-cache/
