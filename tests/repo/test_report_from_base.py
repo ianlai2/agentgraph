@@ -256,7 +256,11 @@ def _run_the_workflow(tmp_path: Path, text: str) -> list[str]:
     base = _git(origin, "rev-parse", "HEAD")
     canary = tmp_path / "canary"
     for name in JUDGES:
-        (origin / "scripts" / name).write_text(f"open({str(canary)!r}, 'a').write({name!r})\n", encoding="utf-8", newline="\n")
+        # the canary's path comes from the environment: a path written into the head is public text the judges
+        # rightly refuse when the temp folder is under a home, as it is on Windows
+        (origin / "scripts" / name).write_text(
+            f"import os\nopen(os.environ['JUDGE_CANARY'], 'a').write({name!r})\n", encoding="utf-8", newline="\n"
+        )
     _git(origin, "commit", "-q", "-am", "head")
     head = _git(origin, "rev-parse", "HEAD")
     _git(origin, "update-ref", "refs/pull/1/head", head)
@@ -271,7 +275,7 @@ def _run_the_workflow(tmp_path: Path, text: str) -> list[str]:
     (shim / "python3").write_text(f'#!/bin/sh\nexec "{Path(sys.executable).as_posix()}" "$@"\n', encoding="utf-8", newline="\n")
     (shim / "python3").chmod(0o755)
     env |= {"PR_NUMBER": "1", "PR_BODY": _body(), "BASE_SHA": base, "HEAD_SHA": head,
-            "BASE_REF": "stack", "GITHUB_TOKEN": "", "PATH": f"{shim}{os.pathsep}{env['PATH']}"}
+            "BASE_REF": "stack", "GITHUB_TOKEN": "", "JUDGE_CANARY": str(canary), "PATH": f"{shim}{os.pathsep}{env['PATH']}"}
     out = []
     steps = [s for j in yaml.safe_load(text)["jobs"].values() for s in j["steps"] if "run" in s]
     if len(steps) != len(RUNS):
