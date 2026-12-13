@@ -332,6 +332,7 @@ async def serve(args, nodes: list[Node], limits: Limits) -> None:
     server = Console(path, token).serve(args.host, args.port, background=True)
     shown = os.environ.get("PUBLIC_URL") or f"http://{args.host}:{server.server_address[1]}"
     print(f"agentgraph [{mode(args)}] db={path}", flush=True)
+    print(f"workers: {orc.workers()}", flush=True)
     where = "MONITOR_TOKEN" if os.environ.get("MONITOR_TOKEN") else os.path.join(os.path.dirname(path), "console_token")
     print(f"console: {shown}   (sign in with the token in {where})", flush=True)  # never the token (hardening 3.4)
     tasks = []

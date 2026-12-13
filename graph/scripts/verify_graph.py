@@ -235,6 +235,17 @@ def main(argv: list[str] | None = None) -> int:
         "--dogfood", action="store_true", help="agentgraph's own dogfood (needs --allow-full): see `graph --help`"
     )
     ap.add_argument("--max-calls", type=int, default=40, help="call budget for the run (default 40)")
+    ap.add_argument(
+        "--stall-seconds",
+        type=float,
+        default=5.0,
+        help="seconds a run may sit with no message queued or in flight before it ends stalled (default 5)",
+    )
+    ap.add_argument(
+        "--retry-base",
+        type=float,
+        help="seconds before a failed call's first retry, doubling after (default: 0.01 scripted, else 2)",
+    )
     ap.add_argument("--raw-dir", help="keep each CLI invocation's raw stdout (redacted) here, for fixtures")
     ap.add_argument("--keep", action="store_true", help="keep the temporary mailbox and print its path")
     ap.add_argument("--out", required=True, help="evidence JSON path")
@@ -252,13 +263,14 @@ def main(argv: list[str] | None = None) -> int:
         os.environ["AGENTGRAPH_RAW_DIR"] = os.path.abspath(args.raw_dir)
     limits = Limits(
         max_calls=args.max_calls,
+        stall_seconds=args.stall_seconds,
         allow_same_vendor=args.allow_same_vendor,
         allow_full=args.allow_full,
         allow_unprobed=args.allow_unprobed,
         dogfood=args.dogfood,
         lease_seconds=5 if scripted else 300,
         poll_seconds=0.05 if scripted else 1.0,
-        retry_base=0.01 if scripted else 2.0,
+        retry_base=args.retry_base if args.retry_base is not None else 0.01 if scripted else 2.0,
     )
     check_graph(nodes, limits)
     if args.allow_unprobed:
