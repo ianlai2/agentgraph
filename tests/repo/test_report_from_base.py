@@ -39,6 +39,20 @@ RUNS = frozenset(
         'python3 scripts/check_claims.py --base "$BASE_SHA" --head "$HEAD_SHA"',
     }
 )
+# Row 3: what a step runs under, at every level, is on a list too. The workflow, the job and each step may set
+# only these keys; each env names one event field, exactly; no shell, working directory, defaults or container.
+WORKFLOW_KEYS = {"name", "on", "concurrency", "permissions", "jobs"}
+JOB_KEYS = {"runs-on": "ubuntu-latest", "timeout-minutes": 5, "permissions": None, "steps": None}
+STEP_KEYS = {"name", "uses", "with", "env", "if", "run"}
+ENV = {
+    "PR_NUMBER": "${{ github.event.pull_request.number }}",
+    "PR_BODY": "${{ github.event.pull_request.body }}",
+    "HEAD_SHA": "${{ github.event.pull_request.head.sha }}",
+    "BASE_SHA": "${{ github.event.pull_request.base.sha }}",
+    "BASE_REF": "${{ github.event.pull_request.base.ref }}",
+    "GITHUB_TOKEN": "${{ github.token }}",
+}
+IFS = {None, "${{ !cancelled() }}"}
 CHECKOUT = "actions/checkout@v4"
 CHECKOUT_KEYS = {"fetch-depth", "persist-credentials"}
 
@@ -59,7 +73,25 @@ def problems(text: str) -> list[str]:
         out.append(f"the trigger must be pull_request_target alone, not {on!r}")
     if any(re.search(r"\bsecrets\s*[.\[]", line.split("#", 1)[0]) for line in text.splitlines()):
         out.append("the workflow names a secret")
+    if set(wf) - {True} - WORKFLOW_KEYS:
+        out.append(f"the workflow sets {sorted(map(str, set(wf) - {True} - WORKFLOW_KEYS))}, which can change how a step runs")
     jobs = wf.get("jobs") or {}
+    if not jobs or not all(isinstance(j, dict) and j.get("steps") for j in jobs.values()):
+        out.append(f"the guard saw no job, or a job with no step, so it checked nothing: {list(jobs)}")  # row 8
+    runs = [str(s["run"]).strip() for j in jobs.values() for s in j.get("steps") or [] if "run" in s]
+    if sorted(runs) != sorted(RUNS):
+        out.append("the commands are not exactly the listed ones, each once")
+    for name, job in jobs.items():
+        if set(job) - set(JOB_KEYS) or any(k in job and job[k] != v for k, v in JOB_KEYS.items() if v is not None):
+            out.append(f"{name}: job keys {sorted(job)} beyond, or other than, {JOB_KEYS}")
+        for s in job.get("steps") or []:
+            if set(s) - STEP_KEYS:
+                out.append(f"{name}: a step sets {sorted(set(s) - STEP_KEYS)}, which can change how it runs")
+            if s.get("if") not in IFS:
+                out.append(f"{name}: a step condition not on the list: {s.get('if')!r}")
+            env = s.get("env") or {}
+            if not isinstance(env, dict) or any(ENV.get(k) != v for k, v in env.items()):
+                out.append(f"{name}: an env that is not one of the listed event fields, exactly: {env!r}")
     for scope, perms in [("workflow", wf.get("permissions"))] + [(n, j.get("permissions")) for n, j in jobs.items()]:
         if not isinstance(perms, dict) or any(v not in ("read", "none") for v in perms.values()):
             out.append(f"{scope}'s permissions must each be read or none: {perms!r}")
@@ -127,11 +159,39 @@ MUTANTS = {
 }
 
 
+STEP = "      - name: check the report against its CI run\n        env:\n"
+MUTANTS |= {  # the other vendor's whole read of PR 11, row 3: what a step runs under, at every level
+    "an env for the workflow": ("jobs:\n", "env:\n  BASH_ENV: scripts/check_report.py\njobs:\n"),
+    "an env for the job": ("    timeout-minutes: 5\n", "    timeout-minutes: 5\n    env:\n      BASH_ENV: x\n"),
+    "an env for a step": (STEP, STEP + "          BASH_ENV: ${{ github.workspace }}/scripts/check_report.py\n"),
+    "an env value from elsewhere": (
+        "          PR_NUMBER: ${{ github.event.pull_request.number }}\n", "          PR_NUMBER: ${{ github.head_ref }}\n"
+    ),
+    "defaults for the workflow": ("jobs:\n", "defaults:\n  run:\n    shell: sh\njobs:\n"),
+    "defaults for the job": ("    timeout-minutes: 5\n", "    timeout-minutes: 5\n    defaults:\n      run:\n        working-directory: x\n"),
+    "a shell for a step": (STEP, STEP.replace("        env:\n", "        shell: python {0}\n        env:\n")),
+    "a working directory for a step": (STEP, STEP.replace("        env:\n", "        working-directory: head\n        env:\n")),
+    "a step that may fail": (STEP, STEP.replace("        env:\n", "        continue-on-error: true\n        env:\n")),
+    "a condition on the first check": (STEP, STEP.replace("        env:\n", "        if: false\n        env:\n")),
+    "another runner": ("    runs-on: ubuntu-latest\n", "    runs-on: self-hosted\n"),
+    "a container": ("    timeout-minutes: 5\n", "    timeout-minutes: 5\n    container: python:3\n"),
+    # row 8: a guard that saw nothing passed it
+    "no job at all": (TEXT[TEXT.index("jobs:\n"):], "jobs: {}\n"),
+    "a job with no step": (TEXT[TEXT.index("    steps:\n"):], "    steps: []\n"),
+    "a command dropped": ("        run: python3 scripts/check_claims.py --base \"$BASE_SHA\" --head \"$HEAD_SHA\"\n", "        run: true\n"),
+}
+
+
 @pytest.mark.parametrize("name", sorted(MUTANTS))
-def test_each_rule_of_the_guard_fails_on_its_mutant(name):
+def test_each_rule_of_the_guard_fails_on_its_mutant(name, monkeypatch):
+    """Item 35: the target, the guard's own test, passes on report.yml unchanged and fails by its assertion on
+    the mutant workflow, run as it is (not its diagnostics read)."""
     old, new = MUTANTS[name]
     assert TEXT.count(old) == 1, f"{name}: its anchor is not in report.yml exactly once"
-    assert problems(TEXT.replace(old, new)), f"{name}: the guard passed it"
+    test_the_report_workflow_judges_from_the_base_with_read_access_only()
+    monkeypatch.setattr(sys.modules[__name__], "TEXT", TEXT.replace(old, new))
+    with pytest.raises(AssertionError):
+        test_the_report_workflow_judges_from_the_base_with_read_access_only()
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -141,12 +201,38 @@ def _git(cwd: Path, *args: str) -> str:
     return subprocess.run(["git", *args], cwd=cwd, env=env, capture_output=True, text=True, check=True).stdout.strip()
 
 
-@pytest.mark.skipif(shutil.which("git") is None or shutil.which("bash") is None, reason="needs git and bash")
-def test_the_workflows_commands_never_run_the_heads_code(tmp_path):
+def _body() -> str:
+    """A body every judge passes: each checklist item answered, a retro, every metric, and each judging script
+    the head changes named under its heading."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("check_pr_body", ROOT / "scripts" / "check_pr_body.py")
+    assert spec and spec.loader
+    cpb = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cpb)
+    items = "\n".join(f"- {item} | Answer: n/a | Evidence: a scratch run" for item in cpb.items())
+    metrics = "\n".join(f"- {m}: 0" for m in cpb.METRICS)
+    judges = "\n".join(f"- `scripts/{name}`: replaced by a canary" for name in JUDGES)
+    return (f"Ready to merge: no\n\n## Retro\n\nA scratch run.\n\n## Per-phase metrics\n\n{metrics}\n\n"
+            f"## {cpb.JUDGES_HEADING}\n\n{judges}\n\n## Checklist\n\n{items}\n")
+
+
+# Row 4: what each command must say when it ran, and ran well, in the scratch run
+SAID = {
+    "git fetch": "refs/pull/1/head",
+    "check_report.py": "report: ok",
+    "check_pr_body.py": "pr body: ok",
+    "check_public_text.py": "public text: ok",
+    "check_claims.py": "claims: 0 checked, 0 problem(s)",
+}
+
+
+def _run_the_workflow(tmp_path: Path, text: str) -> list[str]:
     """The default branch holds the real judging scripts. The PR is stacked: its base is another branch, and its
     head replaces each script with one that writes a canary. Every command of the workflow runs, as its step
-    would, in a clone of the default branch whose origin holds the head as `refs/pull/1/head`. No canary is
-    written, HEAD is still the default branch, and the PR's base and head are both there as commits."""
+    would, in a clone of the default branch whose origin holds the head as `refs/pull/1/head`. What went wrong:
+    a command that failed or did not say what it says when it ran well (the other vendor's read of PR 11, row
+    4), a canary written, HEAD moved off the default branch, or the PR's base or head not there as commits."""
     origin = tmp_path / "origin"
     (origin / "scripts").mkdir(parents=True)
     _git(origin, "init", "-q", "-b", "main")
@@ -172,13 +258,39 @@ def test_the_workflows_commands_never_run_the_heads_code(tmp_path):
     work = tmp_path / "work"
     _git(tmp_path, "clone", "-q", str(origin), str(work))
     env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "GITHUB_"))}
-    env |= {"PR_NUMBER": "1", "PR_BODY": "Ready to merge: no\n", "BASE_SHA": base, "HEAD_SHA": head,
+    env |= {"PR_NUMBER": "1", "PR_BODY": _body(), "BASE_SHA": base, "HEAD_SHA": head,
             "BASE_REF": "stack", "GITHUB_TOKEN": "", "PATH": f"{Path(sys.executable).parent}{os.pathsep}{env['PATH']}"}
-    steps = [s for j in yaml.safe_load(TEXT)["jobs"].values() for s in j["steps"] if "run" in s]
-    assert len(steps) == len(RUNS), "every command of the workflow runs here"
+    out = []
+    steps = [s for j in yaml.safe_load(text)["jobs"].values() for s in j["steps"] if "run" in s]
+    if len(steps) != len(RUNS):
+        out.append(f"{len(steps)} commands, not the {len(RUNS)} listed")
     for s in steps:
-        subprocess.run(["bash", "-c", s["run"]], cwd=work, env=env, capture_output=True, text=True, timeout=60)
-    assert not canary.exists(), f"the head's code ran: {canary.read_text()}"
-    assert _git(work, "rev-parse", "HEAD") == main, "the checkout moved off the default branch"
-    assert _git(work, "cat-file", "-t", base) == "commit", "the stacked PR's base is there to diff against"
-    assert _git(work, "cat-file", "-t", head) == "commit", "the head was fetched as git data"
+        r = subprocess.run(["bash", "-c", str(s["run"])], cwd=work, env=env, capture_output=True, text=True, timeout=60)
+        said = next((v for k, v in SAID.items() if k in str(s["run"])), None)
+        if r.returncode != 0 or said is None or said not in r.stdout + r.stderr:
+            out.append(f"{s['run']!r} exited {r.returncode} without saying {said!r}: {(r.stdout + r.stderr)[-300:]}")
+    if canary.exists():
+        out.append(f"the head's code ran: {canary.read_text()}")
+    if _git(work, "rev-parse", "HEAD") != main:
+        out.append("the checkout moved off the default branch")
+    for sha in (base, head):
+        if subprocess.run(["git", "-C", str(work), "cat-file", "-t", sha], capture_output=True, text=True).stdout.strip() != "commit":
+            out.append(f"{sha[:12]} is not there to diff against")
+    return out
+
+
+def test_the_workflows_commands_never_run_the_heads_code(tmp_path):
+    """Every judge ran and said it passed, from the default branch's scripts; none of the head's ran. Needs git
+    and bash, which CI has; without them this fails rather than skips (row 4: it was allowed to skip)."""
+    assert _run_the_workflow(tmp_path, TEXT) == []
+
+
+def test_the_execution_proof_fails_when_a_judge_runs_the_heads_script(tmp_path):
+    """Row 4's control: a workflow whose report check runs the head's copy of the script writes the canary, and
+    the proof says so; so does one whose judge never runs at all."""
+    head_run = TEXT.replace(
+        "run: python3 scripts/check_report.py --online", "run: git show FETCH_HEAD:scripts/check_report.py | python3 -"
+    )
+    assert any("the head's code ran" in p for p in _run_the_workflow(tmp_path / "a", head_run))
+    no_judge = TEXT.replace("run: python3 scripts/check_report.py --online", "run: true")
+    assert any("without saying" in p for p in _run_the_workflow(tmp_path / "b", no_judge))
