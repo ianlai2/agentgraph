@@ -296,6 +296,8 @@ def test_a_cancelled_probe_stops_its_whole_tree_and_is_never_clean(tmp_path, mon
 
     def tree(argv, **kw):
         seen.update(kw, argv=argv)
+        if kw.get("cancelled") is not started:  # seen as the probe starts, not waited out
+            raise AssertionError("the probe was handed a cancel that is not the run's")
         return procs.run_tree([sys.executable, str(FAKES / "spawner.py"), str(pidfile)], **kw)
 
     def started() -> bool:  # the run is cancelled once the probe's grandchild exists
@@ -306,6 +308,7 @@ def test_a_cancelled_probe_stops_its_whole_tree_and_is_never_clean(tmp_path, mon
     root = tmp_path / "root"
     root.mkdir()
     verdict = gp.run(HostSandbox(), root, started)
+    assert seen["cancelled"] is started, "the probe was handed a cancel that is not the run's"
     assert seen["argv"][:4] == [sys.executable, "-I", "-m", gp.MODULE] and seen["cwd"] == str(root)
     assert (verdict.result, verdict.why) == ("inconclusive", ["the probe was cancelled"]), verdict
     assert wait_gone(int(pidfile.read_text().split()[0])), "the probe's grandchild survived the cancel"
