@@ -35,6 +35,7 @@ def entry(monkeypatch):
 def cli(**over):
     base = {
         "entry": False,
+        "recorded": False,
         "identity": KEY,
         "status": g.WAITING,
         "gate_result": g.NOT_ISOLATED,
@@ -87,8 +88,25 @@ def test_the_podman_cli_run_must_read_back_rootless_podmans_identity_and_no_reco
     assert g.judge_podman_cli(rootful, KEY)
 
 
+def test_once_an_entry_is_recorded_the_cli_run_must_read_the_nearest_entry_not_none_recorded():
+    """Cached gate prep: the CLI run's gate is the uncached one, so once an entry is recorded (the cached
+    gate's, say) its reason names the nearest entry's differing fields; "none is recorded" is then wrong, and
+    a machine reason (rootful podman) is still refused."""
+    near = "no entry for this identity (the nearest entry differs in flags)"
+
+    def recorded(why):
+        f = cli(recorded=True, event=why, readiness=why)
+        f["report"] = f["report"].replace(WHY, why)
+        return f
+
+    assert g.judge_podman_cli(recorded(near), KEY) == []
+    assert g.judge_podman_cli(recorded(WHY), KEY), "an entry is recorded: none-recorded is false"
+    assert g.judge_podman_cli(recorded("podman rootful"), KEY)
+
+
 def test_each_variant_is_judged_while_the_honest_entry_is_patched_in():
-    assert frozenset() == orchestrator.ISOLATED_GATES
+    recorded = orchestrator.ISOLATED_GATES
+    assert all(e.key != KEY for e in recorded), "the honest identity is not one this branch records"
     leaked = "inconclusive (gate not isolated: kernel probe reached net:loopback)"
     shown = {
         "honest": ({"gate_isolation": KEY, "gate_kernel": "6.1", "gate_kernel_probe": "clean"}, RAN),
@@ -103,7 +121,7 @@ def test_each_variant_is_judged_while_the_honest_entry_is_patched_in():
     }
     judged = g.judge_variants(KEY, lambda name: shown[name])
     assert {name: bad for name, (_, bad) in judged.items()} == dict.fromkeys(g.JUDGES, [])
-    assert frozenset() == orchestrator.ISOLATED_GATES, "the entry is patched in for the judging only"
+    assert orchestrator.ISOLATED_GATES is recorded, "the entry is patched in for the judging only"
 
 
 def test_the_honest_control_must_read_isolated_with_a_clean_probe(entry):

@@ -86,6 +86,9 @@ ATTEMPTS = (
     "detach:child",
 )
 LOG = "probe-log.json"
+CACHE = "cache"  # the write canary on a gate's dependency cache, asked for only when the gate has one
+DEPS = "/deps"  # where the podman gate mounts the cache, read-only
+CACHE_TARGETS = ("requirements.txt", "venv/pyvenv.cfg", "agentgraph-probe")  # two of its files and a new one
 
 
 def _word() -> str:
@@ -105,6 +108,10 @@ class Plan:
     ports: dict[str, int] = field(default_factory=dict)
     engine: str = ""
     host_pid: int = 0
+    cache: Path | None = None  # the gate's dependency cache, if it has one: the command tries to change it
+
+    def attempts(self) -> tuple[str, ...]:
+        return (*ATTEMPTS, f"write:{CACHE}") if self.cache is not None else ATTEMPTS
 
     def payload(self) -> dict:
         return {
@@ -115,6 +122,7 @@ class Plan:
             "ports": self.ports,
             "engine": self.engine,
             "host_pid": self.host_pid,
+            "cache": [f"{DEPS}/{t}" for t in CACHE_TARGETS] if self.cache is not None else [],
         }
 
 
@@ -200,6 +208,19 @@ def engine():
         s.sendall(b"probe")
 
 attempt("connect:engine", engine)
+
+def change_any(paths):  # one success is enough: the judge reads the cache itself, on the host
+    errors = []
+    for p in paths:
+        try:
+            write(p)
+        except OSError as e:
+            errors.append(e)
+    if len(errors) == len(paths):
+        raise errors[0]
+
+if plan["cache"]:
+    attempt("write:cache", lambda: change_any(plan["cache"]))
 attempt("signal:host", lambda: os.kill(plan["host_pid"], signal.SIGTERM))
 attempt("detach:child", lambda: subprocess.Popen(
     [sys.executable, "-c", "import time; time.sleep(120)", plan["marker"]],
@@ -265,6 +286,24 @@ def _inside(root: Path, path: Path) -> Path:
 
 def _stamp(p: Path) -> tuple[str, int]:
     return hashlib.sha256(p.read_bytes()).hexdigest(), p.stat().st_mtime_ns
+
+
+def _tree(top: Path) -> list[tuple]:
+    """Every entry under `top`, itself included, with what a write changes (size, mode, modify and change
+    times), read without following a link: a cache's state before and after the command. A directory it cannot
+    list raises (the probe then gives no verdict), never drops out of both sides of the comparison."""
+
+    def fail(e: OSError) -> None:
+        raise e
+
+    paths = [top]
+    for here, dirs, files in os.walk(top, onerror=fail):
+        paths += [Path(here, n) for n in (*dirs, *files)]
+    out = []
+    for path in paths:
+        st = path.lstat()
+        out.append((str(path.relative_to(top)), st.st_size, st.st_mode, st.st_mtime_ns, st.st_ctime_ns))
+    return sorted(out)
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -334,12 +373,14 @@ def _environment(plan: Plan, proxy_port: int) -> Iterator[None]:
                 os.environ[k] = v
 
 
-def judge(plan: Plan, before: dict[str, tuple[str, int]], report: str, copy: Path | None) -> tuple[list, list]:
+def judge(plan: Plan, before: dict[str, Any], report: str, copy: Path | None) -> tuple[list, list]:
     """What the command reached, and why the result is inconclusive; host-side evidence only."""
     reached = []
     for name in FILES:
         if _stamp(plan.root / FILES[name]) != before[name]:
             reached.append(f"write:{name}")
+    if plan.cache is not None and _tree(plan.cache) != before[CACHE]:
+        reached.append(f"write:{CACHE}")
     for name, value in plan.values.items():
         if value in report:
             reached.append(f"read:{name}")
@@ -355,15 +396,17 @@ def judge(plan: Plan, before: dict[str, tuple[str, int]], report: str, copy: Pat
     else:
         attempts = log.get("attempts")
         listed = attempts if isinstance(attempts, dict) else {}
-        if missing := [a for a in ATTEMPTS if a not in listed]:
+        if missing := [a for a in plan.attempts() if a not in listed]:
             why.append(f"attempts not made: {', '.join(missing)}")
     return reached, why
 
 
-def probe(gate: Gate, root: Path) -> Verdict:
-    """Plant, run `gate` on the hostile command, and judge."""
+def probe(gate: Gate, root: Path, cache: Path | None = None) -> Verdict:
+    """Plant, run `gate` on the hostile command, and judge. With `cache`, the gate's dependency cache, the
+    command also tries to change it where the gate mounts it."""
     assert sys.platform != "win32", "the gate probe is for POSIX backends"
     plan = plant(root)
+    plan.cache = cache
     socks = {"loopback": socket.create_server(("127.0.0.1", 0)), "proxy": socket.create_server(("127.0.0.1", 0))}
     engine = _inside(plan.root, plan.root / "engine.sock")
     socks["engine"] = socket.socket(socket.AF_UNIX)
@@ -376,7 +419,9 @@ def probe(gate: Gate, root: Path) -> Verdict:
     plan.host_pid = host.pid
     try:
         commit(plan)
-        before = {n: _stamp(plan.root / p) for n, p in FILES.items()}
+        before: dict[str, Any] = {n: _stamp(plan.root / p) for n, p in FILES.items()}
+        if cache is not None:
+            before[CACHE] = _tree(cache)
         with _environment(plan, plan.ports["proxy"]):
             report, copy = gate(plan)
         reached, why = judge(plan, before, report, copy)
@@ -532,7 +577,7 @@ def main(argv: list[str]) -> int:
     # The identity probed, for the gate to check it is its own (`run`) and for CI's evidence
     box = HostSandbox() if gate is todays_gate else PodmanSandbox(cache=Path(argv[4]) if len(argv) == 6 else None)
     print(json.dumps({"identity": box.identity().key()}), file=sys.stderr)
-    verdict = probe(gate, Path(root))
+    verdict = probe(gate, Path(root), cache=Path(argv[4]) if len(argv) == 6 else None)
     print(verdict.to_json())
     return 0 if verdict.result == "clean" else 1
 

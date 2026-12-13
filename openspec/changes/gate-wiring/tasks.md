@@ -29,3 +29,11 @@ Nothing here starts before the proposal is reviewed by steering and approved by 
 - [x] 4.1 A required CI job runs one gate through `graph start --gate-backend podman` on the hosted runner, and reads back the identity, the probe result, the gate artifact's reason and the test command's result. Its failing variants (a leaking flag, which changes the identity; an entry patched in-process, by a pytest on the runner, over a leaking sandbox, which the probe catches) must each read "not isolated", and the job fails otherwise.
 - [x] 4.2 AGENTS.md rows, the features map, the README's gate section, and "Getting an isolated gate" for a vendoring project (D4), with the reasons it reports when it cannot.
 - [x] 4.3 The re-vendor migration note gains `GateChoice` (with `interpreter()`), `gate_facts` (with the run's `cancelled`), the `gate` parameter and the new reasons, each with the line the template changes. It also lists the three places in `graph/agentgraph` where verifier text or verdict-combining code sits, for the owner's rule (the verifier judges the change only; isolation is the gate's to report and never a ground to fail): `runners/handoff.py`'s note to the verifier (`JUDGE_THE_CHANGE_ONLY`), `core/orchestrator.py`'s gate constants, `PASSABLE`, `_latest_gate` and `_await_acceptance` (a pass on a gate not isolated becomes a human question, never a fail), and the bundled toy prompt (`examples/toy_ml_graph.py`, which the dogfood graph reuses).
+
+## 5. Cached gate prep (for the cached entry's own PR)
+
+- [x] 5.1 The package probe's write canary on the cache: the hostile command tries to change the cache at `/deps`, and the host-side judge reads any change to its tree as `write:cache`; proven on a stand-in whose mount is writable.
+- [x] 5.2 gate-probe's cached step builds the cache with `graph gate-cache build` from a lockfile at a commit, keeps the probe's stderr, and prints the cached identity and the kernel release.
+- [x] 5.3 D6 corrected, and every line of it names the test and mutant that carry it, checked by `tests/repo/test_design_claims.py`.
+- [x] 5.4 `gate-e2e`'s pin reads whether an entry is recorded, so an entry does not break it.
+

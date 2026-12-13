@@ -152,13 +152,16 @@ def test_an_explicit_podman_choice_with_a_graph_that_takes_no_gate_is_refused(tm
 @pytest.mark.skipif(sys.platform == "win32", reason="the scripted podman is a POSIX shell script")
 def test_the_dry_run_and_gate_status_say_why_each_gate_is_not_isolated_and_start_no_container(tmp_path):
     """Gate wiring 3.2: `--dry-run start` gives each verifier's gate readiness (text and `--json`), and
-    `graph gate-status` this machine's; neither starts a container (the scripted podman logs every call)."""
+    `graph gate-status` this machine's; neither starts a container (the scripted podman logs every call). The
+    CLI runs in a child, with the entries this branch records: with none, the reason is that none is recorded;
+    with any (the scripted podman's identity is never one), it names the nearest entry's differing fields."""
+    from agentgraph.core.orchestrator import ISOLATED_GATES
+
     log = _fake_podman(tmp_path)
     env = {"PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}"}
     db = tmp_path / "m.db"
     toy = ("--graph", "tests.cli.graphs:verified_graph", "--goal", "g", "--entry", "coordinator")
     flags = ("--allow-full", "--allow-same-vendor")
-    none = "no entry for this identity: none is recorded"
 
     def dry(*extra, as_json=False) -> Any:
         p = graph_cli("--dry-run", "start", *toy, *flags, *extra, *(("--json",) if as_json else ()), db=db, env=env)
@@ -166,6 +169,12 @@ def test_the_dry_run_and_gate_status_say_why_each_gate_is_not_isolated_and_start
         return json.loads(p.stdout) if as_json else p.stdout
 
     assert "  verifier: " in dry() and "    gate: not isolated (host sandbox)\n" in dry(), dry()
+    none = dry("--gate-backend", "podman", as_json=True)["agents"]
+    (none,) = [a["gate"]["reason"] for a in none if a["agent"] == "verifier"]
+    if ISOLATED_GATES:
+        assert none.startswith("no entry for this identity (the nearest entry differs in "), none
+    else:
+        assert none == "no entry for this identity: none is recorded", none
     text = dry("--gate-backend", "podman")
     assert f"    gate: not isolated ({none})\n" in text, text
     assert text.count("    gate:") == 1, text  # only the verifier runs a gate
