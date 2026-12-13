@@ -579,3 +579,12 @@ def test_the_minimum_is_this_branchs_whole_ci_and_the_job_list_holds_it(tmp_path
     weak = _commit(tmp_path, _WEAKER["one echo step in place of the CI"])
     with pytest.raises(check_report.WorkflowError, match="minimum"):
         check_report.jobs_at(weak, repo=str(tmp_path))
+
+
+def test_a_verdict_hidden_in_a_comment_does_not_count():
+    """Row 7's class, swept into the report check: a verdict inside an HTML comment is not the one a reader
+    sees, so it neither counts nor overrides the visible one."""
+    assert check_report.ready("Ready to merge: yes\n<!--\nReady to merge: no\n-->\n")
+    assert not check_report.ready("Ready to merge: no\n<!-- Ready to merge: yes -->\n")
+    assert check_report.problems("<!-- Ready to merge: no -->\n") != []
+    assert check_report.problems("<!-- Ready to merge: no\n") != []

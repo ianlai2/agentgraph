@@ -170,3 +170,13 @@ def test_an_empty_or_unreadable_template_fails_every_body(tmp_path):
         found = cpb.problems(_body(), template)
         assert any("template" in p and "34" in p for p in found), (text, found)
     assert not [p for p in cpb.problems(_body()) if "template" in p]  # the real template reads whole
+
+
+def test_checklist_answers_hidden_in_a_comment_do_not_count():
+    """The other vendor's whole read of PR 11, row 7: the checklist was read before HTML comments were removed,
+    so answers inside `<!-- -->`, which no reader sees, passed. A comment left open hides the rest."""
+    body = _body()
+    i = body.index("## Checklist")
+    assert cpb.problems(body) == []
+    assert cpb.problems(body[:i] + "<!--\n" + body[i:] + "\n-->\n")
+    assert cpb.problems(body[:i] + "<!--\n" + body[i:])

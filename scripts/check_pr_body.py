@@ -65,6 +65,7 @@ def problems(
     body: str, template: Path = TEMPLATE, log_changed: bool = False, judges_changed: list[str] | None = None
 ) -> list[str]:
     out = []
+    body = re.sub(r"<!--.*?(?:-->|\Z)", "", body, flags=re.S)  # row 7: what no reader sees answers nothing
     lines = [line.strip() for line in body.splitlines()]
     checklist = items(template)
     if len(checklist) < PINNED_ITEMS:  # codex's whole-PR read of PR 5, row 3.6: no items read is no check

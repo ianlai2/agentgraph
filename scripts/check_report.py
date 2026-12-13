@@ -336,6 +336,7 @@ def problems(
     need: Need | None = None,
 ) -> list[str]:
     """Why `body` may not say it is ready to merge; empty if it may, or if its verdict is no."""
+    body = visible(body)
     if not VERDICT.search(body):
         return ["the report has no 'Ready to merge: yes' or 'Ready to merge: no' line"]
     if not ready(body):
@@ -397,14 +398,20 @@ def ran(job: dict, need: tuple[str, ...]) -> bool:
     return job.get("conclusion") == "success" and bool(need) and all(steps.get(n) == "success" for n in need)
 
 
+def visible(body: str) -> str:
+    """The body as a reader sees it: HTML comments removed, and one left open hiding the rest (the other
+    vendor's read of PR 11, row 7, swept here: a hidden verdict neither counts nor overrides the shown one)."""
+    return re.sub(r"<!--.*?(?:-->|\Z)", "", body, flags=re.S)
+
+
 def ready(body: str) -> bool:
     """Whether the last verdict line says yes."""
-    verdicts = VERDICT.findall(body)
+    verdicts = VERDICT.findall(visible(body))
     return bool(verdicts) and verdicts[-1].lower() == "yes"
 
 
 def cited_runs(body: str) -> list[str]:
-    return sorted(set(RUN.findall(body)))
+    return sorted(set(RUN.findall(visible(body))))
 
 
 def base_problem(repo: str, head: str, base: str | None, token: str, run: dict | None = None) -> str | None:
