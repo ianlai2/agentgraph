@@ -212,9 +212,8 @@ def test_a_claim_on_a_run_whose_ci_is_below_the_judges_minimum_fails(monkeypatch
 def test_no_repo_test_reads_a_commit_outside_this_branch():
     """Row 5 of the other vendor's read of PR 11: the claims tests read CI from d52188d, a commit of the runner
     stack that is not in this branch's history; CI found it only because its full-depth checkout fetches every
-    branch. Each full commit id the repo tests and the judges name is now either in this branch's history or
-    not in this repository at all (data, such as a claim's id or another repository's pin), never read from a
-    branch this one does not contain."""
+    branch. Each full commit id the repo tests and the judges write is now in this branch's history or is on
+    the list of ids that are data, never read from git here, so the check does not depend on what was fetched."""
     git = ["git", "-C", str(ROOT)]
     named = {
         sha
@@ -222,7 +221,11 @@ def test_no_repo_test_reads_a_commit_outside_this_branch():
         for sha in re.findall(r"\b[0-9a-f]{40}\b", f.read_text(encoding="utf-8"))
     }
     assert named, "the control: the tests name full commit ids"
-    for sha in sorted(named):
-        here = subprocess.run([*git, "cat-file", "-e", f"{sha}^{{commit}}"], capture_output=True).returncode == 0
+    for sha in sorted(named - DATA_IDS):
         ours = subprocess.run([*git, "merge-base", "--is-ancestor", sha, "HEAD"], capture_output=True).returncode == 0
-        assert ours or not here, f"{sha[:12]} is in this repository but not in this branch's history"
+        assert ours, f"{sha[:12]} is not in this branch's history, nor on the list of ids that are data"
+
+
+DATA_IDS = frozenset(
+    {"8cbd90df365d48940f6facb5ca669b4d3dd2bc3b"}  # agentic-starter's pinned checklist: another repository's commit
+)
