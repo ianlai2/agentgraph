@@ -322,8 +322,8 @@ def test_the_required_jobs_are_ci_ymls_at_the_runs_commit(tmp_path):
     before = _commit(tmp_path, head)
     after = _commit(tmp_path, head + job.format("slow"))
     (tmp_path / CI).write_text(head, encoding="utf-8")  # the working tree has dropped it again
-    assert check_report.jobs_at(before, repo=str(tmp_path)) == {"a": ("a checks",)}
-    assert check_report.jobs_at(after, repo=str(tmp_path)) == {"a": ("a checks",), "slow": ("slow checks",)}
+    assert check_report.jobs_at(before, repo=str(tmp_path), minimum={}) == {"a": ("a checks",)}
+    assert check_report.jobs_at(after, repo=str(tmp_path), minimum={}) == {"a": ("a checks",), "slow": ("slow checks",)}
     unchecked = "jobs:\n  changes:\n    steps:\n      - run: x\n  a:\n    steps:\n      - uses: actions/checkout@v4\n" + job.format("b")
     with pytest.raises(check_report.WorkflowError, match="no named checking step"):  # nothing shows it checked
         check_report.required_jobs(unchecked)
@@ -335,9 +335,9 @@ def test_the_required_jobs_are_ci_ymls_at_the_runs_commit(tmp_path):
     body = "Full CI: run 123, green.\n\nReady to merge: yes."
     run = {"head_sha": HEAD, "conclusion": "success", "path": CI, "run_attempt": 1}
     a = [{"name": "a", "conclusion": "success", "steps": [{"name": "a checks", "conclusion": "success"}]}]
-    need = check_report.jobs_at(after, repo=str(tmp_path))
+    need = check_report.jobs_at(after, repo=str(tmp_path), minimum={})
     assert "slow" in " ".join(problems(body, run, a, HEAD, need=need))  # the shard left out
-    assert problems(body, run, a, HEAD, need=check_report.jobs_at(before, repo=str(tmp_path))) == []
+    assert problems(body, run, a, HEAD, need=check_report.jobs_at(before, repo=str(tmp_path), minimum={})) == []
     assert "could not be read" in " ".join(problems(body, run, a, HEAD, need=None))
 
 CI_TEXT = SAMPLE.read_text(encoding="utf-8")
@@ -509,3 +509,73 @@ def test_a_report_with_no_verdict_line_is_refused():
     assert problems("Full CI: run 123, all green.")
     assert problems("") and problems("ready to merge soon")
     assert problems("Ready to merge: no, Windows has not run.") == []
+
+
+_JOB = "jobs:\n  a:\n    runs-on: x\n"
+_UNREAD = {
+    "a step list at indent 8": _JOB + "    steps:\n        - name: s\n          run: echo\n",
+    "a flow step at indent 8": _JOB + "    steps:\n        - {name: security, run: x, if: false}\n",
+    "a deeper line under a key with a value": _JOB
+    + "    steps:\n      - name: ok\n        run: echo\n        if: always()\n          extra: x\n",
+    "a step list in flow form": _JOB + "    steps: [{name: s, run: x}]\n",
+    "a job id twice": _JOB + "    steps:\n      - name: s\n        run: echo\n  a:\n    runs-on: y\n",
+    "a job key twice": _JOB + "    steps:\n      - name: s\n        run: echo\n    steps:\n      - name: t\n        run: echo\n",
+}
+
+
+@pytest.mark.parametrize("case", sorted(_UNREAD))
+def test_anything_under_steps_the_reader_does_not_understand_is_an_error(case):
+    """The other vendor's whole read of PR 11, row 2: a line under `steps` that matched no layout the reader
+    knows was passed over, so a skipped check written that way dropped out of the required set. Every such
+    line is now an error; the control, a checkout with a `with:` block beside a named step, reads both."""
+    good = _JOB + "    steps:\n      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 0\n      - name: s\n        run: echo\n"
+    assert [len(j["steps"]) for j in check_report.parse_jobs(good).values()] == [2]
+    with pytest.raises(check_report.WorkflowError):
+        check_report.parse_jobs(_UNREAD[case])
+
+
+_CI_NOW = (ROOT / CI).read_text(encoding="utf-8")
+_WEAKER = {
+    "one echo step in place of the CI": "name: ci\non:\n  pull_request:\njobs:\n  judges:\n    runs-on: ubuntu-latest\n"
+    "    steps:\n      - name: the judging scripts, the report workflow's guard and the workflow lint\n        run: echo ok\n",
+    "a job dropped": _CI_NOW[: _CI_NOW.index("\n  openspec:\n") + 1],
+    "a step's command changed": _CI_NOW.replace("pytest -q -p no:cacheprovider tests/repo", "true", 1),
+    "a step added before the check": _CI_NOW.replace(
+        "      - name: validate changes and specs\n", "      - run: rm -rf openspec\n        name: tidy\n"
+        "      - name: validate changes and specs\n", 1),
+    "another runner": _CI_NOW.replace("    runs-on: ubuntu-latest\n", "    runs-on: self-hosted\n", 1),
+    "an env for the workflow": _CI_NOW.replace("jobs:\n", "env:\n  BASH_ENV: scripts/check_report.py\njobs:\n", 1),
+    "defaults for the workflow": _CI_NOW.replace("jobs:\n", "defaults:\n  run:\n    shell: sh\njobs:\n", 1),
+    "an env for a job": _CI_NOW.replace("    timeout-minutes: 10\n", "    timeout-minutes: 10\n    env:\n      BASH_ENV: x\n", 1),
+    "a job that may fail": _CI_NOW.replace("    timeout-minutes: 10\n", "    timeout-minutes: 10\n    continue-on-error: true\n", 1),
+    "a step that may fail": _CI_NOW.replace(
+        "        run: npx", "        continue-on-error: true\n        run: npx", 1),
+    "a step with its own shell": _CI_NOW.replace("        run: npx", "        shell: sh\n        run: npx", 1),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_WEAKER))
+def test_a_head_ci_without_the_judges_minimum_backs_no_ready(case):
+    """The other vendor's whole read of PR 11, row 1: the jobs a green run needed came only from the head's own
+    ci.yml, so a head that made its CI one `echo ok` step could stand behind "ready". The judge, which runs from
+    the default branch, now holds the least CI it accepts (MINIMUM): each of its jobs with exactly its steps,
+    on its runner, and nothing at the workflow, job or step level that changes how a step runs. The control:
+    this branch's own ci.yml meets it."""
+    assert check_report.minimum_problems(_CI_NOW) == []
+    assert _WEAKER[case] != _CI_NOW, "the case changed nothing"
+    assert check_report.minimum_problems(_WEAKER[case])
+
+
+def test_the_minimum_is_this_branchs_whole_ci_and_the_job_list_holds_it(tmp_path):
+    """The minimum for this change is stated and tested: it is every job of this branch's ci.yml, step for
+    step (here, `judges` and `openspec`, both on Linux: this branch has no Windows leg, which the runner work
+    adds with its own jobs and raises the minimum to). The job list a run is checked against refuses a ci.yml
+    below it, so neither the report nor a claim can be backed by such a run."""
+    jobs = {j: {k: v for k, v in d.items() if k != "keys"} for j, d in check_report.parse_jobs(_CI_NOW).items()}
+    assert set(jobs) == set(check_report.MINIMUM), "the minimum names every job of this branch's CI"
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    good = _commit(tmp_path, _CI_NOW)
+    assert set(check_report.jobs_at(good, repo=str(tmp_path))) == {"judges", "openspec"}
+    weak = _commit(tmp_path, _WEAKER["one echo step in place of the CI"])
+    with pytest.raises(check_report.WorkflowError, match="minimum"):
+        check_report.jobs_at(weak, repo=str(tmp_path))

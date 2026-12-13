@@ -1,7 +1,9 @@
 """A PR report may say "Ready to merge: yes" only beside a green CI run of the PR's head, every job in it (C46).
 
-Every PR push runs every job, the Windows leg among them (the user's order B); a run missing any of
-them (cancelled, skipped after a docs-only push, or from before the change) does not count. The report
+Every PR push runs every job; a run missing any of them (cancelled, skipped after a docs-only push, or from
+before the change) does not count. The jobs are ci.yml's at the run's commit, and that ci.yml must meet the
+judge's own minimum (MINIMUM: on this branch, its two Linux jobs; the runner work raises it to its own jobs,
+the Windows leg among them), so a head cannot lower the standard it is judged by. The report
 names the run on a line `Full CI: run <id> ...`. In CI (the `report` job) this script reads the PR body
 from the event, then asks the GitHub API for that run and its jobs: it must be for the PR's head commit,
 have concluded `success`, and have every job of ci.yml at that commit green (but `changes`). A report that says "ready" without such
@@ -95,7 +97,9 @@ def parse_jobs(text: str) -> dict[str, dict]:
     anything else, so a job can never go unseen."""
     jobs: dict[str, dict] = {}
     job: dict = {}
-    in_jobs, section, key8, step, block, one_line = False, "", "", None, None, False
+    in_jobs, section, key8, step, block, one_line, nest, plain = False, "", "", None, None, False, None, None
+    nkey: str | None = None
+    literal = False
     for n, raw in enumerate(text.splitlines(), 1):
         if not raw.strip() or raw.lstrip().startswith("#"):
             continue
@@ -119,12 +123,19 @@ def parse_jobs(text: str) -> dict[str, dict]:
         if ind == 2:
             if not m or m[1] or m[3]:
                 raise WorkflowError(f"{where}: not a job id: {body!r}")
-            job = jobs[m[2]] = {"name": None, "matrix": {}, "steps": []}
-            section = ""
+            if m[2] in jobs:  # the other vendor's read of PR 11, row 2: YAML keeps one, so which is unknown
+                raise WorkflowError(f"{where}: the job id {m[2]!r} twice")
+            job = jobs[m[2]] = {"name": None, "matrix": {}, "steps": [], "keys": {}}
+            section, step = "", None
         elif ind == 4:
             if not m or m[1]:
                 raise WorkflowError(f"{where}: not a job key: {body!r}")
             section = m[2]
+            if section in job["keys"]:
+                raise WorkflowError(f"{where}: the job key {section!r} twice")
+            job["keys"][section] = m[3]
+            if section == "steps" and m[3] is not None:
+                raise WorkflowError(f"{where}: a step list that is not in block form: {body!r}")
             if section == "name":
                 job["name"] = _value(m[3], where)
         elif section == "strategy" and ind == 6:
@@ -145,6 +156,7 @@ def parse_jobs(text: str) -> dict[str, dict]:
         elif section == "strategy" and key8 not in ("", "-") and ind == 10 and body.startswith("- "):
             job["matrix"][key8].append(_value(body[2:], where))
         elif section == "steps" and ind == 6:
+            nest = plain = None
             if not body.startswith("- "):
                 raise WorkflowError(f"{where}: a step that is not a list item: {body!r}")
             step = {}
@@ -157,14 +169,30 @@ def parse_jobs(text: str) -> dict[str, dict]:
             elif not m:
                 raise WorkflowError(f"{where}: a step this reader does not read: {body!r}")
         elif section == "steps" and ind == 8 and step is not None:
-            if not m or m[1]:
+            if not m or m[1] or m[2] in step:
                 raise WorkflowError(f"{where}: a step key this reader does not read: {body!r}")
             step[m[2]] = m[3]
+            nest = nkey = None
+            plain = m[2] if m[2] != "run" and m[3] and m[3][0] not in "'\"|>&*!{[" else None
+            if m[3] is None and m[2] in ("with", "env"):  # a mapping of plain values, read one level down
+                nest = step[m[2]] = {}
+            elif m[3] is None and m[2] != "run":  # a `run` with no header is refused by the run header check
+                raise WorkflowError(f"{where}: a step key with no value this reader does not read: {body!r}")
             if m[2] == "run":
                 block, one_line = (step, False) if _run_opens_block(m[3], where) else (None, True)
                 step["run"] = "" if block is not None else m[3]
-        elif section == "steps" and ind < 8:
-            raise WorkflowError(f"{where}: an indent this reader does not read: {body!r}")
+        elif section == "steps" and ind > 8 and step is not None and plain and not re.search(r": |^[-#?]| #|:$", body):
+            step[plain] += " " + body  # a plain value folded onto the next line, as YAML reads it
+        elif section == "steps" and ind > 10 and nest is not None and nkey is not None:
+            nest[nkey] += ("\n" if literal else " ") + body if nest[nkey] else body  # a block value, as text
+        elif section == "steps" and ind == 10 and nest is not None:
+            if not m or m[1] or m[3] is None or m[2] in nest:
+                raise WorkflowError(f"{where}: a value this reader does not read: {body!r}")
+            nest[m[2]], nkey = _value(m[3], where), None
+            if m[3] in ("|", "|-", ">", ">-"):  # a block value: literal keeps its lines, folded joins them
+                nest[m[2]], nkey, literal = "", m[2], m[3].startswith("|")
+        elif section == "steps":  # row 2: anything else under `steps` is an error, never passed over
+            raise WorkflowError(f"{where}: a line under steps this reader does not read: {body!r}")
     for j in jobs.values():
         for st in j["steps"]:
             if (st.get("run") or "").strip() == "|":
@@ -226,13 +254,77 @@ def required_jobs(text: str) -> dict[str, tuple[str, ...]]:
     return need
 
 
-def jobs_at(sha: object, path: object = WORKFLOW, repo: str = ".") -> dict[str, tuple[str, ...]]:
+# The other vendor's whole read of PR 11, row 1: the jobs a green run needed came only from the head's ci.yml,
+# so a head that made its CI one `echo ok` step stood behind "ready". The judge runs from the default branch
+# (report-from-base) and holds the least CI it accepts: each job here, by id, with exactly these job keys and
+# exactly these steps in this order (every key and value), and no workflow-level `env` or `defaults`, so nothing
+# changes how a step runs. A head may add jobs of its own; it can make none of these weaker. This is the whole CI
+# of report-from-base, both jobs on Linux: it has no Windows leg. The runner work adds its jobs, the Windows leg
+# among them, and raises this minimum to them; like every change to a judge, that counts once it is on the
+# default branch.
+_MIN_KEYS = {"runs-on": "ubuntu-latest", "timeout-minutes": "10", "steps": None}
+MINIMUM: dict[str, dict] = {
+    "judges": {
+        "keys": _MIN_KEYS,
+        "steps": [
+            {"uses": "actions/checkout@v4", "with": {"fetch-depth": "0"}},
+            {"uses": "astral-sh/setup-uv@v6", "with": {"python-version": "3.12"}},
+            {
+                "name": "the judging scripts, the report workflow's guard and the workflow lint",
+                "run": "uv run --no-project --with pytest==9.2.0 --with pyyaml==6.0.2 pytest -q -p no:cacheprovider tests/repo",
+            },
+        ],
+    },
+    "openspec": {
+        "keys": _MIN_KEYS,
+        "steps": [
+            {"uses": "actions/checkout@v4"},
+            {"uses": "actions/setup-node@v4", "with": {"node-version": "22"}},
+            {
+                "name": "validate changes and specs",
+                "run": "npx -y @fission-ai/openspec@2.3.0 validate --all --strict --no-interactive",
+            },
+        ],
+    },
+}
+WORKFLOW_KEYS = frozenset({"name", "on", "concurrency", "permissions", "jobs"})  # no `env`, no `defaults`
+
+
+def _plain_step(step: dict) -> dict:
+    return {k: (v.strip() if isinstance(v, str) else v) for k, v in step.items()}
+
+
+def minimum_problems(text: str, minimum: Mapping[str, dict] = MINIMUM) -> list[str]:
+    """How a workflow falls short of the judge's minimum; empty if it meets it. Unreadable is short of it."""
+    try:
+        jobs = parse_jobs(text)
+    except WorkflowError as e:
+        return [f"the workflow cannot be read: {e}"]
+    top = {m[1] for line in text.splitlines() if (m := re.match(r"([A-Za-z_][\w-]*):", line))}
+    out = [f"the workflow sets {k!r}, which can change how every step runs" for k in sorted(top - WORKFLOW_KEYS)]
+    for job_id, want in minimum.items():
+        got = jobs.get(job_id)
+        if got is None:
+            out.append(f"the job {job_id!r} is missing")
+            continue
+        if got["keys"] != want["keys"]:
+            out.append(f"the job {job_id!r} has keys {got['keys']!r}, not exactly {want['keys']!r}")
+        if [_plain_step(s) for s in got["steps"]] != want["steps"]:
+            out.append(f"the job {job_id!r} does not have exactly the minimum's steps")
+    return out
+
+
+def jobs_at(
+    sha: object, path: object = WORKFLOW, repo: str = ".", minimum: Mapping[str, dict] = MINIMUM
+) -> dict[str, tuple[str, ...]]:
     """The required jobs of the workflow file as it was at commit `sha`, never as the working tree has it."""
     if not isinstance(sha, str) or not COMMIT.fullmatch(sha) or path != WORKFLOW:
         raise WorkflowError(f"no workflow to read at {str(sha)[:40]!r}, {path!r}")
     res = subprocess.run(["git", "-C", repo, "show", f"{sha}:{path}"], capture_output=True, text=True)
     if res.returncode != 0:
         raise WorkflowError(f"cannot read {path} at {sha[:12]}")
+    if short := minimum_problems(res.stdout, minimum):
+        raise WorkflowError(f"{path} at {sha[:12]} is below the judge's minimum: {'; '.join(short)}")
     return required_jobs(res.stdout)
 
 

@@ -14,6 +14,7 @@ from __future__ import annotations
 import importlib.util
 import sys
 
+import pytest
 from conftest import ROOT
 
 _spec = importlib.util.spec_from_file_location("check_claims", ROOT / "scripts" / "check_claims.py")
@@ -27,10 +28,49 @@ GREEN = {"id": 1, "head_sha": SHA, "conclusion": "success", "path": ".github/wor
 LOG = "killed    x  t\nkilled=286 survived=0 missing=0 error=0 of 286 mutants\n"
 
 
+# The other vendor's whole read of PR 11, row 5: these tests read ci.yml from a stack commit, d52188d, which is
+# not in this branch's history (CI's full-depth checkout fetched every branch, so it was there by chance). The
+# run's ci.yml is now this fixture, with the job whose log carries the mutant count; the judge's minimum is
+# tested on a claim below (and on the job list in test_check_report.py), so it is not applied to the fixture.
+CI_TEXT = """jobs:
+  changes:
+    runs-on: ubuntu-latest
+    steps:
+      - run: true
+  graph:
+    name: graph (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - name: check
+        run: graph/scripts/check.sh
+  openspec:
+    runs-on: ubuntu-latest
+    steps:
+      - name: validate changes and specs
+        run: npx -y @fission-ai/openspec@2.3.0 validate --all --strict --no-interactive
+"""
+
+
+def _jobs_at(sha: object, path: object = ".github/workflows/ci.yml", repo: str = ".", minimum=None) -> dict:
+    assert sha == SHA and path == cc.check_report.WORKFLOW, (sha, path)
+    if short := cc.check_report.minimum_problems(CI_TEXT, {} if minimum is None else minimum):
+        raise cc.check_report.WorkflowError(f"below the judge's minimum: {short}")
+    return cc.check_report.required_jobs(CI_TEXT)
+
+
+@pytest.fixture(autouse=True)
+def _ci_of_this_checkout(monkeypatch):
+    monkeypatch.setattr(cc.check_report, "jobs_at", _jobs_at)
+
+
 def recorded(run: dict, log: str = LOG, jobs: list | None = None):
     jobs = jobs if jobs is not None else [
         {"id": 7, "name": n, "conclusion": "success", "steps": [{"name": s, "conclusion": "success"} for s in steps]}
-        for n, steps in cc.check_report.jobs_at(SHA, repo=str(ROOT)).items()
+        for n, steps in _jobs_at(SHA).items()
     ]
 
     def fetch(what: str, rid: int):
@@ -131,3 +171,13 @@ def test_only_added_lines_and_the_body_are_read():
     diff = "+++ b/openspec/changes/x/notes.md\n+- CI run 1 on d52188d: green\n- CI run 2 on d52188d: green\n"
     diff += "+++ b/README.md\n+CI run 3 on d52188d: green\n"
     assert [c.run for c in cc.claims_in_diff(diff)] == [1]  # notes only, added lines only
+
+
+def test_a_claim_on_a_run_whose_ci_is_below_the_judges_minimum_fails(monkeypatch):
+    """Row 1 of the other vendor's read of PR 11, on the claims side: a green claim is checked against the same
+    job list as "ready", which refuses a ci.yml below the judge's minimum. The control: the fixture passes when no
+    minimum is asked of it."""
+    claim = cc.claims("CI run 1 on d52188d: green")[0]
+    assert cc.check(claim, recorded(GREEN)) == []
+    monkeypatch.setattr(cc.check_report, "jobs_at", lambda sha, **kw: _jobs_at(sha, minimum=cc.check_report.MINIMUM))
+    assert any("minimum" in p for p in cc.check(claim, recorded(GREEN)))
