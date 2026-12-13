@@ -18,6 +18,7 @@ import sys
 
 import pytest
 from conftest import ROOT
+from inventory import discovered
 
 _spec = importlib.util.spec_from_file_location("check_claims", ROOT / "scripts" / "check_claims.py")
 assert _spec and _spec.loader
@@ -38,7 +39,8 @@ CI_TEXT = """jobs:
   changes:
     runs-on: ubuntu-latest
     steps:
-      - run: true
+      - name: decide whether code changed
+        run: true
   graph:
     name: graph (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -170,13 +172,13 @@ def test_a_run_that_cannot_be_read_fails_closed():
 
 def _diff(tmp_path, before: dict[str, str], after: dict[str, str]) -> str:
     def git(*a: str) -> str:
-        return subprocess.run(["git", *a], cwd=tmp_path, check=True, capture_output=True, text=True).stdout
+        return subprocess.run(["git", *a], cwd=tmp_path, check=True, capture_output=True, text=True, encoding="utf-8").stdout
 
     git("init", "-q")
     for files in (before, after):
         for name, text in files.items():
             (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
-            (tmp_path / name).write_text(text, encoding="utf-8")
+            (tmp_path / name).write_text(text, encoding="utf-8", newline="\n")
         git("add", "-A")
         git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "c")
     return git("diff", "--unified=0", "--no-color", "--no-ext-diff", "HEAD~1", "HEAD")
@@ -198,6 +200,16 @@ def test_an_added_line_that_looks_like_a_file_header_hides_no_claim(tmp_path):
     assert [c.run for c in cc.claims_in_diff(diff)] == [1, 2]
 
 
+def test_a_claim_in_a_notes_file_whose_name_git_quotes_is_read(tmp_path):
+    """The other vendor's second read of PR 11, row 8: git quotes a name with a byte outside printable ASCII,
+    so the path of `openspec/changes/\u00e9/notes.md` was read as ending `notes.md"` and its claims were never
+    checked. The quoted name is decoded (scripts/check_public_text.py's git_path)."""
+    notes = "openspec/changes/\u00e9/notes.md"
+    diff = _diff(tmp_path, {notes: "start\n"}, {notes: "start\n- CI run 3 on d52188d: green\n"})
+    assert '"b/openspec/changes/\\303\\251/notes.md"' in diff, "the case: git quotes the name"
+    assert [c.run for c in cc.claims_in_diff(diff)] == [3]
+
+
 def test_no_repo_test_reads_a_commit_outside_this_branch():
     """Row 5 of the other vendor's read of PR 11: the claims tests read CI from d52188d, a commit of the runner
     stack that is not in this branch's history; CI found it only because its full-depth checkout fetches every
@@ -206,7 +218,7 @@ def test_no_repo_test_reads_a_commit_outside_this_branch():
     git = ["git", "-C", str(ROOT)]
     named = {
         sha
-        for f in [*(ROOT / "tests" / "repo").glob("*.py"), *(ROOT / "scripts").glob("*.py")]
+        for f in discovered([*(ROOT / "tests" / "repo").glob("*.py"), *(ROOT / "scripts").glob("*.py")], "the scripts and tests")
         for sha in re.findall(r"\b[0-9a-f]{40}\b", f.read_text(encoding="utf-8"))
     }
     assert named, "the control: the tests name full commit ids"
@@ -216,5 +228,8 @@ def test_no_repo_test_reads_a_commit_outside_this_branch():
 
 
 DATA_IDS = frozenset(
-    {"8cbd90df365d48940f6facb5ca669b4d3dd2bc3b"}  # agentic-starter's pinned checklist: another repository's commit
+    {
+        "8cbd90df365d48940f6facb5ca669b4d3dd2bc3b",  # agentic-starter's pinned checklist: another repository's commit
+        "05afeae9d99bf05d500c8aafd16b0b824036ca48",  # its scripts/governance.py at that commit: a file's blob id
+    }
 )

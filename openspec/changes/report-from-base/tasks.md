@@ -23,3 +23,14 @@
 - [x] 3.8 Row 8: the guard fails when it saw no job, a job with no step, or not exactly the listed commands
 - [x] 3.9 Items 34 (reworded) and 35 word for word from agentic-starter's 8cbd90d; the pin moved there
 - [x] 3.10 Item 35 for the judges: `scripts/prove_judges.py`, tested by `tests/repo/test_prove_judges.py`, run by CI; the guard's mutant workflows run its unchanged test
+
+## 4. The other vendor's second read of PR 11 (9 rows, two of them classes seen twice), and item 26
+
+- [x] 4.1 Class A (rows 2 of both reads, and row 5): every line of a workflow fits a positive grammar (`read_workflow`) or is an error; the same workflow written 33 ways YAML allows is read as YAML reads it or refused; the reader is proven on every revision of `ci.yml` on every branch (36 texts); a `changes` job is exempt only when its whole content is a known earlier one
+- [x] 4.2 Class B (row 8 of the first read, row 9 of the second): `tests/repo/inventory.py`'s `discovered` fails on an empty list, and a meta-test finds every listing in the repo tests outside it
+- [x] 4.3 Row 1: a "ready" verdict is refused when the head changes any judging input against the judge's own commit; the body names each (`check_pr_body.judges`)
+- [x] 4.4 Row 3: "ready" needs item 34 answered pass with an isolation probe record on the default branch; otherwise item 34 is the dogfood state and the owner decides
+- [x] 4.5 Row 4: the `judges-windows` job, in bash with line ends as committed, in the minimum; a skipped or expected-to-fail repo test fails the run
+- [x] 4.6 Rows 6 and 7: the harness requires a passing, unskipped baseline and refuses a tracked link or submodule
+- [x] 4.7 Row 8: git's quoted file names are decoded in diff headers; changed names are read with `-z`
+- [x] 4.8 Item 26: the checklist is compared with a committed copy pinned by blob id, offline; `scripts/check_canonical.py`, the `canonical` job, compares it with agentic-starter live

@@ -12,7 +12,10 @@ from __future__ import annotations
 import importlib.util
 import subprocess
 
+import pytest
+
 from conftest import ROOT
+from inventory import discovered
 
 _spec = importlib.util.spec_from_file_location("check_public_text", ROOT / "scripts" / "check_public_text.py")
 assert _spec and _spec.loader
@@ -54,16 +57,16 @@ def test_ordinary_text_passes():
 
 def test_the_diff_is_read_for_added_lines_only(tmp_path):
     def git(*a: str) -> str:
-        return subprocess.run(["git", *a], cwd=tmp_path, check=True, capture_output=True, text=True).stdout.strip()
+        return subprocess.run(["git", *a], cwd=tmp_path, check=True, capture_output=True, text=True, encoding="utf-8").stdout.strip()
 
     git("init", "-q")
     git("config", "user.email", "t@example.com")
     git("config", "user.name", "t")
-    (tmp_path / "a.md").write_text(f"old {HOME}\n")
+    (tmp_path / "a.md").write_text(f"old {HOME}\n", encoding="utf-8", newline="\n")
     git("add", ".")
     git("commit", "-qm", "base")
     base = git("rev-parse", "HEAD")
-    (tmp_path / "a.md").write_text(f"new line\nadded {MAIL}\n")  # the old path is removed, the mail is added
+    (tmp_path / "a.md").write_text(f"new line\nadded {MAIL}\n", encoding="utf-8", newline="\n")  # the old path is removed, the mail is added
     git("commit", "-qam", "head")
     found = cpt.check_diff(base, "HEAD", cwd=tmp_path)
     assert len(found) == 1 and "a.md" in found[0] and "email" in found[0]
@@ -75,9 +78,11 @@ def test_no_change_document_names_whose_machine_ran_something():
     because the diff check reads only the lines a PR adds. Every tracked file under openspec/ is read whole.
     Cannot observe: text outside openspec/ (the README addresses its reader as "you", which is not a record
     of whose machine ran something), or a phrase broken across two lines."""
-    files = subprocess.run(
-        ["git", "ls-files", "openspec"], cwd=ROOT, capture_output=True, text=True, check=True
-    ).stdout.split()
+    # the other vendor's second read of PR 11, row 9 (class B): an empty listing fails, never passes unobserved
+    files = discovered(
+        filter(None, subprocess.run(["git", "ls-files", "-z", "openspec"], cwd=ROOT, capture_output=True, check=True).stdout.decode("utf-8").split("\0")),
+        "the tracked files under openspec/",
+    )
     found = [p for f in files for p in cpt.problems((ROOT / f).read_text(encoding="utf-8", errors="replace"), f)]
     assert not found, found
 
@@ -88,16 +93,45 @@ def test_an_added_line_that_looks_like_a_file_header_is_still_read(tmp_path):
     place in the diff (after `diff --git`, before the first hunk), and hunk lines by the hunk's counts."""
 
     def git(*a: str) -> str:
-        return subprocess.run(["git", *a], cwd=tmp_path, check=True, capture_output=True, text=True).stdout.strip()
+        return subprocess.run(["git", *a], cwd=tmp_path, check=True, capture_output=True, text=True, encoding="utf-8").stdout.strip()
 
     git("init", "-q")
     git("config", "user.email", "t@example.com")
     git("config", "user.name", "t")
-    (tmp_path / "a.md").write_text("-- old\n")
+    (tmp_path / "a.md").write_text("-- old\n", encoding="utf-8", newline="\n")
     git("add", ".")
     git("commit", "-qm", "base")
     base = git("rev-parse", "HEAD")
-    (tmp_path / "a.md").write_text(f"++ {MAIL}\n++ b/elsewhere.txt\nadded {MAIL}\n")
+    (tmp_path / "a.md").write_text(f"++ {MAIL}\n++ b/elsewhere.txt\nadded {MAIL}\n", encoding="utf-8", newline="\n")
     git("commit", "-qam", "head")
     found = cpt.check_diff(base, "HEAD", cwd=tmp_path)
     assert [f.split(":")[:2] for f in found] == [["a.md", "1"], ["a.md", "3"]], found
+
+
+def test_a_file_whose_name_git_quotes_is_read_by_its_real_name(tmp_path):
+    """The other vendor's second read of PR 11, row 8: git shows a name with a byte outside printable ASCII
+    quoted (`"b/docs/\\303\\251.md"`), and the quoted form was taken as the path. It is decoded, so the problem
+    is reported at the file's real name; a quoted form this reader does not know is refused."""
+
+    def git(*a: str) -> str:
+        return subprocess.run(["git", *a], cwd=tmp_path, check=True, capture_output=True, text=True, encoding="utf-8").stdout.strip()
+
+    git("init", "-q")
+    git("config", "user.email", "t@example.com")
+    git("config", "user.name", "t")
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "a.md").write_text("start\n", encoding="utf-8", newline="\n")
+    git("add", ".")
+    git("commit", "-qm", "base")
+    base = git("rev-parse", "HEAD")
+    (tmp_path / "docs" / "\u00e9.md").write_text(f"added {MAIL}\n", encoding="utf-8", newline="\n")
+    git("add", ".")
+    git("commit", "-qm", "head")
+    assert '"b/docs/\\303\\251.md"' in git("diff", base, "HEAD"), "the case: git quotes the name"
+    found = cpt.check_diff(base, "HEAD", cwd=tmp_path)
+    assert [f.split(":")[:2] for f in found] == [["docs/\u00e9.md", "1"]], found
+    assert cpt.git_path('"b/\\303\\251"') == "b/\u00e9"
+    assert cpt.git_path('"a\\"b\\\\c\\td"') == 'a"b\\c\td'
+    for bad in ('"b/x', '"b/\\q"', '"\\377"', '"a"b"'):
+        with pytest.raises(ValueError):
+            cpt.git_path(bad)

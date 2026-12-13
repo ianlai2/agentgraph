@@ -1,8 +1,9 @@
 """The PR body answers the merge checklist, has a retro and the per-phase metrics (scripts/check_pr_body.py).
 
 The checklist is .github/pull_request_template.md. Items 1 to 35 are agentic-starter's canonical copy, word for
-word, at a pinned commit: the comparison fetches that commit's `scripts/governance.py` and fails on any
-difference, or when it cannot fetch it. A later item awaiting its canonical copy is named here (AWAITING_PIN).
+word, at a pinned commit: the comparison reads the committed copy of that commit's `scripts/governance.py`,
+pinned by its blob id, offline (checklist item 26); scripts/check_canonical.py, a check of its own in CI,
+compares that copy with agentic-starter live. A later item awaiting its copy is named here (AWAITING_PIN).
 
 What these tests cannot observe: whether an answer is true (the evidence is read as text, not followed), a body
 GitHub has not delivered to the workflow, and the canonical copy at any commit but the pinned one.
@@ -10,9 +11,8 @@ GitHub has not delivered to the workflow, and the canonical copy at any commit b
 
 from __future__ import annotations
 
-import ast
 import importlib.util
-import urllib.request
+import subprocess
 
 from conftest import ROOT
 
@@ -21,27 +21,36 @@ assert _spec and _spec.loader
 cpb = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(cpb)
 
-CANONICAL_SHA = "8cbd90df365d48940f6facb5ca669b4d3dd2bc3b"  # agentic-starter, items 34 (reworded) and 35
-CANONICAL = f"https://raw.githubusercontent.com/ianlai2/agentic-starter/{CANONICAL_SHA}/scripts/governance.py"
+_spec = importlib.util.spec_from_file_location("check_canonical", ROOT / "scripts" / "check_canonical.py")
+assert _spec and _spec.loader
+canon = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(canon)
+
+CANONICAL_SHA = canon.CANONICAL_SHA  # agentic-starter, items 34 (reworded) and 35
 AWAITING_PIN: tuple[int, ...] = ()  # items decided by the owner whose canonical copy has not landed yet
 
 
+ITEM34 = f"inconclusive | Evidence: {cpb.DOGFOOD}; {cpb.OWNER_DECIDES}"  # the only answer short of a probe record
+
+
 def _body(answer: str = "pass", evidence: str = "run 1") -> str:
-    lines = [f"- {item} | Answer: {answer} | Evidence: {evidence}" for item in cpb.items()]
+    lines = [
+        f"- {item} | Answer: {answer if n != cpb.ISOLATION_ITEM else ITEM34} | Evidence: {evidence}"
+        if n != cpb.ISOLATION_ITEM else f"- {item} | Answer: {ITEM34}"
+        for n, item in enumerate(cpb.items(), 1)
+    ]
     metrics = "\n".join(f"- {m}: 0" for m in cpb.METRICS)
     return f"## Retro\n\nWent well.\n\n## Per-phase metrics\n\n{metrics}\n\n## Checklist\n\n" + "\n".join(lines)
 
 
 def test_the_checklist_is_the_canonical_copy_word_for_word():
-    with urllib.request.urlopen(CANONICAL, timeout=30) as r:
-        tree = ast.parse(r.read().decode("utf-8"))
-    node = next(
-        n.value
-        for n in ast.walk(tree)
-        if isinstance(n, ast.Assign) and any(getattr(t, "id", "") == "PR_CHECKLIST" for t in n.targets)
-    )
-    text = max((c.value for c in ast.walk(node) if isinstance(c, ast.Constant) and isinstance(c.value, str)), key=len)
-    canonical = [line[2:] for line in text.splitlines() if line.startswith("- ")]
+    """Checklist item 26: compared with the committed copy of agentic-starter's file at the pin, offline; the
+    copy is the pinned file by its git blob id, as git itself computes it (the live comparison is
+    scripts/check_canonical.py's)."""
+    data = canon.COPY.read_bytes()
+    hashed = subprocess.run(["git", "hash-object", str(canon.COPY)], capture_output=True, text=True, encoding="utf-8", check=True)
+    assert hashed.stdout.strip() == canon.blob_id(data) == canon.CANONICAL_BLOB, "the committed copy is not the pinned file"
+    canonical = canon.checklist(data.decode("utf-8"))
     ours = cpb.items()
     assert len(canonical) == 35, "the pinned canonical copy has not got the 35 items; check the pin"
     assert ours[: len(canonical)] == canonical
@@ -116,7 +125,14 @@ def test_a_pr_that_changes_what_judges_it_names_each_change_under_its_heading():
     check itself runs from the PR (listed under "Spec gaps not closed")."""
     body = _body()
     judge = "scripts/check_report.py"
-    assert cpb.JUDGES >= {".github/workflows/report.yml", judge, "scripts/check_pr_body.py"}
+    # the second read of PR 11, row 1: every judging input, not only the judging scripts
+    for path in (".github/workflows/report.yml", judge, "scripts/check_pr_body.py", "scripts/prove_judges.py",
+                 "tests/repo/test_pr_body.py", "tests/repo/fixtures/x.yml", "tests/conftest.py", "conftest.py",
+                 "graph/tests/conftest.py", "pyproject.toml", "uv.toml", "evidence/isolation/probe.json",
+                 ".npmrc", "package.json", "node_modules/@fission-ai/openspec/package.json", ".venv/bin/python"):
+        assert cpb.judges(path), path
+    for path in ("README.md", "openspec/changes/x/notes.md", "graph/pyproject.toml", "docs/scripts/x.py"):
+        assert not cpb.judges(path), path
     assert cpb.problems(body, judges_changed=[]) == []  # the control
     assert any(judge in p for p in cpb.problems(body, judges_changed=[judge]))
     named = body + f"\n\n## Changes to what judges this PR\n\n- `{judge}`: the verdict line is required.\n"
@@ -166,7 +182,7 @@ def test_an_empty_or_unreadable_template_fails_every_body(tmp_path):
     canonical copy's 35 is itself a problem."""
     for text in ("", "- Item one | Answer: pass\n", "# a template in another layout\n- [ ] item\n"):
         template = tmp_path / "t.md"
-        template.write_text(text, encoding="utf-8")
+        template.write_text(text, encoding="utf-8", newline="\n")
         found = cpb.problems(_body(), template)
         assert any("template" in p and "35" in p for p in found), (text, found)
     assert not [p for p in cpb.problems(_body()) if "template" in p]  # the real template reads whole
@@ -180,3 +196,12 @@ def test_checklist_answers_hidden_in_a_comment_do_not_count():
     assert cpb.problems(body) == []
     assert cpb.problems(body[:i] + "<!--\n" + body[i:] + "\n-->\n")
     assert cpb.problems(body[:i] + "<!--\n" + body[i:])
+
+
+def test_the_live_check_fails_on_any_other_file():
+    """Item 26's separate live check: it passes only when both the copy and the fetched file are the pinned blob;
+    the control, the copy compared with itself, passes."""
+    data = canon.COPY.read_bytes()
+    assert canon.problems(data, data) == []
+    assert canon.problems(data + b"\n", data) != []
+    assert canon.problems(data, data.replace(b"- A mutant counts", b"- A mutant counted", 1)) != []

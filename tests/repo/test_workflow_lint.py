@@ -6,14 +6,15 @@ import importlib.util
 from pathlib import Path
 
 import pytest
+from inventory import discovered
 
 ROOT = Path(__file__).resolve().parents[2]
 _spec = importlib.util.spec_from_file_location("lint_workflows", ROOT / "scripts" / "lint_workflows.py")
 assert _spec and _spec.loader
 lint_workflows = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(lint_workflows)
-WORKFLOWS = lint_workflows.workflow_files(ROOT / ".github" / "workflows")
-CI = sorted((ROOT / "tests" / "repo" / "fixtures" / "ci-history").glob("*.yml"))[-1].read_text(encoding="utf-8")  # the stack's
+WORKFLOWS = discovered(lint_workflows.workflow_files(ROOT / ".github" / "workflows"), "the workflows")
+CI = sorted(discovered((ROOT / "tests" / "repo" / "fixtures" / "ci-history").glob("*.yml"), "the ci.yml history"))[-1].read_text(encoding="utf-8")  # the stack's
 
 
 def test_every_workflow_keeps_what_the_checks_assume():
@@ -69,7 +70,7 @@ def test_a_workflow_the_reader_cannot_read_is_a_lint_failure():
 def test_the_inventory_takes_yml_and_yaml(tmp_path):
     """Codex round 13, row 4: GitHub runs workflows named `.yml` and `.yaml`; the lint's inventory takes both."""
     for name in ("a.yml", "b.yaml", "c.txt", "d.YML"):
-        (tmp_path / name).write_text("jobs:\n")
+        (tmp_path / name).write_text("jobs:\n", encoding="utf-8", newline="\n")
     assert [p.name for p in lint_workflows.workflow_files(tmp_path)] == ["a.yml", "b.yaml"]
     assert WORKFLOWS == lint_workflows.workflow_files(ROOT / ".github" / "workflows")
 

@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from inventory import discovered
 
 ROOT = Path(__file__).resolve().parents[2]
 _spec = importlib.util.spec_from_file_location("check_report", ROOT / "scripts" / "check_report.py")
@@ -17,7 +18,7 @@ HEAD = "a" * 40
 CI = ".github/workflows/ci.yml"
 # The runner stack's ci.yml, revision by revision (report-from-base): the workflow these tests were written
 # against, kept here so the judging scripts are proven on the main branch before that work sits on top of it.
-HISTORY = sorted((ROOT / "tests" / "repo" / "fixtures" / "ci-history").glob("*.yml"))
+HISTORY = sorted(discovered((ROOT / "tests" / "repo" / "fixtures" / "ci-history").glob("*.yml"), "the ci.yml history"))
 SAMPLE = HISTORY[-1]
 NEED = check_report.required_jobs(SAMPLE.read_text(encoding="utf-8"))  # the jobs the stack's ci.yml has
 JOBS = [
@@ -59,7 +60,11 @@ def _api(run: dict, jobs: list[dict], status: str = "ahead", tip: object = TIP, 
     return get
 
 
-def _online(monkeypatch, body: str, base: str | None = "mailbox-invariants") -> None:
+def _online(monkeypatch, body: str, base: str | None = "mailbox-invariants", gates: bool = False) -> None:
+    """CI's environment for main. These tests are about the run; the gates of a ready verdict (what the PR
+    changes that judges it, the test gate's isolation) are tested on their own below, unless `gates`."""
+    if not gates:
+        monkeypatch.setattr(check_report, "gate_problems", lambda body, judging, root=None: [])
     for name, value in (("GITHUB_TOKEN", "t"), ("GITHUB_REPOSITORY", "o/r"), ("HEAD_SHA", HEAD), ("PR_BODY", body)):
         monkeypatch.setenv(name, value)
     if base is None:
@@ -249,14 +254,16 @@ def test_the_workflow_reader_reads_every_revision_of_ci_yml_as_a_yaml_parser_doe
     on every revision of ci.yml in the history it gives what a YAML parser gives, the jobs, their names and
     their checking steps, before and after the slow shard was added."""
     git = ["git", "-C", str(ROOT)]
-    shas = subprocess.run([*git, "log", "--full-history", "--format=%H", "--", CI], capture_output=True, text=True)
-    blobs = {subprocess.run([*git, "rev-parse", f"{c}:{CI}"], capture_output=True, text=True).stdout.strip() for c in shas.stdout.split()}
+    log = [*git, "log", "--full-history", "--format=%H", "--", CI]
+    shas = discovered(subprocess.run(log, capture_output=True, text=True, encoding="utf-8").stdout.split(), "the revisions of ci.yml")
+    blobs = {subprocess.run([*git, "rev-parse", f"{c}:{CI}"], capture_output=True, text=True, encoding="utf-8").stdout.strip() for c in shas}
     blobs.discard("")
-    texts = {b: subprocess.run([*git, "cat-file", "blob", b], capture_output=True, text=True, check=True).stdout for b in blobs}
+    texts = {b: subprocess.run([*git, "cat-file", "blob", b], capture_output=True, text=True, encoding="utf-8", check=True).stdout for b in blobs}
     texts |= {str(f): f.read_text(encoding="utf-8") for f in HISTORY}
     assert len(texts) >= 12, "the history is too shallow for this check to mean anything"
     names, refused = [], []
     for blob, text in sorted(texts.items()):
+        assert check_report.read_workflow(text) == _yaml_reading(text), blob  # the grammar, whole (class A)
         try:
             got = check_report.workflow_jobs(text)
         except check_report.WorkflowError:  # only a matrix computed at run time, which no reader can name
@@ -305,26 +312,28 @@ def test_the_workflow_reader_refuses_what_it_cannot_read_exactly(bad):
 
 def _commit(repo: Path, text: str) -> str:
     (repo / ".github" / "workflows").mkdir(parents=True, exist_ok=True)
-    (repo / CI).write_text(text, encoding="utf-8")
+    (repo / CI).write_text(text, encoding="utf-8", newline="\n")
     for args in (["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "c"]):
         subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
-    return subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    return subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True, encoding="utf-8").stdout.strip()
 
 
 def test_the_required_jobs_are_ci_ymls_at_the_runs_commit(tmp_path):
     """Codex round 11, row 1: the required set was a list kept in this script, with a job added later
     excused from any run that did not list it, so a run without the slow shard backed "ready". The set is
-    now every job (but `changes`) of ci.yml as it was at the run's commit, read from git, never from the
+    now every job of ci.yml as it was at the run's commit, read from git, never from the
     working tree; a commit id that is not a full one, or a file git cannot give, fails closed."""
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     job = "  {0}:\n    runs-on: x\n    steps:\n      - name: {0} checks\n        run: true\n"
-    head = "jobs:\n  changes:\n    runs-on: x\n    steps:\n      - run: true\n" + job.format("a")
+    head = "jobs:\n  changes:\n    runs-on: x\n    steps:\n      - name: decide\n        run: true\n" + job.format("a")
     before = _commit(tmp_path, head)
     after = _commit(tmp_path, head + job.format("slow"))
-    (tmp_path / CI).write_text(head, encoding="utf-8")  # the working tree has dropped it again
-    assert check_report.jobs_at(before, repo=str(tmp_path), minimum={}) == {"a": ("a checks",)}
-    assert check_report.jobs_at(after, repo=str(tmp_path), minimum={}) == {"a": ("a checks",), "slow": ("slow checks",)}
-    unchecked = "jobs:\n  changes:\n    steps:\n      - run: x\n  a:\n    steps:\n      - uses: actions/checkout@v4\n" + job.format("b")
+    (tmp_path / CI).write_text(head, encoding="utf-8", newline="\n")  # the working tree has dropped it again
+    assert check_report.jobs_at(before, repo=str(tmp_path), minimum={}) == {"changes": ("decide",), "a": ("a checks",)}
+    assert check_report.jobs_at(after, repo=str(tmp_path), minimum={}) == {
+        "changes": ("decide",), "a": ("a checks",), "slow": ("slow checks",)
+    }
+    unchecked = "jobs:\n  changes:\n    steps:\n      - name: decide\n        run: x\n  a:\n    steps:\n      - uses: actions/checkout@v4\n" + job.format("b")
     with pytest.raises(check_report.WorkflowError, match="no named checking step"):  # nothing shows it checked
         check_report.required_jobs(unchecked)
     for bad in (after[:12], after.upper(), "f" * 40, None):
@@ -334,11 +343,37 @@ def test_the_required_jobs_are_ci_ymls_at_the_runs_commit(tmp_path):
         check_report.jobs_at(after, path=".github/workflows/other.yml", repo=str(tmp_path))
     body = "Full CI: run 123, green.\n\nReady to merge: yes."
     run = {"head_sha": HEAD, "conclusion": "success", "path": CI, "run_attempt": 1}
-    a = [{"name": "a", "conclusion": "success", "steps": [{"name": "a checks", "conclusion": "success"}]}]
+    a = [{"name": "changes", "conclusion": "success", "steps": [{"name": "decide", "conclusion": "success"}]},
+         {"name": "a", "conclusion": "success", "steps": [{"name": "a checks", "conclusion": "success"}]}]
     need = check_report.jobs_at(after, repo=str(tmp_path), minimum={})
     assert "slow" in " ".join(problems(body, run, a, HEAD, need=need))  # the shard left out
     assert problems(body, run, a, HEAD, need=check_report.jobs_at(before, repo=str(tmp_path), minimum={})) == []
     assert "could not be read" in " ".join(problems(body, run, a, HEAD, need=None))
+
+
+def test_a_job_named_changes_is_required_unless_it_is_a_known_earlier_one():
+    """The other vendor's second read of PR 11, row 5: a job was exempt from the required set by its name alone,
+    so a check job named `changes` with `if: false` was skipped and its checks never counted. A `changes` job is
+    now required like every job, unless its whole content is one of the known `changes` jobs of earlier
+    revisions of ci.yml (the control: the fixture's, exempt; the same with `if: false`, required, and refused
+    for its unnamed run step). The run without it backs no ready."""
+    old = HISTORY[5].read_text(encoding="utf-8")  # 06.yml: an earlier `changes` job, whose run step has no name
+    assert "changes" not in check_report.required_jobs(old)
+    hidden = old.replace("  changes:\n", "  changes:\n    if: false\n", 1)
+    assert hidden != old
+    with pytest.raises(check_report.WorkflowError, match="no name in job 'changes'"):
+        check_report.required_jobs(hidden)
+    check = (
+        "jobs:\n  changes:\n    if: false\n    runs-on: x\n    steps:\n      - name: the security check\n"
+        "        run: echo check\n  b:\n    runs-on: x\n    steps:\n      - name: b checks\n        run: echo\n"
+    )
+    need = check_report.required_jobs(check)
+    assert need == {"changes": ("the security check",), "b": ("b checks",)}
+    body = "Full CI: run 123, green.\n\nReady to merge: yes."
+    run = {"head_sha": HEAD, "conclusion": "success", "path": CI, "run_attempt": 1}
+    jobs = [{"name": "changes", "conclusion": "skipped", "steps": []},
+            {"name": "b", "conclusion": "success", "steps": [{"name": "b checks", "conclusion": "success"}]}]
+    assert "changes" in " ".join(problems(body, run, jobs, HEAD, need=need))
 
 CI_TEXT = SAMPLE.read_text(encoding="utf-8")
 
@@ -473,16 +508,17 @@ def test_a_run_whose_base_moved_or_was_reset_backs_no_ready(monkeypatch, capsys)
 )
 def test_a_run_header_the_reader_does_not_know_exactly_is_refused(header):
     """Codex round 13, rows 2 and 3: a `run` value the reader does not recognise exactly is refused, never
-    skipped: only `|` opens a block it reads whole; any other block style, or `|` with a comment, fails."""
+    skipped: only `|` opens a block it reads whole; any other block style, or `|` with a comment, fails (since the
+    second read of PR 11, the workflow grammar refuses most of them first: a block header or trailing space)."""
     text = _swap(CI_TEXT, "        run: graph/scripts/docker_smoke.sh\n", f"        run: {header}\n          true\n")
-    with pytest.raises(check_report.WorkflowError, match="run header"):
+    with pytest.raises(check_report.WorkflowError, match="run header|block header|trailing space"):
         check_report.parse_jobs(text)
 
 
 def test_a_plain_run_command_that_goes_on_past_its_line_is_refused():
     """Codex round 13, rows 2 and 3: a plain `run` is one line; a continuation the reader would skip fails."""
     text = _swap(CI_TEXT, "        run: graph/scripts/docker_smoke.sh\n", "        run: echo\n          GRAPH_SHARD=fast\n")
-    with pytest.raises(check_report.WorkflowError, match="goes on past its line"):
+    with pytest.raises(check_report.WorkflowError, match="goes on past its line|more than its mapping"):
         check_report.parse_jobs(text)
 
 
@@ -532,6 +568,12 @@ def test_anything_under_steps_the_reader_does_not_understand_is_an_error(case):
     assert [len(j["steps"]) for j in check_report.parse_jobs(good).values()] == [2]
     with pytest.raises(check_report.WorkflowError):
         check_report.parse_jobs(_UNREAD[case])
+    # since the second read, the workflow grammar refuses each of these first; the line reader under it still
+    # refuses each on its own, so neither layer is the other's only guard
+    with pytest.raises(check_report.WorkflowError):
+        check_report.read_workflow(_UNREAD[case])
+    with pytest.raises(check_report.WorkflowError):
+        check_report._read_jobs(_UNREAD[case])
 
 
 _CI_NOW = (ROOT / CI).read_text(encoding="utf-8")
@@ -551,6 +593,15 @@ _WEAKER = {
     "a step that may fail": _CI_NOW.replace(
         "        run: npx", "        continue-on-error: true\n        run: npx", 1),
     "a step with its own shell": _CI_NOW.replace("        run: npx", "        shell: sh\n        run: npx", 1),
+    # the other vendor's second read of PR 11: row 2, a quoted top-level key the key regex never saw
+    "a quoted env key for the workflow": _CI_NOW.replace("jobs:\n", '"env":\n  BASH_ENV: scripts/bypass.sh\njobs:\n', 1),
+    # row 4: the Windows leg is required, on Windows, in bash
+    "the Windows judges dropped": _CI_NOW[: _CI_NOW.index("  judges-windows:\n")] + _CI_NOW[_CI_NOW.index("  canonical:\n"):],
+    "the Windows judges on Linux": _CI_NOW.replace("    runs-on: windows-latest\n", "    runs-on: ubuntu-latest\n", 1),
+    "the Windows judges' shell changed": _CI_NOW.replace("        shell: bash\n", "        shell: pwsh\n", 1),
+    # item 26: the live comparison of the checklist copy is required too
+    "the live check dropped": _CI_NOW[: _CI_NOW.index("  canonical:\n")] + _CI_NOW[_CI_NOW.index("  openspec:\n"):],
+    "a nested step value changed": _CI_NOW.replace("          fetch-depth: 0  #", "          fetch-depth: 1  #", 1),
 }
 
 
@@ -567,15 +618,14 @@ def test_a_head_ci_without_the_judges_minimum_backs_no_ready(case):
 
 
 def test_the_minimum_is_this_branchs_whole_ci_and_the_job_list_holds_it(tmp_path):
-    """The minimum for this change is stated and tested: it is every job of this branch's ci.yml, step for
-    step (here, `judges` and `openspec`, both on Linux: this branch has no Windows leg, which the runner work
-    adds with its own jobs and raises the minimum to). The job list a run is checked against refuses a ci.yml
-    below it, so neither the report nor a claim can be backed by such a run."""
-    jobs = {j: {k: v for k, v in d.items() if k != "keys"} for j, d in check_report.parse_jobs(_CI_NOW).items()}
-    assert set(jobs) == set(check_report.MINIMUM), "the minimum names every job of this branch's CI"
+    """The minimum for this change is stated and tested: it is every job of this branch's ci.yml, whole, as the
+    workflow grammar reads it (here the judges on Linux and on Windows, the live check of the checklist copy,
+    and OpenSpec). The job list a run is checked against refuses a ci.yml below it, so neither the report nor a
+    claim can be backed by such a run."""
+    assert check_report.read_workflow(_CI_NOW)["jobs"] == check_report.MINIMUM, "the minimum is this branch's CI"
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     good = _commit(tmp_path, _CI_NOW)
-    assert set(check_report.jobs_at(good, repo=str(tmp_path))) == {"judges", "openspec"}
+    assert set(check_report.jobs_at(good, repo=str(tmp_path))) == {"judges", "judges-windows", "canonical", "openspec"}
     weak = _commit(tmp_path, _WEAKER["one echo step in place of the CI"])
     with pytest.raises(check_report.WorkflowError, match="minimum"):
         check_report.jobs_at(weak, repo=str(tmp_path))
@@ -588,3 +638,187 @@ def test_a_verdict_hidden_in_a_comment_does_not_count():
     assert not check_report.ready("Ready to merge: no\n<!-- Ready to merge: yes -->\n")
     assert check_report.problems("<!-- Ready to merge: no -->\n") != []
     assert check_report.problems("<!-- Ready to merge: no\n") != []
+
+
+_W = """name: ci
+on:
+  pull_request:
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      KEY: value
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: check
+        run: |
+          echo one
+
+          echo two
+"""
+
+
+def _v(old: str, new: str) -> str:
+    assert _W.count(old) == 1, old
+    return _W.replace(old, new, 1)
+
+
+# The same workflow written other ways YAML allows. "same": the grammar takes it and reads what YAML reads;
+# "refused": the grammar refuses it. Never a third outcome: read, but read differently.
+_VARIANTS = {
+    "a comment after a value": (_v("    runs-on: ubuntu-latest\n", "    runs-on: ubuntu-latest  # where\n"), "same"),
+    "a comment after a list item": (_v("      - uses: actions/checkout@v4\n", "      - uses: actions/checkout@v4  # c\n"), "same"),
+    "a single-quoted value": (_v("    runs-on: ubuntu-latest\n", "    runs-on: 'ubuntu-latest'\n"), "same"),
+    "a double-quoted value": (_v("      KEY: value\n", '      KEY: "value"\n'), "same"),
+    "a folded block": (_v("      KEY: value\n", "      KEY: >-\n        va\n        lue\n"), "same"),
+    "a folded run block": (_v("        run: |\n          echo one\n\n          echo two\n", "        run: >-\n          echo one\n          echo two\n"), "refused"),
+    "a comment line inside a block": (_v("          echo one\n", "          echo one\n          # a comment, part of the script\n"), "same"),
+    "a quoted top-level key": (_v("jobs:\n", '"env":\n  BASH_ENV: x\njobs:\n'), "refused"),
+    "a single-quoted job key": (_v("    runs-on: ubuntu-latest\n", "    'runs-on': ubuntu-latest\n"), "refused"),
+    "a flow mapping": (_v("        with:\n          fetch-depth: 0\n", "        with: {fetch-depth: 0}\n"), "refused"),
+    "a flow step list": (_v("    steps:\n      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 0\n", "    steps: [{uses: actions/checkout@v4}]\n    x:\n"), "refused"),
+    "an anchor and an alias": (_v("    env:\n      KEY: value\n", "    env: &e\n      KEY: value\n    container: *e\n"), "refused"),
+    "a merge key": (_v("      KEY: value\n", "      KEY: value\n      <<: {B: c}\n"), "refused"),
+    "a second document": (_W + "---\nname: other\n", "refused"),
+    "a document start": ("---\n" + _W, "refused"),
+    "a directive": ("%YAML 1.1\n---\n" + _W, "refused"),
+    "a tab in an indent": (_v("    runs-on: ubuntu-latest\n", "\truns-on: ubuntu-latest\n"), "refused"),
+    "a tab after a key": (_v("    runs-on: ubuntu-latest\n", "    runs-on:\tubuntu-latest\n"), "refused"),
+    "a carriage return": (_W.replace("\n", "\r\n"), "refused"),
+    "a line separator": (_v("      KEY: value\n", "      KEY: va\u2028lue\n"), "refused"),
+    "a next-line character": (_v("      KEY: value\n", "      KEY: va\x85lue\n"), "refused"),
+    "a trailing space": (_v("      KEY: value\n", "      KEY: value \n"), "refused"),
+    "an escape in double quotes": (_v("      KEY: value\n", '      KEY: "va\\tlue"\n'), "refused"),
+    "a version YAML reads as a number": (_v("      KEY: value\n", "      KEY: 3.10\n"), "refused"),
+    "a number in YAML 1.2's form": (_v("      KEY: value\n", "      KEY: 1e3\n"), "refused"),
+    "a yes YAML reads as true": (_v("      KEY: value\n", "      KEY: yes\n"), "refused"),
+    "a tag": (_v("      KEY: value\n", "      KEY: !!str 5\n"), "refused"),
+    "an explicit key": (_v("      KEY: value\n", "      ? KEY2\n      : value\n      KEY: value\n"), "refused"),
+    "a duplicate key": (_v("    timeout-minutes: 10\n", "    timeout-minutes: 10\n    timeout-minutes: 1\n"), "refused"),
+    "a list at its key's indent": (_v("    steps:\n      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 0\n      - name: check\n        run: |\n          echo one\n\n          echo two\n", "    steps:\n    - uses: actions/checkout@v4\n    - name: check\n      run: echo\n"), "refused"),
+    "a four-space indent": (_v("    env:\n      KEY: value\n", "    env:\n        KEY: value\n"), "refused"),
+    "a plain value on two lines": (_v("      KEY: value\n", "      KEY: value\n        more\n"), "refused"),
+    "a key with no space": (_v("    timeout-minutes: 10\n", "    timeout-minutes:10\n"), "refused"),
+    "a block that keeps its trailing lines": (_v("        run: |\n", "        run: |+\n"), "refused"),
+}
+
+
+def _yaml_reading(text: str) -> object:
+    tree = yaml.safe_load(text)
+    if isinstance(tree, dict) and True in tree:  # YAML 1.1 reads the key `on` as true; GitHub reads "on"
+        tree = {("on" if k is True else k): v for k, v in tree.items()}
+    return tree
+
+
+@pytest.mark.parametrize("case", sorted(_VARIANTS))
+def test_a_workflow_written_another_way_is_read_as_yaml_reads_it_or_refused(case):
+    """The twice rule, class A (a workflow form the reader does not understand is passed over: a flow-style step
+    list in the first read of PR 11, a quoted `"env":` key in the second). Every line of a workflow must fit
+    the grammar (read_workflow), and any line outside it is an error. Fed the same workflow written each way
+    YAML allows, the reader either gives what a YAML parser gives, for the whole workflow and for the jobs the
+    judges require, or refuses; it never reads a workflow differently. The control: the plain form is read
+    exactly."""
+    assert check_report.read_workflow(_W) == _yaml_reading(_W)
+    text, expected = _VARIANTS[case]
+    assert text != _W
+    try:
+        tree, jobs = check_report.read_workflow(text), check_report.workflow_jobs(text)
+    except check_report.WorkflowError:
+        assert expected == "refused", f"{case}: a form with the same meaning was refused"
+        return
+    assert expected == "same", f"{case}: a form the grammar does not hold was read"
+    assert tree == _yaml_reading(text) and jobs == _yaml_jobs(text), case
+
+
+def _repo(tmp_path: Path, files: dict[str, str]) -> str:
+    for name, text in files.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text, encoding="utf-8", newline="\n")
+    for args in (["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "c"]):
+        subprocess.run(["git", "-C", str(tmp_path), *args], check=True, capture_output=True)
+    return subprocess.run(["git", "-C", str(tmp_path), "rev-parse", "HEAD"], capture_output=True, text=True, encoding="utf-8").stdout.strip()
+
+
+def test_a_pr_that_changes_what_judges_it_is_never_ready_by_the_judge_alone(tmp_path):
+    """The other vendor's second read of PR 11, row 1: the minimum fixed the commands, not what they run, so a
+    head that kept ci.yml and made the tests and scripts/prove_judges.py stubs kept every step green. The judge
+    compares the head's tree with its own commit (the default branch): a change to any judging input (the
+    workflows, the scripts, the repo tests, any conftest.py, the root's configuration files) means the owner
+    reviews it, and "ready" is refused. Names are read with -z (a quoted name hides nothing). The control: a
+    change elsewhere is no judging change."""
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    judge = _repo(tmp_path, {"scripts/prove_judges.py": "real\n", "README.md": "x\n", "tests/repo/test_a.py": "real\n"})
+    other = _repo(tmp_path, {"README.md": "y\n", "docs/\u00e9.md": "z\n"})
+    assert check_report.judging_inputs(judge, other, tmp_path) == []
+    head = _repo(tmp_path, {
+        "scripts/prove_judges.py": "raise SystemExit(0)\n", "tests/repo/test_a.py": "def test_a(): pass\n",
+        "tests/conftest.py": "x\n", "pyproject.toml": "x\n", "scripts/\u00e9.py": "x\n",
+    })
+    changed = check_report.judging_inputs(judge, head, tmp_path)
+    assert changed == sorted(["scripts/prove_judges.py", "tests/repo/test_a.py", "tests/conftest.py", "pyproject.toml", "scripts/\u00e9.py"])
+    body = (f"Full CI: run 1 (https://github.com/o/r/actions/runs/1)\n\n- {cpb_item34()} | Answer: pass | Evidence:"
+            " evidence/isolation/probe.json\n\nReady to merge: yes\n")
+    (tmp_path / "evidence" / "isolation").mkdir(parents=True)
+    (tmp_path / "evidence" / "isolation" / "probe.json").write_text("{}", encoding="utf-8", newline="\n")
+    assert check_report.gate_problems(body, [], tmp_path) == []  # the control: nothing that judges changed
+    assert any("judging files changed: needs the owner's review" in p for p in check_report.gate_problems(body, changed, tmp_path))
+    assert any("could not be read" in p for p in check_report.gate_problems(body, None, tmp_path))
+    assert check_report.gate_problems(body.replace("yes", "no"), changed, tmp_path) == []
+
+
+def cpb_item34() -> str:
+    return check_report.check_pr_body.items()[check_report.check_pr_body.ISOLATION_ITEM - 1]
+
+
+def test_ready_needs_the_test_gates_isolation_evidence(tmp_path):
+    """Row 3 (checklist item 34): readiness never asked whether the test gate was isolated. "Ready to merge: yes"
+    now needs item 34 answered pass with an isolation probe record that is a file on the judge's own tree (the
+    default branch); free text is not evidence. Otherwise the only state is "inconclusive (gate not isolated),
+    accepted for dogfood", the body says the owner decides, and the verdict is no."""
+    cpb = check_report.check_pr_body
+    item = cpb_item34()
+    record = tmp_path / "evidence" / "isolation" / "probe.json"
+    record.parent.mkdir(parents=True)
+    record.write_text("{}", encoding="utf-8", newline="\n")
+    line = f"- {item} | Answer: pass | Evidence: evidence/isolation/probe.json"
+    yes, no = "\n\nReady to merge: yes\n", "\n\nReady to merge: no\n"
+    # checklist item 30: the run is linked, not only named (the control first, then the run named but not linked)
+    linked = "Full CI: run 7 (https://github.com/o/r/actions/runs/7)\n"
+    assert check_report.gate_problems(linked + line + yes, [], tmp_path) == []
+    assert any("not linked" in p for p in check_report.gate_problems("Full CI: run 7\n" + line + yes, [], tmp_path))
+    assert any("not linked" in p for p in check_report.gate_problems(
+        "Full CI: run 7 (https://github.com/o/r/actions/runs/70)\n" + line + yes, [], tmp_path))
+    assert check_report.gate_problems(line + yes, [], tmp_path) == []
+    for bad in (
+        f"- {item} | Answer: pass | Evidence: isolated, trust me",
+        f"- {item} | Answer: pass | Evidence: evidence/isolation/missing.json",
+        f"- {item} | Answer: pass | Evidence: evidence/isolation/../../etc/passwd",
+        f"- {item} | Answer: inconclusive | Evidence: {cpb.DOGFOOD}; {cpb.OWNER_DECIDES}",
+        f"<!-- {line} -->",
+        f"{line}\n- {item} | Answer: inconclusive | Evidence: {cpb.DOGFOOD}; {cpb.OWNER_DECIDES}",
+        "",
+    ):
+        assert any("isolation evidence" in p for p in check_report.gate_problems(bad + yes, [], tmp_path)), bad
+    dogfood = f"- {item} | Answer: inconclusive | Evidence: {cpb.DOGFOOD}; {cpb.OWNER_DECIDES}"
+    assert check_report.gate_problems(dogfood + no, [], tmp_path) == []
+    assert cpb.isolation(dogfood, tmp_path) == ("dogfood", None)
+    assert cpb.isolation(f"- {item} | Answer: inconclusive | Evidence: {cpb.DOGFOOD}", tmp_path)[0] is None
+    assert cpb.isolation(f"- {item} | Answer: n/a | Evidence: no gate", tmp_path)[0] is None
+
+
+def test_main_applies_the_gates_of_a_ready_verdict(monkeypatch, capsys):
+    """The wiring: main refuses a ready report whose run is green when its gates do not hold (here, an
+    unreadable judging diff and no isolation evidence), and says so."""
+    body = "Full CI: run 123, green.\n\nReady to merge: yes."
+    _online(monkeypatch, body, gates=True)
+    monkeypatch.setattr(check_report, "problems", lambda *a, **k: [])
+    monkeypatch.setattr(check_report, "_get", lambda url, token: {"jobs": []} if url.endswith("per_page=100") else {"head_sha": HEAD, "path": CI, "run_attempt": 1})
+    monkeypatch.setattr(check_report, "jobs_at", lambda sha, path: {})
+    monkeypatch.setattr(check_report, "base_problem", lambda *a: None)
+    monkeypatch.setattr(check_report, "judging_inputs", lambda judge, head, repo=None: ["scripts/check_report.py"])
+    assert check_report.main(["check_report.py", "--online"]) == 1
+    err = capsys.readouterr().err
+    assert "judging files changed" in err and "isolation evidence" in err

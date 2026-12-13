@@ -53,6 +53,36 @@ def problems(text: str, where: str) -> list[str]:
 _HUNK = re.compile(r"@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
 
+_ESCAPES = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, '"': 34, "\\": 92}
+
+
+def git_path(shown: str) -> str:
+    """A path as git shows it in a diff header, decoded. The other vendor's second read of PR 11, row 8: git
+    quotes a name with a byte outside printable ASCII (or a quote, a backslash or a control character) as a
+    C string, `"b/openspec/changes/\\303\\251/notes.md"`, and the quoted form was taken as the path, so a
+    claim in that notes.md was never read. A quoted name is decoded exactly, or refused."""
+    if not shown.startswith('"'):
+        return shown
+    if len(shown) < 2 or not shown.endswith('"'):
+        raise ValueError(f"a quoted path that does not end: {shown[:80]!r}")
+    body, out, i = shown[1:-1], bytearray(), 0
+    while i < len(body):
+        if body[i] != "\\":
+            if body[i] == '"':
+                raise ValueError(f"a quote inside a quoted path: {shown[:80]!r}")
+            out += body[i].encode("utf-8")
+            i += 1
+        elif body[i + 1 : i + 2] in _ESCAPES:
+            out.append(_ESCAPES[body[i + 1]])
+            i += 2
+        elif re.fullmatch(r"[0-3][0-7]{2}", body[i + 1 : i + 4]):
+            out.append(int(body[i + 1 : i + 4], 8))
+            i += 4
+        else:
+            raise ValueError(f"an escape this reader does not read in a quoted path: {shown[:80]!r}")
+    return out.decode("utf-8")  # a name that is not UTF-8 raises (UnicodeDecodeError is a ValueError)
+
+
 def added_lines(diff: str) -> list[tuple[str, int, str]]:
     """(path, line of the new file, text) for each line a unified diff adds. The other vendor's whole read of
     PR 11, row 6: a header is read only where one stands, after `diff --git` and before the first hunk, and a
@@ -74,7 +104,8 @@ def added_lines(diff: str) -> list[tuple[str, int, str]]:
         elif raw.startswith("diff --git "):
             path, header = "?", True
         elif header and raw.startswith("+++ "):
-            path = raw[6:] if raw.startswith("+++ b/") else raw[4:]
+            shown = git_path(raw[4:].removesuffix("\t"))  # row 8: a quoted name decoded, never kept quoted
+            path = shown[2:] if shown.startswith("b/") else shown
         elif (m := _HUNK.match(raw)) and path != "?":  # a hunk of the file whose header was read
             old, line, new = int(m[1] or 1), int(m[2]), int(m[3] or 1)
             header = False

@@ -29,6 +29,9 @@ from conftest import ROOT
 
 WORKFLOW = ROOT / ".github" / "workflows" / "report.yml"
 TEXT = WORKFLOW.read_text(encoding="utf-8")
+# the shell the workflow's steps run in, found on PATH as a workflow's `bash` is (on Windows, Git's, never the
+# system folder's launcher that a bare name finds first); none fails the test rather than skipping it
+BASH = shutil.which("bash") or "bash"
 JUDGES = ("check_report.py", "check_pr_body.py", "check_public_text.py", "check_claims.py")
 RUNS = frozenset(
     {
@@ -198,7 +201,7 @@ def _git(cwd: Path, *args: str) -> str:
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env |= {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid", "GIT_COMMITTER_NAME": "t",
             "GIT_COMMITTER_EMAIL": "t@example.invalid", "GIT_CONFIG_NOSYSTEM": "1", "HOME": str(cwd)}
-    return subprocess.run(["git", *args], cwd=cwd, env=env, capture_output=True, text=True, check=True).stdout.strip()
+    return subprocess.run(["git", *args], cwd=cwd, env=env, capture_output=True, text=True, encoding="utf-8", check=True).stdout.strip()
 
 
 def _body() -> str:
@@ -210,7 +213,11 @@ def _body() -> str:
     assert spec and spec.loader
     cpb = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(cpb)
-    items = "\n".join(f"- {item} | Answer: n/a | Evidence: a scratch run" for item in cpb.items())
+    items = "\n".join(
+        f"- {item} | Answer: n/a | Evidence: a scratch run" if n != cpb.ISOLATION_ITEM
+        else f"- {item} | Answer: inconclusive | Evidence: {cpb.DOGFOOD}; {cpb.OWNER_DECIDES}"
+        for n, item in enumerate(cpb.items(), 1)
+    )
     metrics = "\n".join(f"- {m}: 0" for m in cpb.METRICS)
     judges = "\n".join(f"- `scripts/{name}`: replaced by a canary" for name in JUDGES)
     return (f"Ready to merge: no\n\n## Retro\n\nA scratch run.\n\n## Per-phase metrics\n\n{metrics}\n\n"
@@ -243,13 +250,13 @@ def _run_the_workflow(tmp_path: Path, text: str) -> list[str]:
     _git(origin, "commit", "-q", "-m", "base")
     main = _git(origin, "rev-parse", "HEAD")
     _git(origin, "switch", "-q", "-c", "stack")
-    (origin / "stacked.txt").write_text("the base PR's change\n", encoding="utf-8")
+    (origin / "stacked.txt").write_text("the base PR's change\n", encoding="utf-8", newline="\n")
     _git(origin, "add", "stacked.txt")
     _git(origin, "commit", "-q", "-m", "base PR")
     base = _git(origin, "rev-parse", "HEAD")
     canary = tmp_path / "canary"
     for name in JUDGES:
-        (origin / "scripts" / name).write_text(f"open({str(canary)!r}, 'a').write({name!r})\n", encoding="utf-8")
+        (origin / "scripts" / name).write_text(f"open({str(canary)!r}, 'a').write({name!r})\n", encoding="utf-8", newline="\n")
     _git(origin, "commit", "-q", "-am", "head")
     head = _git(origin, "rev-parse", "HEAD")
     _git(origin, "update-ref", "refs/pull/1/head", head)
@@ -258,23 +265,28 @@ def _run_the_workflow(tmp_path: Path, text: str) -> list[str]:
     work = tmp_path / "work"
     _git(tmp_path, "clone", "-q", str(origin), str(work))
     env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "GITHUB_"))}
+    # `python3` is this interpreter on every system (a Windows venv has only python.exe), through a shim on PATH
+    shim = tmp_path / "shim"
+    shim.mkdir()
+    (shim / "python3").write_text(f'#!/bin/sh\nexec "{Path(sys.executable).as_posix()}" "$@"\n', encoding="utf-8", newline="\n")
+    (shim / "python3").chmod(0o755)
     env |= {"PR_NUMBER": "1", "PR_BODY": _body(), "BASE_SHA": base, "HEAD_SHA": head,
-            "BASE_REF": "stack", "GITHUB_TOKEN": "", "PATH": f"{Path(sys.executable).parent}{os.pathsep}{env['PATH']}"}
+            "BASE_REF": "stack", "GITHUB_TOKEN": "", "PATH": f"{shim}{os.pathsep}{env['PATH']}"}
     out = []
     steps = [s for j in yaml.safe_load(text)["jobs"].values() for s in j["steps"] if "run" in s]
     if len(steps) != len(RUNS):
         out.append(f"{len(steps)} commands, not the {len(RUNS)} listed")
     for s in steps:
-        r = subprocess.run(["bash", "-c", str(s["run"])], cwd=work, env=env, capture_output=True, text=True, timeout=60)
+        r = subprocess.run([BASH, "-c", str(s["run"])], cwd=work, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
         said = next((v for k, v in SAID.items() if k in str(s["run"])), None)
         if r.returncode != 0 or said is None or said not in r.stdout + r.stderr:
             out.append(f"{s['run']!r} exited {r.returncode} without saying {said!r}: {(r.stdout + r.stderr)[-300:]}")
     if canary.exists():
-        out.append(f"the head's code ran: {canary.read_text()}")
+        out.append(f"the head's code ran: {canary.read_text(encoding="utf-8")}")
     if _git(work, "rev-parse", "HEAD") != main:
         out.append("the checkout moved off the default branch")
     for sha in (base, head):
-        if subprocess.run(["git", "-C", str(work), "cat-file", "-t", sha], capture_output=True, text=True).stdout.strip() != "commit":
+        if subprocess.run(["git", "-C", str(work), "cat-file", "-t", sha], capture_output=True, text=True, encoding="utf-8").stdout.strip() != "commit":
             out.append(f"{sha[:12]} is not there to diff against")
     return out
 
