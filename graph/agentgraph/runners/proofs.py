@@ -21,8 +21,10 @@ handed-off commit; CI runs it through graph/scripts/check_proofs.py. The checker
    names the id back, and, unless the proved file is the code itself, a test that exists; every id comment
    has a row; every proof file (bug specs aside) holds a property; an id is in one row and one file.
    Each TLA+ invariant has a seeded-bug spec, proofs/tla/bugs/<Spec>_<Invariant>_<k>.tla (first line
-   `\\* bug for: <Spec>.<Invariant>`, `EXTENDS <Spec>`, its cfg the spec's but for `BUG`) that TLC
-   rejects for that invariant alone, while the spec without the bug holds it.
+   `\\* bug for: <Spec>.<Invariant>`, then the spec itself under the bug's name with every module of
+   proofs/tla it extends written in (`seed_module`), so TLC runs it alone in bugs/ as the template's
+   checker does; its cfg the spec's but for `BUG`) that TLC rejects for that invariant alone, while the
+   spec without the bug holds it.
 5. With `--base`, every statement changed since the base (by its fingerprint: the declaration, for TLA+
    with its cfg and the operators both use, for Dafny its signature with requires and ensures and the
    functions it uses, for Lean the statement up to `:=` with the defs it uses and the axiom allowlist; and
@@ -74,7 +76,10 @@ _TEMPORAL = re.compile(r"Temporal properties were violated")
 _TLC_VERSION = re.compile(r"TLC2 Version ([^\s(]+)")
 _DONE = "Model checking completed. No error has been found."
 _DAFNY = re.compile(r"finished with (\d+) verified, (\d+) errors?")
-_CFG_KEYS = re.compile(r"^\s*(SPECIFICATION|INIT|NEXT|CONSTANTS?|INVARIANTS?|PROPERTY|PROPERTIES|SYMMETRY|VIEW)\b")
+_CFG_KEYS = re.compile(
+    r"^\s*(SPECIFICATION|INIT|NEXT|CONSTANTS?|INVARIANTS?|PROPERTY|PROPERTIES|SYMMETRY|VIEW|CHECK_DEADLOCK"
+    r"|CONSTRAINTS?|ACTION_CONSTRAINTS?|ALIAS|POSTCONDITION)\b"
+)
 _DFY_STOP = re.compile(
     r"(?:lemma|method|function|predicate|datatype|class|trait|module|const|var|type|import|include)\b"
 )
@@ -314,7 +319,8 @@ def scan(root: Path, rep: Report) -> None:
 def run_tlc(work: Path, module: str, *, java: str, jar: str, timeout: float, meta: Path, cont: bool) -> str:
     # one worker: TLC 1.7.4 with -continue and two workers sometimes throws while evaluating a violated invariant
     # (exit 255, ArrayIndexOutOfBoundsException), and the models are small
-    cmd = [java, "-XX:+UseParallelGC", "-cp", jar, "tlc2.TLC", "-workers", "1", "-deadlock", "-noGenerateSpecTE"]
+    # no -deadlock: a cfg turns deadlock checking off itself (CHECK_DEADLOCK FALSE), as the template's checker reads it
+    cmd = [java, "-XX:+UseParallelGC", "-cp", jar, "tlc2.TLC", "-workers", "1", "-noGenerateSpecTE"]
     cmd += ["-continue"] if cont else []
     cmd += ["-cleanup", "-metadir", str(meta), "-config", f"{module}.cfg", module]
     try:
@@ -381,6 +387,57 @@ def run_tool(cmd: list[str], cwd: Path, timeout: float, what: str) -> tuple[int 
     return res.returncode, res.stdout + res.stderr
 
 
+_MODULE = re.compile(r"^(-{4,}\s*MODULE\s+)(\w+)(\s*-{4,})\s*$")
+_EXTENDS = re.compile(r"^EXTENDS\s+(.+?)\s*$")
+
+
+def _module_parts(text: str) -> tuple[str, list[str], list[str], list[str], str]:
+    """A module's header line, the body lines before its EXTENDS, the names it extends, the lines after and its
+    closing line."""
+    lines = text.split("\n")
+    if not lines or not _MODULE.match(lines[0]):
+        raise ValueError("a module starts with its ---- MODULE Name ---- line")
+    end = next((i for i, ln in enumerate(lines) if re.fullmatch(r"={4,}\s*", ln)), None)
+    if end is None:
+        raise ValueError("a module ends with its ==== line")
+    body = lines[1:end]
+    at = next((i for i, ln in enumerate(body) if _EXTENDS.match(ln)), None)
+    if at is None:
+        return lines[0], body, [], [], lines[end]
+    names = [n.strip() for n in _EXTENDS.match(body[at]).group(1).split(",")]  # type: ignore[union-attr]
+    return lines[0], body[:at], names, body[at + 1 :], lines[end]
+
+
+def seed_module(tla: Path, spec: str, name: str) -> str:
+    """proofs/tla/<spec>.tla as module `name`, every module of proofs/tla it extends written in where it extends
+    it, so TLC reads it alone (the template's checker runs a seed in bugs/, where `EXTENDS <Spec>` resolves to
+    nothing). A seed is this text after its `\\* bug for:` line: the spec, and nothing else, its one change the
+    BUG its cfg sets."""
+
+    def flat(module: str, seen: tuple[str, ...]) -> tuple[list[str], list[str]]:
+        if module in seen:
+            raise ValueError(f"{module} extends itself")
+        text = (tla / f"{module}.tla").read_text(encoding="utf-8")
+        _, before, names, after, _ = _module_parts(text)
+        std: list[str] = []
+        inner: list[str] = []
+        for n in names:
+            if (tla / f"{n}.tla").is_file():
+                s, lines = flat(n, (*seen, module))
+                std += [x for x in s if x not in std]
+                inner += lines
+            elif n not in std:
+                std.append(n)
+        return std, before + inner + after
+
+    head, before, names, _, end = _module_parts((tla / f"{spec}.tla").read_text(encoding="utf-8"))
+    std, lines = flat(spec, ())
+    header = _MODULE.sub(lambda m: m.group(1) + name + m.group(3), head)
+    if names:
+        lines = before + [f"EXTENDS {', '.join(std)}"] * bool(std) + lines[len(before) :]
+    return "\n".join([header, *lines, end, ""])
+
+
 def check_tla(
     root: Path, flat: Path, rep: Report, *, java: str, jar: str | None, timeout: float, meta: Path
 ) -> dict[tuple[str, str], bool]:
@@ -425,8 +482,15 @@ def check_tla(
         if (spec, inv) not in held:
             rep.problems.append(f"{rel}: {spec}.cfg does not check {inv}")
             continue
-        if not re.search(rf"^\s*EXTENDS\s+{spec}\s*$", code_of(p), re.MULTILINE):
-            rep.problems.append(f"{rel}: a bug spec is `EXTENDS {spec}`, its one change BUG in its cfg")
+        try:
+            whole = seed_module(tla, spec, p.stem)
+        except (OSError, ValueError) as e:
+            rep.problems.append(f"{rel}: {spec}.tla cannot be written out whole: {e}")
+            continue
+        if p.read_text(encoding="utf-8").split("\n", 1)[1:] != [whole]:
+            rep.problems.append(
+                f"{rel}: a bug spec is {spec}.tla written out whole (seed_module), its one change BUG in its cfg"
+            )
             continue
         cfg = p.with_suffix(".cfg")
         if not cfg.is_file():
@@ -509,11 +573,13 @@ def check_lean(root: Path, work: Path, rep: Report, *, lake: str | None, timeout
 
 
 def _defines(path: Path, name: str) -> bool:
+    """Whether `path` defines `name` as the template's checker reads a definition: a `def` or a `class` (a test's
+    parameters in brackets dropped), or a C-like `name() {`; an assignment is a name, not code that does
+    something, so it backs neither a Covers nor a Follows."""
     text = path.read_text(encoding="utf-8", errors="replace")
+    bare = re.escape(name.split("[", 1)[0])
     return (
-        re.search(
-            rf"^(?:\s*(?:async\s+)?(?:def|class)\s+{re.escape(name)}\b|{re.escape(name)}\s*=)", text, re.MULTILINE
-        )
+        re.search(rf"^\s*(?:async\s+)?def\s+{bare}\s*\(|^\s*class\s+{bare}\b|^{bare}\s*\(\)\s*\{{", text, re.MULTILINE)
         is not None
     )
 
@@ -556,8 +622,8 @@ def check_map(root: Path, rows: list[dict[str, str]], rep: Report) -> dict[str, 
             rep.problems.append(f"{pid}: Covers {covers!r} is not a file that exists")
         else:
             text = (root / path).read_text(encoding="utf-8", errors="replace")
-            if name and not re.search(rf"\b{re.escape(name)}\b", text):
-                rep.problems.append(f"{pid}: Covers {covers}: {path} has no {name}")
+            if name and not _defines(root / path, name):
+                rep.problems.append(f"{pid}: Covers {covers}: {path} defines no {name} (a def or a class)")
             if not re.search(rf"\b{re.escape(pid)}\b", text):
                 rep.problems.append(f"{pid}: Covers {path} does not name it, so the map is one way only")
         follows = row.get("follows", "").strip("` ")

@@ -57,14 +57,6 @@ Next == Finish \/ Quiet \/ Await \/ Accept \/ Reject \/ Pause \/ Resume \/ Reviv
 Spec == Init /\ [][Next]_vars
 
 -----------------------------------------------------------------------------
-(* As the owner stated it: a run ends only with a status on the orchestrator's
-   list, and never changes once ended. False: `cancelled` ends a run and is not
-   on the list, and `stalled` and `dead_lettered` are revived (PROPERTIES.md). *)
-\* P-run-1
-EndsListedAndNeverChanges ==
-  /\ Ended(status) => status \in RUN_ENDS
-  /\ endedAs # NONE => status = endedAs
-
 (* What the code does: a run ends only with a status on the list or
    `cancelled`; once ended it changes only from a quiet end (stalled,
    dead_lettered), and only to running or cancelled. *)

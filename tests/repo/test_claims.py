@@ -276,6 +276,9 @@ DATA_IDS = frozenset(
     {
         "8cbd90df365d48940f6facb5ca669b4d3dd2bc3b",  # agentic-starter's pinned checklist: another repository's commit
         "05afeae9d99bf05d500c8aafd16b0b824036ca48",  # its scripts/governance.py at that commit: a file's blob id
+        "1775275f8baf7cae6509ff533899c13bd2f4f280",  # agentic-starter's proof-verification commit the copies pin
+        "5d5479c11a11745369fa54d3d69d927064388ea0",  # its scripts/check_proofs.py there: a blob id
+        "2096cbcf5bd688cbfca7cd02782673047ad9e969",  # its docs/proof-verification-spec.md there: a blob id
     }
 )
 

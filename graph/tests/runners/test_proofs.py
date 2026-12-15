@@ -38,7 +38,15 @@ ROW_M = "| P-m-1 | Inv holds | proofs/tla/M.tla | tla | code.py::f | test_code.p
 ROW_A = "| P-a-1 | L holds | proofs/dafny/A.dfy | dafny | code.py::f | — |\n"
 M_TLA = "---- MODULE M ----\nCONSTANTS N, BUG\nVARIABLE x\nSmall == x \\in 0..N\n\\* P-m-1\nInv == Small\n====\n"
 M_CFG = '\\* bound: 100\nSPECIFICATION Spec\nCONSTANTS\n  N = 2\n  BUG = "none"\nINVARIANT Inv\n'
-BUG_TLA = "\\* bug for: M.Inv\n---- MODULE M_Inv_1 ----\nEXTENDS M\n====\n"
+OLD_SEED = "\\* bug for: M.Inv\n---- MODULE M_Inv_1 ----\nEXTENDS M\n====\n"  # `EXTENDS M`: bugs/ alone cannot run it
+
+
+def seed(spec: str, name: str = "M_Inv_1", inv: str = "Inv") -> str:
+    """A seed of M: its first line, then M written out whole under the seed's name."""
+    return f"\\* bug for: M.{inv}\n" + spec.replace("MODULE M ", f"MODULE {name} ", 1)
+
+
+BUG_TLA = seed(M_TLA)
 A_DFY = "module A {\n  function F(x: int): int { x }\n\n  // P-a-1\n  lemma L(x: int)\n    ensures F(x) in {x}\n  {\n  }\n}\n"
 
 
@@ -56,6 +64,8 @@ def build(root: Path, **over: str | None) -> Path:
         "test_code.py": "def test_f():\n    pass\n",
     }
     files.update({k.replace("__", "/"): v for k, v in over.items()})
+    if files["proofs/tla/bugs/M_Inv_1.tla"] is BUG_TLA and files["proofs/tla/M.tla"] is not None:
+        files["proofs/tla/bugs/M_Inv_1.tla"] = seed(files["proofs/tla/M.tla"])  # M as this case writes it
     for rel, text in files.items():
         if text is not None:
             p = root / rel
@@ -157,12 +167,13 @@ BROKEN: dict[str, tuple[dict[str, str | None], dict[str, str], dict[str, tuple[i
         "differ from M.cfg only in BUG",
     ),
     "a-seed-with-the-specs-own-bug": ({"proofs__tla__bugs__M_Inv_1.cfg": M_CFG}, {}, {}, "sets no other BUG"),
-    "a-seed-that-does-not-extend-its-spec": (
-        {"proofs__tla__bugs__M_Inv_1.tla": BUG_TLA.replace("EXTENDS M", "EXTENDS Naturals")},
+    "a-seed-that-is-not-its-spec-written-out": (
+        {"proofs__tla__bugs__M_Inv_1.tla": BUG_TLA.replace("x \\in 0..N", "x \\in 1..N")},
         {},
         {},
-        "EXTENDS M",
+        "written out whole",
     ),
+    "a-seed-that-extends-its-spec": ({"proofs__tla__bugs__M_Inv_1.tla": OLD_SEED}, {}, {}, "written out whole"),
     "a-seed-whose-first-line-is-wrong": (
         {"proofs__tla__bugs__M_Inv_1.tla": BUG_TLA.replace("M.Inv", "M.Other")},
         {},
@@ -314,7 +325,25 @@ BROKEN: dict[str, tuple[dict[str, str | None], dict[str, str], dict[str, tuple[i
         {"proofs__PROPERTIES.md": TABLE + ROW_M + ROW_A.replace("code.py::f", "code.py::g")},
         {},
         {},
-        "code.py has no g",
+        "code.py defines no g",
+    ),
+    "covers-an-assignment": (
+        {
+            "code.py": "# P-m-1 and P-a-1 are about this file\nX = 1\ndef f():\n    return X\n",
+            "proofs__PROPERTIES.md": TABLE + ROW_M + ROW_A.replace("code.py::f", "code.py::X"),
+        },
+        {},
+        {},
+        "code.py defines no X",
+    ),
+    "follows-an-assignment": (
+        {
+            "test_code.py": "def test_f():\n    pass\n\ntest_g = test_f\n",
+            "proofs__PROPERTIES.md": TABLE + ROW_M.replace("test_f |", "test_g |") + ROW_A,
+        },
+        {},
+        {},
+        "Follows 'test_code.py::test_g' is not a test",
     ),
     "code-that-does-not-name-its-id": (
         {"code.py": "def f():\n    return 1\n"},
@@ -370,7 +399,9 @@ def test_a_failed_property_is_named_and_the_others_still_hold(tmp_path, fake):
         **{
             "proofs__tla__M.tla": M_TLA.replace("====", "\\* P-m-2\nBad == FALSE\n===="),
             "proofs__tla__M.cfg": M_CFG + "INVARIANT Bad\n",
-            "proofs__tla__bugs__M_Bad_1.tla": BUG_TLA.replace("M.Inv", "M.Bad").replace("M_Inv_1", "M_Bad_1"),
+            "proofs__tla__bugs__M_Bad_1.tla": seed(
+                M_TLA.replace("====", "\\* P-m-2\nBad == FALSE\n===="), "M_Bad_1", "Bad"
+            ),
             "proofs__tla__bugs__M_Bad_1.cfg": M_CFG.replace('"none"', '"x"').replace("Inv", "Bad"),
             "proofs__PROPERTIES.md": TABLE + ROW_M + ROW_M.replace("P-m-1", "P-m-2") + ROW_A,
             "code.py": "# P-m-1 P-m-2 P-a-1\ndef f():\n    return 1\n",
@@ -380,6 +411,32 @@ def test_a_failed_property_is_named_and_the_others_still_hold(tmp_path, fake):
     rep = check(root)
     assert rep.verdict == "failed"
     assert rep.properties == {"P-m-1": "proved", "P-m-2": "failed", "P-a-1": "proved"}
+
+
+def test_a_seed_is_its_spec_written_out_whole_with_what_it_extends(tmp_path):
+    """The template's checker runs a seed in proofs/tla/bugs, where `EXTENDS <Spec>` finds nothing: a seed is its
+    spec with every module of proofs/tla it extends written in, the library modules still extended, under its own
+    name and with the spec's own closing line; a module that extends itself is refused."""
+    tla = tmp_path / "tla"
+    tla.mkdir()
+    (tla / "P.tla").write_text("---- MODULE P ----\n(* p *)\nEXTENDS Naturals\nCONSTANT BUG\nA == 1\n=====\n")
+    (tla / "S.tla").write_text("---- MODULE S ----\nEXTENDS P, Sequences\nB == A + 1\n========\n")
+    (tla / "T.tla").write_text("---- MODULE T ----\nC == 2\n====\n")
+    assert proofs.seed_module(tla, "S", "S_B_1") == (
+        "---- MODULE S_B_1 ----\nEXTENDS Naturals, Sequences\n(* p *)\nCONSTANT BUG\nA == 1\nB == A + 1\n========\n"
+    )
+    assert proofs.seed_module(tla, "T", "T_C_1") == "---- MODULE T_C_1 ----\nC == 2\n====\n"
+    (tla / "L.tla").write_text("---- MODULE L ----\nEXTENDS L\n====\n")
+    with pytest.raises(ValueError, match="extends itself"):
+        proofs.seed_module(tla, "L", "L_X_1")
+
+
+def test_a_cfg_that_turns_deadlock_off_checks_only_its_invariants(tmp_path):
+    """Every model is bounded, so each cfg sets CHECK_DEADLOCK FALSE (the template's checker runs TLC without
+    -deadlock): the keyword ends the list of invariants before it, wherever it stands."""
+    cfg = tmp_path / "M.cfg"
+    cfg.write_text("SPECIFICATION Spec\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\nCONSTANTS\n  N = 2\n")
+    assert proofs.read_cfg(cfg)[:3] == (["Inv"], None, {"N": "2"})
 
 
 def test_comments_and_strings_are_ignored_and_tla_assume_is_not_dafnys(tmp_path, fake):
@@ -492,7 +549,8 @@ def test_tlc_runs_without_trace_specs_in_a_meta_folder_of_its_own(tmp_path, monk
     out = proofs.run_tlc(tmp_path, "M", java="java", jar="t.jar", timeout=5, meta=tmp_path / "meta", cont=True)
     assert out.endswith("\0exit 0")
     cmd = seen["cmd"]
-    assert {"-noGenerateSpecTE", "-cleanup", "-deadlock", "-continue"} <= set(cmd)
+    assert {"-noGenerateSpecTE", "-cleanup", "-continue"} <= set(cmd)
+    assert "-deadlock" not in cmd, "a cfg decides whether TLC looks for a deadlock, as the template's checker has it"
     assert cmd[cmd.index("-metadir") + 1] == str(tmp_path / "meta") and cmd[-1] == "M"
     assert cmd[cmd.index("-config") + 1] == "M.cfg"
     assert cmd[cmd.index("-workers") + 1] == "1", "TLC 1.7.4 with -continue and two workers sometimes throws"

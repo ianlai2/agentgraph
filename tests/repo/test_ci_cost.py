@@ -165,12 +165,15 @@ def decide(wf: dict, event: str, before: str, base: str, head: str) -> str:
     env.update(
         PATH=os.environ.get("PATH", ""), GITHUB_OUTPUT=str(out), GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull
     )
+    # what a Windows process needs to start (judges-windows, PR 13); none of it is set on Linux
+    env.update({k: os.environ[k] for k in ("SYSTEMROOT", "WINDIR", "COMSPEC", "TEMP", "TMP") if k in os.environ})
+    # the bash on PATH, as CI's steps run it: a bare "bash" finds System32's (WSL) first on Windows
     r = subprocess.run(
-        ["bash", "-eo", "pipefail", "-c", step["run"]], cwd=repo, env=env, capture_output=True, text=True,
-        encoding="utf-8", errors="replace",
+        [shutil.which("bash") or "bash", "-eo", "pipefail", "-c", step["run"]], cwd=repo, env=env,
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
     )
     if r.returncode:
-        return f"exit {r.returncode}"
+        return f"exit {r.returncode}: {' '.join(r.stderr.split())[-200:]}"
     found = re.findall(r"^code=(\w+)$", out.read_text(encoding="utf-8"), re.MULTILINE)
     return found[-1] if found else "no code output"
 

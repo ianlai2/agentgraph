@@ -27,6 +27,7 @@ EMPTY = {
     "check_claims.py": ["--base", "HEAD", "--head", "HEAD"],
     "lint_workflows.py": ["{empty}"],
     "prove_judges.py": ["--only"],  # an empty list of mutants
+    "check_proofs.py": ["--root", "{empty}"],  # a root with no proofs/ in it
 }
 # Checks whose only input is fetched: each is checked here on an empty answer, in its own process.
 FETCHED = {"check_canonical.py": "its input is the pinned file, fetched from the network"}
@@ -52,3 +53,5 @@ def test_every_check_fails_on_empty_input(tmp_path):
     canonical = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(canonical)
     assert canonical.problems(b"", canonical.COPY.read_bytes()), "an empty fetch of the pinned file passed"
+    copies = {p: (ROOT / p).read_bytes() for p in canonical.PROOF_COPIES}
+    assert canonical.copy_problems(dict.fromkeys(copies, b""), copies), "an empty fetch of the proof checker passed"

@@ -57,7 +57,8 @@ def budget_refusal(
 
 
 def hop_lands(hops_after: int, max_hops: int) -> bool:
-    """Whether an action that leaves the run at `hops_after` hops may land. BudgetSpec.HopLands."""
+    """Whether an action that leaves the run at `hops_after` hops may land. BudgetSpec.HopLands; `_apply` asks it
+    before the commit, so none of an action past the limit lands (P-bud-3, proofs/tla/Budget.tla)."""
     return hops_after <= max_hops
 
 

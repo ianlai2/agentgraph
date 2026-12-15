@@ -55,7 +55,7 @@ HANDOFF_MOVED = "handoff_moved"
 PROMPT_ERROR_CHARS = 500
 LIVE = ("running", "paused")  # run states in which an in-flight action may still be applied
 # Every status a run can end with. notify and the console read this list, so a new one is never missed (C66).
-# P-run-1 (proofs/tla/RunLifecycle.tla) states that a run ends only with a status on this list and never
+# P-run-1 (proofs/tla/RunEndsAsStated.tla) states that a run ends only with a status on this list and never
 # changes once ended: TLC finds both false (`cancelled` is not on it; Control revives `stalled` and
 # `dead_lettered`). P-run-2 states what the code does, for the owner's review.
 # A finisher's `fail`: the run is over and its goal was not met (steering, after the template's fourth live attempt)

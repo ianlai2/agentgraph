@@ -6,6 +6,7 @@
 - [x] 1.2 `proofs/dafny`: P-bud-1 and how a run ends, each lemma with its body; `proofs/tests` checks the Python against the Dafny functions.
 - [x] 1.3 `proofs/PROPERTIES.md` in the spec's columns: every id to its file, code and test, both ways; counterexamples for the false ones.
 - [x] 1.4 `docs/proof-verification-spec.md`: the template's spec word for word; agentgraph's own text and deviations in design.md.
+- [x] 1.5 The template's checker runs the models: each cfg sets `CHECK_DEADLOCK FALSE`, each seed is its spec written out whole, each false statement has a spec of its own, and every Covers and Follows names a definition.
 
 ## 2. The checker
 
@@ -21,3 +22,4 @@
 ## 4. CI
 
 - [x] 4.1 Job `proofs`: TLC and Dafny pinned by hash, the agreement tests, then `check_proofs`; the cost rules list it.
+- [x] 4.2 The template's `scripts/check_proofs.py` (agentic-starter 1775275) copied word for word and pinned with the spec by `scripts/check_canonical.py`; the `proofs` job's verdict is that script, rules 1 to 4, then rule 5 (`--review-only`) last.

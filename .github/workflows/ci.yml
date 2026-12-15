@@ -242,9 +242,12 @@ jobs:
 
   proofs:
     # Proof verification (docs/proof-verification-spec.md): the TLA+ models under TLC and the Dafny proofs, with
-    # both checkers pinned by hash, then the rules the run's verdict is read by. Red until every property is
-    # proved and the owner has accepted the statements under "## Spec review" in the PR body (read at push time:
-    # an accept added later counts from the next push).
+    # both checkers pinned by hash. The verdict is the template's scripts/check_proofs.py (agentic-starter's file at
+    # the commit scripts/check_canonical.py pins): rules 1 to 4 and the seeds at the head, then rule 5 alone,
+    # `--review-only`, last. The spec runs rule 5 from the PR-body workflow; here it runs in this job, because
+    # report.yml runs from the default branch, which has no proofs (a deviation the change's design names). Red
+    # until every property is proved and the owner has accepted the statements under "## Spec review" in the PR
+    # body (read at push time: an accept added later counts from the next push).
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
@@ -283,15 +286,26 @@ jobs:
           unzip -q "$tools/dafny.zip" -d "$tools"
           echo "TLA2TOOLS_JAR=$tools/tla2tools.jar" >> "$GITHUB_ENV"
           echo "DAFNY=$tools/dafny/dafny" >> "$GITHUB_ENV"
+          echo "$tools/dafny" >> "$GITHUB_PATH"
       - name: the code agrees with the proved functions
         run: uv run --project graph pytest -p no:cacheprovider proofs/tests
-      - name: check the proofs
+      - name: each property's verdict, by agentgraph's checker (the prover node's; it decides nothing here)
         env:
           PR_BODY: ${{ github.event.pull_request.body }}
           PR_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           printf '%s' "$PR_BODY" > "$RUNNER_TEMP/pr-body.md"
-          python3 graph/scripts/check_proofs.py --root . --json --base "$PR_BASE" --pr-body "$RUNNER_TEMP/pr-body.md" | tee "$RUNNER_TEMP/proofs.json"
+          python3 graph/scripts/check_proofs.py --root . --json --base "$PR_BASE" --pr-body "$RUNNER_TEMP/pr-body.md" > "$RUNNER_TEMP/agentgraph-proofs.json" || true
+          cat "$RUNNER_TEMP/agentgraph-proofs.json"
+      - name: check the proofs (the template's checker, rules 1 to 4 and the seeded bugs)
+        run: python3 scripts/check_proofs.py --root . --json
+      - name: review the statements (the template's checker, rule 5)
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          printf '%s' "$PR_BODY" > "$RUNNER_TEMP/pr-body.md"
+          python3 scripts/check_proofs.py --review-only --root . --base "$PR_BASE" --pr-body "$RUNNER_TEMP/pr-body.md" --json
 
   repo-tests:
     # The runner stack's repo tests (AGENTS.md rules, features/ map, skill copies), with graph's own

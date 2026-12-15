@@ -140,11 +140,18 @@ The PR template has two sections in place of the Review fields and the checklist
 
 `scripts/governance.py --pr-body` checks that both sections are present and well formed:
 a verdict word alone, each checker named with a version, the head SHA alone and equal to
-the PR's head. It also checks that a body claiming "proved" lists the changed statements
-and an accept for each. CI's `proofs` job runs `check_proofs --base <base> --pr-body
-<body>` at the head and fails unless the verdict is proved. A "Ready to merge: yes" also
-needs that job green at the head, with every other CI job and step green on attempt 1,
-as before.
+the PR's head, and the changed statements listed. The verdict is split between two
+workflows, so that editing the body re-checks the part that reads the body:
+
+- CI's `proofs` job runs `check_proofs` at the head (rules 1 to 4 and the seeded bugs,
+  with the real checkers) and fails unless they hold.
+- The PR-body workflow, which reruns on every edit of the body, runs `check_proofs
+  --review-only --base <base> --pr-body <body>` (rule 5: no checker, only the
+  fingerprints) and fails while a changed statement has no accept.
+
+The verdict is proved only when both pass. A "Ready to merge: yes" also needs the
+`proofs` job green at the head, with every other CI job and step green on attempt 1, as
+before.
 
 An advisory review from another vendor may be recorded under `## Advisory review`. Its
 verdict is not read.
@@ -161,12 +168,18 @@ verdict is not read.
 - `global/skills/prove/SKILL.md` is the workflow: state, map, prove, check, ask for
   review.
 - `global/hooks/proof-gate.sh` is a Stop hook. In a repository with `proofs/`, a
-  lakefile, a `*.tla` with its `.cfg`, or a `*.dfy`, it runs the checkers and the scan and
-  exits 2 with the checker's last lines when they fail. It lets a repository with no proofs
-  pass, and it reports a missing tool as a failure rather than passing it.
+  lakefile, a `*.tla` with its `.cfg`, or a `*.dfy`, it runs its own installed copy of
+  `scripts/check_proofs.py` (never the repository's, which the agent could edit): the full
+  check where `proofs/PROPERTIES.md` exists, and `--any-layout` elsewhere (every checker on
+  what it finds, and the scan; that passes as "checked", never proved). Unless the checker
+  passes it exits 2 with the checker's last lines. It lets a repository with no proofs pass,
+  and it reports a missing tool as a failure rather than passing it: the first stop is
+  blocked; when Claude stops again straight after and a missing tool is the only problem, it
+  lets the turn end and tells the user nothing was checked. Rule 5 is the PR's, not the hook's.
 - `global/install.sh` installs these idempotently, backs up each file it changes, merges
   the hook into `~/.claude/settings.json` with `jq` without dropping existing hooks, and
-  takes `--uninstall`. It is tested only against a temporary `HOME`.
+  takes `--uninstall`. It is tested only against a temporary `HOME`
+  (`tests/test_global.py`). `global/README.md` has the install steps and the limits.
 
 ## 7. CI
 

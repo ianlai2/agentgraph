@@ -431,15 +431,24 @@ MUTANTS = [
         ],
     ),
     Mutant(
-        "a-seed-need-not-extend-its-spec",
-        "tests/runners/test_proofs.py::test_each_rule_fails_on_a_model_that_breaks_it[a-seed-that-does-not-extend-its-spec]",
-        [
-            (
-                PROOFS_,
-                '        if not re.search(rf"^\\s*EXTENDS\\s+{spec}\\s*$", code_of(p), re.MULTILINE):',
-                "        if False:",
-            ),
-        ],
+        "a-seed-need-not-be-its-spec",
+        "tests/runners/test_proofs.py::test_each_rule_fails_on_a_model_that_breaks_it[a-seed-that-is-not-its-spec-written-out]",
+        [(PROOFS_, '        if p.read_text(encoding="utf-8").split("\\n", 1)[1:] != [whole]:', "        if False:")],
+    ),
+    Mutant(
+        "a-seed-may-extend-its-spec",
+        "tests/runners/test_proofs.py::test_each_rule_fails_on_a_model_that_breaks_it[a-seed-that-extends-its-spec]",
+        [(PROOFS_, '        if p.read_text(encoding="utf-8").split("\\n", 1)[1:] != [whole]:', "        if False:")],
+    ),
+    Mutant(
+        "a-seed-leaves-what-its-spec-extends-out",
+        "tests/runners/test_proofs.py::test_a_seed_is_its_spec_written_out_whole_with_what_it_extends",
+        [(PROOFS_, '            if (tla / f"{n}.tla").is_file():', "            if False:")],
+    ),
+    Mutant(
+        "check-deadlock-read-as-an-invariant",
+        "tests/runners/test_proofs.py::test_a_cfg_that_turns_deadlock_off_checks_only_its_invariants",
+        [(PROOFS_, '|VIEW|CHECK_DEADLOCK"', '|VIEW"')],
     ),
     Mutant(
         "sorry-passes",
@@ -496,6 +505,21 @@ MUTANTS = [
         ],
     ),
     Mutant(
+        "covers-need-not-be-defined",
+        "tests/runners/test_proofs.py::test_each_rule_fails_on_a_model_that_breaks_it[covers-a-name-the-file-lacks]",
+        [(PROOFS_, "            if name and not _defines(root / path, name):", "            if False:")],
+    ),
+    Mutant(
+        "an-assignment-covers",
+        "tests/runners/test_proofs.py::test_each_rule_fails_on_a_model_that_breaks_it[covers-an-assignment]",
+        [(PROOFS_, '        re.search(rf"^\\s*(?:async', '        re.search(rf"^{bare}\\s*=|^\\s*(?:async')],
+    ),
+    Mutant(
+        "an-assignment-is-a-test",
+        "tests/runners/test_proofs.py::test_each_rule_fails_on_a_model_that_breaks_it[follows-an-assignment]",
+        [(PROOFS_, '        re.search(rf"^\\s*(?:async', '        re.search(rf"^{bare}\\s*=|^\\s*(?:async')],
+    ),
+    Mutant(
         "a-follows-test-need-not-exist",
         "tests/runners/test_proofs.py::test_each_rule_fails_on_a_model_that_breaks_it[follows-a-test-that-does-not-exist]",
         [
@@ -547,8 +571,13 @@ MUTANTS = [
         "tlc-writes-trace-specs",
         "tests/runners/test_proofs.py::test_tlc_runs_without_trace_specs_in_a_meta_folder_of_its_own",
         [
-            (PROOFS_, '"-deadlock", "-noGenerateSpecTE"]', '"-deadlock"]'),
+            (PROOFS_, '"-workers", "1", "-noGenerateSpecTE"]', '"-workers", "1"]'),
         ],
+    ),
+    Mutant(
+        "tlc-never-looks-for-a-deadlock",
+        "tests/runners/test_proofs.py::test_tlc_runs_without_trace_specs_in_a_meta_folder_of_its_own",
+        [(PROOFS_, '"-workers", "1", "-noGenerateSpecTE"]', '"-workers", "1", "-deadlock", "-noGenerateSpecTE"]')],
     ),
     Mutant(
         "tlc-runs-two-workers",

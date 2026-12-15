@@ -216,6 +216,22 @@ MUTANTS = [
         [(CAN, "    if blob_id(copy) != CANONICAL_BLOB:", "    if False:")],
     ),
     Mutant(
+        "a-judge-starts-the-bare-bash",
+        "tests/repo/test_inventory.py::test_no_judge_starts_bash_by_its_bare_name",
+        [("tests/repo/test_ci_cost.py", '        [shutil.which("bash") or "bash", "-eo", "pipefail"', '        ["bash", "-eo", "pipefail"')],
+        proves="the meta-test finds the bare bash test_ci_cost.py's decide step started before CI run 49503420169 showed it",
+    ),
+    Mutant(
+        "proof-copies-not-pinned",
+        "tests/repo/test_pr_body.py::test_the_proof_checker_and_its_spec_are_the_templates_files_at_the_pinned_commit",
+        [(CAN, "        if path not in copies or blob_id(copies[path]) != blob:", "        if False:")],
+    ),
+    Mutant(
+        "proof-spec-not-judging",
+        "tests/repo/test_pr_body.py::test_what_is_not_a_judging_input_is_named_and_every_other_file_judges",
+        [(CPB, "    if path == PROOF_SPEC:\n        return False\n", "")],
+    ),
+    Mutant(
         "skips-pass-the-run",
         "tests/repo/test_no_skips.py::test_a_skipped_or_expected_failure_fails_the_run",
         [("tests/repo/conftest.py", "        session.exitstatus = 1", "        pass")],
