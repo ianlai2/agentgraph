@@ -37,7 +37,7 @@ def test_call_budget(make_orc):
 
 
 def test_orchestrators_sharing_a_mailbox_never_both_start_the_last_call(make_orc):
-    """P-bud-1 (Budget.tla, seeded bug "twostep"): the call budget was read, then counted, in two
+    """P-bud-2 (Budget.tla, seeded bug "twostep"): the call budget was read, then counted, in two
     statements, so two orchestrators on one mailbox that both read before either counted both started the
     last call. The test and the count are one statement now: of two connections that both see one call
     left, exactly one starts it."""

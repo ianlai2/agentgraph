@@ -6,12 +6,13 @@ The verification spec gave a run's final PASS/FAIL to a verification agent: a ve
 
 ## What Changes
 
-- `proofs/`: TLA+ models (TLC) of the mailbox, the run lifecycle, the human gate, the final gate, budgets and cross-session pause/resume, each invariant with a seeded-bug cfg TLC must reject; Dafny proofs of the budget and hop decisions and of how a run ends; `proofs/PROPERTIES.md` mapping every P-id to its statement, checks and code, both ways.
-- `graph/scripts/check_proofs.py` (`agentgraph.runners.proofs`): the pass rule, checked by script, with verdicts `proved`, `failed` and `unreviewed`; the template repository had no copy of the spec or the script, so both are written here (`docs/proof-verification-spec.md`).
+- `docs/proof-verification-spec.md`: agentic-starter's specification, copied word for word (its branch `proof-verification` at a7b55e0).
+- `proofs/`: TLA+ models (TLC) of the mailbox, the run lifecycle, the human gate, the final gate, budgets and cross-session pause/resume, each invariant with a seeded bug TLC must reject; Dafny proofs of the budget and hop decisions and of how a run ends; `proofs/PROPERTIES.md` mapping every id to its file, code and test, both ways.
+- `graph/scripts/check_proofs.py` (`agentgraph.runners.proofs`): the spec's pass rule, checked by script, with verdicts `proved`, `failed` and `unreviewed`, written here to the spec's interface because the template had no copy of its script.
 - The verifier node becomes the prover: an agent may write proofs, but the run's verdict is the checkers', run read-only on the handed-off commit through the gate's sandbox. A run ends `done` only on `proved` and a test gate proven isolated.
 - The vendor gate no longer decides anything: a checker of any vendor loads, the vendor is recorded, and `--allow-same-vendor` is only recorded.
-- Two fixes the models found, with tests and mutants: the call budget is tested and counted in one statement (P-bud-1), and a final is checked again in the transaction that applies it (P-gate-2).
-- CI job `proofs`: TLC and Dafny pinned by hash, the agreement tests, then `check_proofs`.
+- Three fixes the models found, with tests and mutants: the call budget is tested and counted in one statement (P-bud-2), a final is checked again in the transaction that applies it (P-gate-2), and a claimed batch reaches the agent in send order (P-mbx-4).
+- CI job `proofs`: TLC and Dafny pinned by hash, the agreement tests, then `check_proofs --base --pr-body`.
 
 ## Impact
 

@@ -1,7 +1,7 @@
 """Proof verification: the vendor gate no longer decides a pass.
 
 A run with a verifier (the prover) ends done only on the checkers' `proved` for the handed-off commit and a
-test gate proven isolated (decide.final_end, RunEnd_spec.dfy). The vendor of any agent's model is recorded
+test gate proven isolated (decide.final_end, proofs/dafny/RunEnd.dfy). The vendor of any agent's model is recorded
 and decides nothing: a same-vendor prover loads and its proof counts, and no agent's own `pass`, whatever
 its vendor, ends a run. `--allow-same-vendor` is kept only as a recorded flag.
 """

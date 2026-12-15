@@ -17,17 +17,23 @@ LIVE == {"running", "paused"}
 AWAITING == "awaiting_acceptance"
 Statuses == RUN_ENDS \cup LIVE \cup {AWAITING, "cancelled", "oops"}
 
-VARIABLES status, ended
+(* prev: the status before the last change; endedAs: the first status the run
+   ended with, or NONE: history the properties read, which the code does not keep. *)
+NONE == "none"
 
-vars == <<status, ended>>
+VARIABLES status, prev, endedAs
+
+vars == <<status, prev, endedAs>>
 
 (* A run has ended once it is in none of the states a run goes on from by
    itself: not live and not waiting for the human. *)
 Ended(s) == s \notin LIVE \cup {AWAITING}
 
-Init == status = "running" /\ ended = FALSE
+Init == status = "running" /\ prev = "running" /\ endedAs = NONE
 
-Go(s) == status' = s /\ ended' = (ended \/ Ended(s))
+Go(s) == /\ status' = s
+         /\ prev' = status
+         /\ endedAs' = IF endedAs = NONE /\ Ended(s) THEN s ELSE endedAs
 
 (* Orchestrator._finish: only from LIVE, only with a status on RUN_ENDS (it raises
    otherwise). The watchdog ends a quiet run stalled or dead_lettered from running.
@@ -51,15 +57,19 @@ Next == Finish \/ Quiet \/ Await \/ Accept \/ Reject \/ Pause \/ Resume \/ Reviv
 Spec == Init /\ [][Next]_vars
 
 -----------------------------------------------------------------------------
-(* P-run-1, first half: a run ends only with a status on the orchestrator's list. *)
-EndsOnlyListed == Ended(status) => status \in RUN_ENDS
+(* As the owner stated it: a run ends only with a status on the orchestrator's
+   list, and never changes once ended. False: `cancelled` ends a run and is not
+   on the list, and `stalled` and `dead_lettered` are revived (PROPERTIES.md). *)
+\* P-run-1
+EndsListedAndNeverChanges ==
+  /\ Ended(status) => status \in RUN_ENDS
+  /\ endedAs # NONE => status = endedAs
 
-(* P-run-1, second half: once ended, a run's status never changes. *)
-NeverChangesOnceEnded == [][Ended(status) => status' = status]_status
-
-(* P-run-1r, proposed for the owner's review (unreviewed): a run ends only with a
-   status on the list or `cancelled`; only a quiet end (stalled, dead_lettered) is
-   ever left, and only for running or cancelled. *)
-EndsListedOrCancelled == Ended(status) => status \in RUN_ENDS \cup {"cancelled"}
-OnlyQuietEndsReopen == [][Ended(status) /\ status' # status => status \in QUIET /\ status' \in {"running", "cancelled"}]_status
+(* What the code does: a run ends only with a status on the list or
+   `cancelled`; once ended it changes only from a quiet end (stalled,
+   dead_lettered), and only to running or cancelled. *)
+\* P-run-2
+EndsListedOrCancelledReopensOnlyQuiet ==
+  /\ Ended(status) => status \in RUN_ENDS \cup {"cancelled"}
+  /\ (Ended(prev) /\ prev # status) => (prev \in QUIET /\ status \in {"running", "cancelled"})
 =============================================================================

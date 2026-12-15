@@ -1,10 +1,11 @@
 """The orchestrator's decisions that proofs/dafny states and proves, as pure functions.
 
-`budget_refusal` and `hop_lands` are BudgetSpec's `MayStart` and `HopLands` (proofs/dafny/Budget_spec.dfy),
-`final_end` is RunEndSpec's `FinalEnd` (proofs/dafny/RunEnd_spec.dfy). The orchestrator calls these, not
-copies of them, and proofs/tests/test_agreement.py compares them with the Dafny functions on a generated
-grid. P-bud-1 and P-bud-2 are proved of `budget_refusal` and `hop_lands`, P-end-1 of `final_end`. `claim_call` is the same budget test made atomic in SQL, so two orchestrators sharing a mailbox can
-never both start the last call (TLA+ Budget.tla, seeded bug "twostep"); the agreement test runs it too.
+`budget_refusal` and `hop_lands` are `MayStart` and `HopLands` of proofs/dafny/Budget.dfy, `final_end` is
+`FinalEnd` of proofs/dafny/RunEnd.dfy. The orchestrator calls these, not copies of them, and
+proofs/tests/test_agreement.py compares them with the Dafny functions on a generated grid. P-bud-1 and
+P-bud-4 are proved of `budget_refusal` and `hop_lands`; P-end-1, P-end-2 and P-end-3 of `final_end`.
+`claim_call` is the same budget test made atomic in SQL, so two orchestrators sharing a mailbox never both
+start the last call (P-bud-2, Budget.tla, seeded bug "twostep"); the agreement test runs it too.
 """
 
 from __future__ import annotations

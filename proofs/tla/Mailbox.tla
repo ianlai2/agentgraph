@@ -14,7 +14,8 @@
    at any step, which only adds behaviours. An expired lease on the last
    attempt is dead-lettered by the next claim.
 
-   BUG selects a seeded bug (proofs/tla/*.bug-*.cfg); "none" is the code. *)
+   BUG selects a seeded bug (proofs/tla/bugs/); "none" is the code. MailboxCrashes.tla and
+   MailboxNoFailures.tla check the same model under other bounds. *)
 EXTENDS Naturals, Sequences, FiniteSets
 
 CONSTANTS Senders, Recipients, WorkersPerRecipient, MaxMsgs, MaxAttempts, CallFailures, Crashes, BUG
@@ -129,26 +130,33 @@ Next ==
 Spec == Init /\ [][Next]_vars
 
 -----------------------------------------------------------------------------
-(* P-mbx-1, first half: each message is delivered (its result applied) at most once. *)
-DeliveredAtMostOnce ==
-  \A k, l \in 1..Len(delivered) : k # l => delivered[k] # delivered[l]
-
-(* P-mbx-1, second half: in send order per channel (sender, recipient). *)
+(* Delivered in send order per channel (sender, recipient). *)
 DeliveredInSendOrder ==
   \A k, l \in 1..Len(delivered) :
     (k < l /\ msg[delivered[k]].snd = msg[delivered[l]].snd /\ msg[delivered[k]].rcp = msg[delivered[l]].rcp)
       => delivered[k] < delivered[l]
 
-(* P-mbx-2: no message is lost when a worker crashes and restarts: every sent
-   message is delivered or still queued (a lease, which a restart reclaims once
-   it runs out, counts as still queued). *)
+(* Every sent message is delivered or still queued (a lease, which a restart
+   reclaims once it runs out, counts as still queued). *)
 NoMessageLost ==
   \A i \in Ids : msg[i].st \in {"unsent", "queued", "leased", "done"}
 
-(* P-mbx-2r, proposed (unreviewed), what the code does by design: no message is
-   lost silently: every sent message is delivered, still queued or leased, or
-   dead only after its last attempt or a failure that must not be retried (which
-   ends the run dead_lettered, naming it). *)
+(* Each message is delivered (its result applied) at most once. *)
+\* P-mbx-3
+DeliveredAtMostOnce ==
+  \A k, l \in 1..Len(delivered) : k # l => delivered[k] # delivered[l]
+
+(* As the owner stated it: each message is delivered at most once, in send
+   order per channel. False: a retried or crashed message is overtaken
+   (PROPERTIES.md). *)
+\* P-mbx-1
+OnceInSendOrder == DeliveredAtMostOnce /\ DeliveredInSendOrder
+
+(* What the code does by design: no message is lost silently: every sent
+   message is delivered, still queued or leased, or dead only after its last
+   attempt or a failure that must not be retried (which ends the run
+   dead_lettered, naming it). *)
+\* P-mbx-5
 NoMessageLostSilently ==
   \A i \in Ids : msg[i].st = "dead" => (msg[i].att >= MaxAttempts \/ msg[i].nr)
 

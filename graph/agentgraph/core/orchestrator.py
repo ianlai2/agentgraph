@@ -57,7 +57,7 @@ LIVE = ("running", "paused")  # run states in which an in-flight action may stil
 # Every status a run can end with. notify and the console read this list, so a new one is never missed (C66).
 # P-run-1 (proofs/tla/RunLifecycle.tla) states that a run ends only with a status on this list and never
 # changes once ended: TLC finds both false (`cancelled` is not on it; Control revives `stalled` and
-# `dead_lettered`). P-run-1r, proposed and unreviewed, states what the code does.
+# `dead_lettered`). P-run-2 states what the code does, for the owner's review.
 # A finisher's `fail`: the run is over and its goal was not met (steering, after the template's fourth live attempt)
 GOAL_FAILED = "goal_failed"
 RUN_ENDS = (
@@ -93,7 +93,7 @@ INCONCLUSIVE = "[inconclusive: no test gate ran]"
 NO_VERIFIER = "[inconclusive: no verifier in the graph]"
 # The proof rule (proof verification, replacing the vendor gate): a run with a verifier, the prover, ends done
 # only when the checkers, run read-only on the handed-off commit by agentgraph and never by the agent, say
-# `proved`, and its test gate passed isolated (decide.final_end, proved in proofs/dafny/RunEnd_spec.dfy). The
+# `proved`, and its test gate passed isolated (decide.final_end, proved in proofs/dafny/RunEnd.dfy). The
 # vendor of the prover's model is recorded and decides nothing.
 VERIFIED_COMMIT = "_verified_commit"  # set by _validate on an accepted `final`; rechecked where it is applied
 # Item E, the owner's rule: a test gate gives pass or fail only when it is isolated (it cannot write the
@@ -360,10 +360,11 @@ class Orchestrator:
     def _claim(self, agent: str) -> list[sqlite3.Row]:
         """Lease every ready message for the oldest pending run in this agent's inbox.
         Each claim bumps `attempts`, which is the batch's fencing token (design D4).
-        Modelled in proofs/tla/Mailbox.tla: P-mbx-1 (at most once holds; send order fails when a message
-        waits out a retry's backoff or a dead worker's lease while a later one is claimed; P-mbx-1o, send
-        order with no failure, holds) and P-mbx-2 (fails: the last attempt is dead-lettered by design;
-        P-mbx-2r, nothing lost silently, holds)."""
+        Modelled in proofs/tla/Mailbox.tla and its variants (proofs/PROPERTIES.md): P-mbx-1, at most once
+        in send order, is false (a message that waits out a retry's backoff or a dead worker's lease is
+        overtaken by a later one); P-mbx-2, nothing lost when a worker crashes, is false (the last attempt
+        is dead-lettered by design); P-mbx-3 (at most once), P-mbx-4 (send order with no failure) and
+        P-mbx-5 (nothing lost silently) hold."""
         now = self.clock()
         cap = self.limits.max_attempts
         with self.store.tx() as db:
@@ -390,13 +391,16 @@ class Orchestrator:
             ).fetchone()
             if not row:
                 return []
-            return db.execute(
+            leased = db.execute(
                 "UPDATE messages SET status='leased', lease_until=?, attempts=attempts+1"
                 " WHERE recipient=? AND run_id=? AND"
                 " (status='queued' OR (status='leased' AND lease_until<?)) AND attempts<?"
                 " RETURNING *",
                 (now + self.limits.lease_seconds, agent, row["run_id"], now, cap),
             ).fetchall()
+            # SQLite leaves the order of RETURNING rows unspecified; the agent reads the batch in send order
+            # (P-mbx-4: MailboxNoFailures.tla delivers a batch by id).
+            return sorted(leased, key=lambda m: m["id"])
 
     async def _worker(self, node: Node):
         while True:
@@ -478,9 +482,9 @@ class Orchestrator:
             return self._fail_batch(node, run_id, fence, err, retry=False)
         if over := self._over_wall(run):  # the whole run's wall clock, before the call as the budgets are
             return self._finish(run_id, "timed_out", over)
-        # P-bud-1: the test and the count are one statement, so two orchestrators on the mailbox never both
+        # P-bud-2: the test and the count are one statement, so two orchestrators on the mailbox never both
         # start the last call (Budget.tla, seeded bug "twostep"); before the spend, so failing calls can't
-        # keep spending. On a refusal, decide.budget_refusal (proved in Budget_spec.dfy) says why.
+        # keep spending. On a refusal, decide.budget_refusal (P-bud-1, proved in Budget.dfy) says why.
         lim = self.limits
         if not claim_call(self.store.db, run_id, lim.max_calls, lim.max_tokens, lim.max_gpu_hours):
             return self._finish(run_id, "failed", self._why_no_call(run_id))
@@ -654,7 +658,8 @@ class Orchestrator:
                     if s["to"] in self._wake:
                         woken.add(s["to"])
                 hops = db.execute("SELECT hops FROM runs WHERE id=?", (run_id,)).fetchone()["hops"]
-                if not hop_lands(hops, self.limits.max_hops):  # before the commit: none of the action lands
+                # P-bud-3 (Budget.tla): checked before the commit, so none of an action past the limit lands
+                if not hop_lands(hops, self.limits.max_hops):
                     raise _OverHops()
                 if VERIFIED_COMMIT in action:  # P-gate-2: the handoff a final was verified for is still the
                     # handoff, read in the transaction that ends the run (FinalGate.tla, seeded bug "norecheck")
@@ -739,7 +744,7 @@ class Orchestrator:
         """Why a `final` must wait (review risk 7), or "" when it may go: in a graph with a verifier (the
         prover), the latest verdict must be `proved` (the checkers' verdict on the handed-off commit, never
         the agent's), its gate a pass or one that never ran (`inconclusive`, or `none` in old records), and
-        its SHA the current handoff's; decide.final_end decides (RunEnd_spec.dfy).
+        its SHA the current handoff's; decide.final_end decides (proofs/dafny/RunEnd.dfy).
         Also returns how the run ends, and the commit the verdict is for, which the transaction that applies
         the final checks again (P-gate-2). `board` is the board as the finishing action leaves it, its own
         artifacts applied (codex round 9, row 3)."""

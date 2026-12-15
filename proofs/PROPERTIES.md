@@ -1,50 +1,58 @@
 # Properties
 
-Every property the proofs check, mapped to its statement, its checks and the code it is about. The map is
-read by `graph/scripts/check_proofs.py` (the rules: `docs/proof-verification-spec.md`) both ways: every
-P-id names its checks and its code, the code names the P-id, and every checked TLA+ property and every
-lemma a `*_spec.dfy` states has a row here.
+Every property the proofs state, one row each, in the columns of docs/proof-verification-spec.md (section 2).
+`graph/scripts/check_proofs.py` reads this table: each row's file declares the id on the line before the
+statement, its Covers file names the id back, and its Follows test exists. A change to a row, a statement or
+a cfg needs the owner's accept, by fingerprint, under `## Spec review` in the PR (rule 5).
 
-- **Source** `owner`: the statement the owner gave, as given. `proposed`: a statement written here, for the
-  owner's review. A proposed property is never `proved`, whatever the checkers say: it is `unreviewed`.
-- **Kind** `tla`: **Checks** are `<property>@<cfg>` under `proofs/tla`; each cfg states its bounds.
-  `dafny`: **Checks** are lemmas a `proofs/dafny/*_spec.dfy` states, proved in its `*_proof.dfy`.
-- **Verdict** is what the checkers give the row; `check_proofs` fails when this column says otherwise.
+The owner stated P-mbx-1, P-mbx-2, P-run-1, P-gate-1, P-gate-2, P-comms-1 and P-bud-1. The others are
+restatements and companions written with them, for the owner to accept or refuse. Every TLA+ invariant has
+a seeded bug in `proofs/tla/bugs/` that TLC must reject while the spec without it holds; a false property
+has none that counts.
 
-| P-id | Source | Statement | Kind | Checks | Code | Verdict |
-|---|---|---|---|---|---|---|
-| P-mbx-1 | owner | Each message is delivered at most once, in send order per channel. | tla | `DeliveredAtMostOnce@Mailbox.once.cfg`, `DeliveredInSendOrder@Mailbox.order.cfg` | `graph/agentgraph/core/orchestrator.py` | failed |
-| P-mbx-1o | proposed | With no call failing and no worker crashing, messages are delivered in send order per channel. | tla | `DeliveredInSendOrder@Mailbox.order-nofail.cfg` | `graph/agentgraph/core/orchestrator.py` | unreviewed |
-| P-mbx-2 | owner | No message is lost when a worker crashes and restarts (it is delivered or still queued). | tla | `NoMessageLost@Mailbox.noloss.cfg` | `graph/agentgraph/core/orchestrator.py` | failed |
-| P-mbx-2r | proposed | No message is lost silently: it is delivered, still pending, or dead only after its last attempt or a failure that must not be retried. | tla | `NoMessageLostSilently@Mailbox.lossless.cfg` | `graph/agentgraph/core/orchestrator.py` | unreviewed |
-| P-run-1 | owner | A run ends only with a status on the orchestrator's list, and never changes once ended. | tla | `EndsOnlyListed@RunLifecycle.ends.cfg`, `NeverChangesOnceEnded@RunLifecycle.final.cfg` | `graph/agentgraph/core/orchestrator.py` | failed |
-| P-run-1r | proposed | A run ends only with a status on the list or `cancelled`; once ended it changes only from `stalled` or `dead_lettered`, and only to `running` or `cancelled`. | tla | `EndsListedOrCancelled@RunLifecycle.proposed.cfg`, `OnlyQuietEndsReopen@RunLifecycle.proposed.cfg` | `graph/agentgraph/core/orchestrator.py` | unreviewed |
-| P-gate-1 | owner | A question to the human is only ever answered by the human. | tla | `OnlyTheHumanAnswers@HumanGate.main.cfg` | `graph/agentgraph/core/orchestrator.py` | proved |
-| P-gate-2 | owner | A run reaches done only after a passing gate on the exact handed-off commit. | tla | `DoneOnlyOnTheHandoffsProvedIsolatedPass@FinalGate.main.cfg` | `graph/agentgraph/core/orchestrator.py` | proved |
-| P-comms-1 | owner | A session that received "pause" pushes nothing until it receives "resume". | tla | `NoPushWhilePaused@Pause.main.cfg` | none (a rule for agent sessions; no product code carries it) | proved |
-| P-bud-1 | owner | No call starts after the budget is spent; one action never lands past the hop limit. | dafny | `NoCallStartsAfterTheBudgetIsSpent`, `OneActionNeverLandsPastTheHopLimit` | `graph/agentgraph/core/decide.py`, `graph/agentgraph/core/orchestrator.py` | proved |
-| P-bud-1 | owner | The same, across orchestrators sharing a mailbox. | tla | `NoCallStartsAfterTheBudgetIsSpent@Budget.calls.cfg`, `HopsNeverPastTheLimit@Budget.hops.cfg` | `graph/agentgraph/core/orchestrator.py` | proved |
-| P-bud-2 | proposed | A call starts whenever every budget has room. | dafny | `ACallStartsWhileEveryBudgetHasRoom` | `graph/agentgraph/core/decide.py` | unreviewed |
-| P-end-1 | proposed | The run-status decision: done only on `proved` and a gate proven isolated; anything but `proved`, or a failed gate, refuses the final; a gate not isolated never ends done. | dafny | `DoneOnlyOnProvedAndAnIsolatedPass`, `OnlyProvedEnds`, `AGateNotIsolatedNeverEndsDone` | `graph/agentgraph/core/decide.py` | unreviewed |
+| Id | Reads | File | Tool | Covers | Follows |
+|---|---|---|---|---|---|
+| P-mbx-1 | Each message is delivered at most once, in send order per channel (as the owner stated it; false, see below) | proofs/tla/Mailbox.tla | tla | graph/agentgraph/core/orchestrator.py::_claim | graph/tests/core/test_mailbox_invariants.py::TestMailboxInvariants |
+| P-mbx-2 | No message is lost when a worker crashes and restarts: it is delivered or still queued (as the owner stated it; false, see below) | proofs/tla/MailboxCrashes.tla | tla | graph/agentgraph/core/orchestrator.py::_claim | graph/tests/core/test_retry.py::test_an_expired_lease_on_the_last_attempt_is_dead_lettered_not_reclaimed |
+| P-mbx-3 | Each message is delivered at most once, with two orchestrators on one mailbox, calls failing and workers crashing | proofs/tla/Mailbox.tla | tla | graph/agentgraph/core/orchestrator.py::_claim | graph/tests/core/test_leases.py::test_stale_worker_cannot_complete_reclaimed_work |
+| P-mbx-4 | With no call failing and no worker crashing, one channel's messages are delivered in send order | proofs/tla/MailboxNoFailures.tla | tla | graph/agentgraph/core/orchestrator.py::_claim | graph/tests/core/test_leases.py::test_a_claimed_batch_reaches_the_agent_in_send_order |
+| P-mbx-5 | No message is lost silently: it is delivered, queued, leased, or dead only after its last attempt or a failure that must not be retried | proofs/tla/Mailbox.tla | tla | graph/agentgraph/core/orchestrator.py::_claim | graph/tests/core/test_mailbox_invariants.py::test_a_message_is_dead_only_after_its_last_attempt |
+| P-run-1 | A run ends only with a status on the orchestrator's list, and never changes once ended (as the owner stated it; false, see below) | proofs/tla/RunLifecycle.tla | tla | graph/agentgraph/core/orchestrator.py::RUN_ENDS | graph/tests/test_notify.py::test_the_orchestrator_ends_a_run_only_with_a_listed_status |
+| P-run-2 | A run ends only with a status on the list or cancelled; once ended it changes only from stalled or dead_lettered, and only to running or cancelled | proofs/tla/RunLifecycle.tla | tla | graph/agentgraph/core/orchestrator.py::RUN_ENDS | graph/tests/core/test_run_ends.py::test_a_dead_lettered_run_revives_and_ends_like_a_stalled_one |
+| P-gate-1 | A question to the human is only ever answered by the human | proofs/tla/HumanGate.tla | tla | graph/agentgraph/core/orchestrator.py::check_graph | graph/tests/core/test_human_gate.py::test_question_to_human_is_never_claimed_by_an_agent |
+| P-gate-2 | A run reaches done only after a passing gate, with the proofs proved, on the exact handed-off commit | proofs/tla/FinalGate.tla | tla | graph/agentgraph/core/orchestrator.py::VERIFIED_COMMIT | graph/tests/core/test_final_gate.py::test_a_final_is_not_applied_once_its_handoff_was_replaced |
+| P-comms-1 | A session that received pause pushes nothing until it receives resume | proofs/tla/Pause.tla | tla | — | — |
+| P-bud-1 | No call starts after the budget is spent, and one action never lands past the hop limit | proofs/dafny/Budget.dfy | dafny | graph/agentgraph/core/decide.py::budget_refusal | proofs/tests/test_agreement.py::test_budget_refusal_is_may_start |
+| P-bud-2 | No call starts after the call budget is spent, with orchestrators sharing a mailbox | proofs/tla/Budget.tla | tla | graph/agentgraph/core/decide.py::claim_call | graph/tests/core/test_budgets.py::test_orchestrators_sharing_a_mailbox_never_both_start_the_last_call |
+| P-bud-3 | No action lands past the hop limit, with orchestrators sharing a mailbox | proofs/tla/Budget.tla | tla | graph/agentgraph/core/orchestrator.py::hop_lands | graph/tests/core/test_budgets.py::test_an_action_that_would_pass_the_hop_limit_is_not_applied |
+| P-bud-4 | A call starts whenever every budget has room | proofs/dafny/Budget.dfy | dafny | graph/agentgraph/core/decide.py::budget_refusal | proofs/tests/test_agreement.py::test_budget_refusal_is_may_start |
+| P-end-1 | A run ends done exactly when the proofs are proved and the test gate passed isolated | proofs/dafny/RunEnd.dfy | dafny | graph/agentgraph/core/decide.py::final_end | proofs/tests/test_agreement.py::test_final_end_is_final_end |
+| P-end-2 | Anything but proved, or a failed gate, refuses the final | proofs/dafny/RunEnd.dfy | dafny | graph/agentgraph/core/decide.py::final_end | proofs/tests/test_agreement.py::test_final_end_is_final_end |
+| P-end-3 | A gate not proven isolated, dogfood or no gate never ends a run done | proofs/dafny/RunEnd.dfy | dafny | graph/agentgraph/core/decide.py::final_end | proofs/tests/test_agreement.py::test_final_end_is_final_end |
 
-## Counterexamples (TLC)
+## What is false, and why (TLC's counterexamples)
 
-- **P-mbx-1, send order** (`Mailbox.order.cfg`, one worker): send m1; claim it; send m2; the call fails and
-  is retried, so m1 waits out its backoff under a live lease; m2 is claimed alone and applied; m1's lease
-  runs out, it is claimed and applied: delivered m2 before m1 on one channel. A worker that dies holding m1
-  does the same. At most once holds (`Mailbox.once.cfg`, two workers sharing the mailbox).
-- **P-mbx-2** (`Mailbox.noloss.cfg`): a worker crashes holding m1 on each of its two attempts; the next claim
-  finds the lease run out on its last attempt and dead-letters m1, by design (AGENTS.md: "No message is
-  claimed past its last attempt"). The run then ends `dead_lettered`, naming it: nothing is lost silently
-  (P-mbx-2r), but the statement as given is false.
-- **P-run-1**: `cancelled` ends a run (`Control.set_status`) and is not on `RUN_ENDS`; `stalled` and
-  `dead_lettered` are on it and are revived to `running`.
+- **P-mbx-1** (`Mailbox.cfg`): a message whose call fails and is retried keeps its lease for the backoff;
+  a later message on the same channel is claimed alone and applied first. A worker that dies holding a
+  message does the same until its lease runs out. At most once holds (P-mbx-3), and send order holds with
+  no failure (P-mbx-4).
+- **P-mbx-2** (`MailboxCrashes.cfg`): a worker crashes holding a message on each of its attempts; the next
+  claim finds the lease run out on the last attempt and dead-letters it, by design (AGENTS.md: "No message
+  is claimed past its last attempt"). The run then ends `dead_lettered`, naming it: nothing is lost
+  silently (P-mbx-5), but the statement as given is false.
+- **P-run-1** (`RunLifecycle.cfg`): `cancelled` ends a run (`Control.set_status`) and is not on `RUN_ENDS`;
+  `stalled` and `dead_lettered` are on it and are revived to `running`. P-run-2 states what the code does.
 
-## What the models are of
+## What is not proved
 
-Nothing mechanical ties a TLA+ model to the Python: each `.tla` names the functions it models, and the
-models are read against the code in review. The Dafny functions are tied to the Python by
-`proofs/tests/test_agreement.py`, which compares their answers on a generated grid with the functions the
-orchestrator calls. P-gate-2 and the call half of P-bud-1 model the code as this change leaves it: the
-transaction that applies a final reads the handoff again, and the call budget is tested and counted in one
-statement; the seeded bugs `norecheck` and `twostep` are the code before it.
+- **P-comms-1** has no Covers and no Follows: no product code carries the cross-session pause. It is the
+  rule a working session follows when a steering session sends "pause" and "resume", and the model states
+  the rule, not any session's code. agentgraph's own run pause (`Control.set_status("paused")`) is a
+  different thing: an action already in flight may still be applied while a run is paused (`LIVE`). The
+  checker fails the row until code that carries the rule exists.
+- The TLA+ models are written from the code and cite the functions they model; nothing mechanical ties a
+  model to the Python. Each row's Follows test checks the code on the cases it runs. The Dafny functions
+  are tied to the Python by `proofs/tests/test_agreement.py`, which compares their answers on a generated
+  grid with the functions the orchestrator imports.
+- TLC checks the finite model its cfg sets up; each cfg states its constants and a `\* bound:` on distinct
+  states.

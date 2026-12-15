@@ -58,9 +58,13 @@ Next == \E o \in Orchestrators : Start(o) \/ Read(o) \/ Inc(o) \/ End(o)
 Spec == Init /\ [][Next]_vars
 
 -----------------------------------------------------------------------------
-(* P-bud-1, first half: no call starts after the budget is spent. *)
+(* No call starts after the budget is spent, with orchestrators sharing the
+   mailbox (the call half of P-bud-1, which Budget.dfy proves of one decision). *)
+\* P-bud-2
 NoCallStartsAfterTheBudgetIsSpent == ~startedSpent
 
-(* P-bud-1, second half: one action never lands past the hop limit. *)
+(* One action never lands past the hop limit, across orchestrators sharing the
+   mailbox (the hop half of P-bud-1). *)
+\* P-bud-3
 HopsNeverPastTheLimit == hops <= MaxHops
 =============================================================================

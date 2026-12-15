@@ -1,24 +1,36 @@
-"""The proof checker: runs TLC and Dafny over a checkout's `proofs/` and gives one verdict.
+"""The proof checker: runs TLC, Dafny and Lean over a checkout's `proofs/` and gives one verdict.
 
-The prover node runs this, agentgraph's own copy, read-only on the handed-off commit; CI runs it through
-graph/scripts/check_proofs.py. Nothing an agent writes is trusted but the files it checks, and the checkers
-run on a copy of them, so the checkout is never written. The rules are docs/proof-verification-spec.md's:
+The rules are docs/proof-verification-spec.md's (agentic-starter's spec, copied word for word); this is
+agentgraph's implementation of its `scripts/check_proofs.py`, to the same interface: `check_proofs [--root
+DIR] [--json] [--base REF] [--pr-body FILE] [--tlc-timeout S]`. The prover node runs it read-only on the
+handed-off commit; CI runs it through graph/scripts/check_proofs.py. The checkers run on a copy of
+`proofs/`, so the checkout is never written.
 
-- every checker exits 0; TLC reports no error, leaves no state on its queue, stays within the `\\* bound:`
-  its cfg states (more distinct states is the state limit hit) and within its time; Dafny verifies at least
-  one thing with no error;
-- no `sorry`, `admit` or `axiom` anywhere in proofs/, no Dafny `assume`, `{:axiom}` or `{:verify false}`;
-- proofs/PROPERTIES.md maps every P-id to its checks and its code, and every check and every abstract Dafny
-  module back to it; every TLA+ property a row names is in that cfg's INVARIANT or PROPERTY lines;
-- every TLA+ property that holds has a seeded-bug cfg (`\\* expect: <name>`) that TLC rejects, and whose
-  constants differ from a passing cfg of the same module only in BUG;
-- the statements (every .tla and .cfg, every *_spec.dfy and PROPERTIES.md) are accepted by the owner: their
-  digest is the one given (`--accepted`, or an `Accepted: <digest>` line under `## Spec review` in the file
-  `--review` names), or none of them changed against `--base`.
+1. Every checker with files exits 0: `lake build` if proofs/lean exists; `dafny verify` on every
+   proofs/dafny file; TLC on every proofs/tla `.tla` and its `.cfg`, which must end "Model checking
+   completed. No error has been found.", exit 0 and report no property violated (with `-continue`, TLC
+   says both even when one is). A checker that is needed and not given is a failure ("missing tool").
+2. No escape hatch, comments and strings ignored: Lean `sorry`, `admit`, `native_decide`, an `axiom` not
+   in proofs/axioms-allowlist.txt, the message "declaration uses 'sorry'"; Dafny `assume`, `{:axiom}`,
+   `{:verify false}`, `{:extern}`, a body-less lemma, method or function; a TLA+ property PROPERTIES.md
+   lists that its file's `.cfg` does not name under INVARIANT or PROPERTY.
+3. TLC must finish: a timeout, states left on its queue, or more distinct states than the cfg's
+   `\\* bound:` (its stated limit) is a FAIL.
+4. PROPERTIES.md (`| Id | Reads | File | Tool | Covers | Follows |`) and the files map both ways: each row
+   names a file of its tool with a declaration whose line before it carries the id, code that exists and
+   names the id back, and, unless the proved file is the code itself, a test that exists; every id comment
+   has a row; every proof file (bug specs aside) holds a property; an id is in one row and one file.
+   Each TLA+ invariant has a seeded-bug spec, proofs/tla/bugs/<Spec>_<Invariant>_<k>.tla (first line
+   `\\* bug for: <Spec>.<Invariant>`, `EXTENDS <Spec>`, its cfg the spec's but for `BUG`) that TLC
+   rejects for that invariant alone, while the spec without the bug holds it.
+5. With `--base`, every statement changed since the base (by its fingerprint: the declaration, for TLA+
+   with its cfg and the operators both use, for Dafny its signature with requires and ensures and the
+   functions it uses, for Lean the statement up to `:=` with the defs it uses and the axiom allowlist; and
+   its PROPERTIES.md row) needs `- Accepted: <id> <fingerprint>, ...` under `## Spec review` in the file
+   `--pr-body` names. A line in a PR body does not show who wrote it.
 
-Verdicts: `proved` (every check passed and the statements are accepted), `failed` (a check failed, a checker
-did not run, or a property is false), `unreviewed` (the checks pass but a statement is proposed or not
-accepted). Only `proved` is done; the exit status is 0 only for it.
+Verdicts: `proved` (rules 1 to 4, and 5 when a base is given), `failed`, `unreviewed` (everything checks
+but a changed statement is not accepted). Only `proved` is done; the exit status is 0 only for it.
 """
 
 from __future__ import annotations
@@ -31,125 +43,146 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 PROVED, FAILED, UNREVIEWED = "proved", "failed", "unreviewed"
 SPEC_REVIEW = "## Spec review"
-BANNED = (
-    (re.compile(r"\bsorry\b"), "sorry"),
-    (re.compile(r"\badmit\b"), "admit"),
-    (re.compile(r"\baxiom\b", re.IGNORECASE), "axiom"),
-    (re.compile(r"\bassume\b"), "Dafny assume"),
-    (re.compile(r"\{:\s*verify\s+false\s*\}"), "{:verify false}"),
-)
+TOOLS = ("tla", "dafny", "lean")
+NONE_CELLS = {"—", "-", "–", ""}
+ID = re.compile(r"P-[a-z]+-[1-9][0-9]*")
+_ID_COMMENT = {
+    "tla": re.compile(r"^\s*\\\*\s*(P-[A-Za-z0-9-]+)\s*$"),
+    "dafny": re.compile(r"^\s*//\s*(P-[A-Za-z0-9-]+)\s*$"),
+    "lean": re.compile(r"^\s*--\s*(P-[A-Za-z0-9-]+)\s*$"),
+}
+_DECL = {
+    "tla": re.compile(r"^([A-Za-z_]\w*)\s*(?:\([^)]*\))?\s*=="),
+    "dafny": re.compile(
+        r"^\s*(?:(?:ghost|static|opaque|twostate|least|greatest)\s+)*"
+        r"(?:lemma|method|function|predicate)\s+(?:method\s+)?(?:\{:[^}]*\}\s*)*([A-Za-z_][\w']*)"
+    ),
+    "lean": re.compile(
+        r"^\s*(?:@\[[^\]]*\]\s*)?(?:(?:private|protected|noncomputable)\s+)*(?:theorem|lemma)\s+([\w.'?!]+)"
+    ),
+}
 _STATES = re.compile(r"([\d,]+) states generated, ([\d,]+) distinct states found, ([\d,]+) states left on queue")
 _VIOLATED = re.compile(r"(?:Invariant|Action property|Temporal property|Property) (\w+) is violated")
 _TEMPORAL = re.compile(r"Temporal properties were violated")
+_TLC_VERSION = re.compile(r"TLC2 Version ([^\s(]+)")
+_DONE = "Model checking completed. No error has been found."
 _DAFNY = re.compile(r"finished with (\d+) verified, (\d+) errors?")
-_DECL = re.compile(r"^\s*(INVARIANTS?|PROPERTY|PROPERTIES)\s+(.*)$")
+_CFG_KEYS = re.compile(r"^\s*(SPECIFICATION|INIT|NEXT|CONSTANTS?|INVARIANTS?|PROPERTY|PROPERTIES|SYMMETRY|VIEW)\b")
+_DFY_STOP = re.compile(
+    r"(?:lemma|method|function|predicate|datatype|class|trait|module|const|var|type|import|include)\b"
+)
 
 
 @dataclass
 class Model:
-    """One TLC run: a cfg, what it checks, what it expects and what TLC said."""
+    """One TLC run: a spec and its cfg, what it checks, and what TLC said."""
 
-    cfg: str
+    spec: str
     checks: list[str]
-    expect: str | None
-    bound: int | None
-    result: str = ""  # "no error", "violated <name>", or why it did not count
+    bug_for: str | None = None  # for a seeded bug: the invariant TLC must report violated
+    bound: int | None = None
+    result: str = ""  # "no error", "violated <names>", "rejected (<name> violated)" or why it did not count
+    violated: list[str] = field(default_factory=list)
     distinct: int | None = None
     generated: int | None = None
-    ok: bool = False  # for a main cfg: no error within its bound; for a bug cfg: the expected rejection
+    finished: bool = False  # TLC searched every state within the bound (a violation found on the way included)
+    ok: bool = False  # a spec: finished within its bound, nothing violated; a bug: rejected for its invariant
 
 
 @dataclass
 class Report:
     verdict: str = FAILED
     problems: list[str] = field(default_factory=list)
-    properties: dict[str, str] = field(default_factory=dict)  # P-id -> proved | failed | unreviewed
+    properties: dict[str, str] = field(default_factory=dict)  # id -> proved | failed | unreviewed
     models: list[Model] = field(default_factory=list)
     dafny: dict[str, str] = field(default_factory=dict)  # file -> "N verified" or why it failed
-    digest: str = ""
-    accepted: bool = False
+    lean: str = ""
+    checkers: dict[str, str] = field(default_factory=dict)  # tool -> version, as the tool said it
+    fingerprints: dict[str, str] = field(default_factory=dict)  # id -> 8 hex digits
+    changed: list[str] = field(default_factory=list)  # ids whose statement changed since the base
+    accepted: list[str] = field(default_factory=list)  # changed ids the PR body accepts at their fingerprint
 
 
-def statement_files(proofs: Path) -> list[Path]:
-    """What a property says, as opposed to how it is proved: a change to any needs the owner's accept."""
-    files = [*proofs.glob("tla/*.tla"), *proofs.glob("tla/*.cfg"), *proofs.glob("dafny/*_spec.dfy")]
-    files += [p for p in (proofs / "PROPERTIES.md",) if p.is_file()]
-    return sorted(p for p in files if p.is_file() and not p.is_symlink())
+# ---- reading the files, comments and strings blanked ---------------------------------------------------
 
 
-def digest(root: Path) -> str:
-    """One sha256 over every statement file's path and bytes."""
-    h = hashlib.sha256()
-    for p in statement_files(root / "proofs"):
-        h.update(p.relative_to(root).as_posix().encode() + b"\0" + hashlib.sha256(p.read_bytes()).digest())
-    return h.hexdigest()
+def _blank(text: str, line: str, block: tuple[str, str]) -> str:
+    """`text` with every comment (nested blocks too) and string literal made spaces; newlines are kept."""
+    out: list[str] = []
+    i, n = 0, len(text)
+    while i < n:
+        if text.startswith(line, i):
+            j = text.find("\n", i)
+            j = n if j < 0 else j
+        elif text.startswith(block[0], i):
+            depth, j = 1, i + len(block[0])
+            while j < n and depth:
+                if text.startswith(block[0], j):
+                    depth, j = depth + 1, j + len(block[0])
+                elif text.startswith(block[1], j):
+                    depth, j = depth - 1, j + len(block[1])
+                else:
+                    j += 1
+        elif text[i] == '"':
+            j = i + 1
+            while j < n and text[j] not in '"\n':
+                j += 2 if text[j] == "\\" else 1
+            j = min(j + 1, n)
+        else:
+            out.append(text[i])
+            i += 1
+            continue
+        out.append(re.sub(r"[^\n]", " ", text[i:j]))
+        i = j
+    return "".join(out)
 
 
-def accepted_in(review: str, want: str) -> bool:
-    """Whether `review` has an `Accepted: <want>` line under its `## Spec review` heading. A body line says
-    nothing about who wrote it: the owner's accept is the owner's only where only the owner can write it."""
-    section = review.split(SPEC_REVIEW, 1)
-    if len(section) < 2:
-        return False
-    body = re.split(r"^## ", section[1], maxsplit=1, flags=re.MULTILINE)[0]
-    return any(line.strip() == f"Accepted: {want}" for line in body.splitlines())
+def code_of(path: Path) -> str:
+    text = path.read_text(encoding="utf-8", errors="replace")
+    comments = {".dfy": ("//", ("/*", "*/")), ".lean": ("--", ("/-", "-/")), ".tla": ("\\*", ("(*", "*)"))}
+    if path.suffix in comments:
+        line, block = comments[path.suffix]
+        return _blank(text, line, block)
+    return text
 
 
-def _changed_against(root: Path, base: str) -> list[str] | None:
-    res = subprocess.run(
-        ["git", "-C", str(root), "diff", "--name-only", f"{base}...HEAD", "--", "proofs"],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
-    if res.returncode != 0:
-        return None
-    names = set(res.stdout.split())
-    now = {p.relative_to(root).as_posix() for p in statement_files(root / "proofs")}
-    gone = {n for n in names if not (root / n).exists() and _is_statement(n)}
-    return sorted((names & now) | gone)
-
-
-def _is_statement(name: str) -> bool:
-    return name == "proofs/PROPERTIES.md" or bool(
-        re.fullmatch(r"proofs/tla/[^/]+\.(tla|cfg)|proofs/dafny/[^/]+_spec\.dfy", name)
-    )
-
-
-def read_cfg(path: Path) -> tuple[list[str], str | None, int | None, dict[str, str]]:
-    """A cfg's checked properties, its `\\* expect:` name, its `\\* bound:` and its constants."""
-    text = path.read_text(encoding="utf-8")
+def read_cfg(path: Path) -> tuple[list[str], int | None, dict[str, str], list[str]]:
+    """A cfg's checked properties, its `\\* bound:`, its constants and the other names it uses."""
     checks: list[str] = []
     consts: dict[str, str] = {}
-    expect = bound = None
-    in_consts = False
-    for line in text.splitlines():
-        if m := re.match(r"^\\\*\s*expect:\s*(\w+)\s*$", line):
-            expect = m.group(1)
-        elif m := re.match(r"^\\\*\s*bound:\s*(\d+)\s*$", line):
+    names: list[str] = []
+    bound = None
+    key = ""
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        if m := re.match(r"^\\\*\s*bound:\s*(\d+)\s*$", raw):
             bound = int(m.group(1))
-        elif m := _DECL.match(line):
-            checks += m.group(2).split()
-            in_consts = False
-        elif re.match(r"^\s*CONSTANTS?\b", line):
-            in_consts = True
-        elif in_consts and (m := re.match(r"^\s+(\w+)\s*=\s*(.+?)\s*$", line)):
-            consts[m.group(1)] = m.group(2)
-        elif line.strip() and not line.startswith(" "):
-            in_consts = False
-    return checks, expect, bound, consts
+        line = raw.split("\\*", 1)[0]
+        if m := _CFG_KEYS.match(line):
+            key = {"INVARIANTS": "INVARIANT", "PROPERTIES": "PROPERTY", "CONSTANTS": "CONSTANT"}.get(
+                m.group(1), m.group(1)
+            )
+            line = line[m.end() :]
+        if key in ("INVARIANT", "PROPERTY"):
+            checks += line.split()
+        elif key == "CONSTANT":
+            if m := re.match(r"^\s*(\w+)\s*(?:=|<-)\s*(.+?)\s*$", line):
+                consts[m.group(1)] = m.group(2)
+        else:
+            names += re.findall(r"[A-Za-z_]\w*", line)
+    return checks, bound, consts, names
 
 
-def read_properties(path: Path) -> list[dict[str, str]]:
-    """The rows of PROPERTIES.md's table: | P-id | Source | Kind | File | Checks | Code | Verdict |."""
+def read_properties(path: Path) -> tuple[list[dict[str, str]], dict[str, str]]:
+    """The rows of PROPERTIES.md's table, and each row's text by id (part of its fingerprint)."""
     rows: list[dict[str, str]] = []
+    text: dict[str, str] = {}
     head: list[str] | None = None
     for line in path.read_text(encoding="utf-8").splitlines():
         if not line.startswith("|"):
@@ -160,78 +193,505 @@ def read_properties(path: Path) -> list[dict[str, str]]:
             continue
         if set("".join(cells)) <= set("-: "):
             continue
-        rows.append(dict(zip(head, cells, strict=False)))
-    return rows
+        row = dict(zip(head, cells, strict=False))
+        rows.append(row)
+        text.setdefault(row.get("id", ""), " ".join(line.split()))
+    return rows, text
 
 
-def _items(cell: str) -> list[str]:
-    return [x.strip().strip("`") for x in cell.split(",") if x.strip().strip("`")]
+def proof_files(proofs: Path) -> dict[str, list[Path]]:
+    """Every file that must hold a property, by tool (bug specs and Lake's build folder aside)."""
+    lean = proofs / "lean" / "Proofs"
+    return {
+        "tla": sorted(proofs.glob("tla/*.tla")),
+        "dafny": sorted(proofs.glob("dafny/**/*.dfy")),
+        "lean": sorted(p for p in lean.rglob("*.lean") if ".lake" not in p.parts) if lean.is_dir() else [],
+    }
 
 
-def run_tlc(models_dir: Path, cfg: Path, module: str, *, java: str, jar: str, timeout: float, meta: Path) -> str:
+def declarations(path: Path, tool: str) -> tuple[dict[str, tuple[str, int]], list[str]]:
+    """The ids the file's comments give, each with the name it introduces and its line; and problems."""
+    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    found: dict[str, tuple[str, int]] = {}
+    problems: list[str] = []
+    for n, line in enumerate(lines):
+        m = _ID_COMMENT[tool].match(line)
+        if not m:
+            continue
+        pid = m.group(1)
+        d = _DECL[tool].match(lines[n + 1]) if n + 1 < len(lines) else None
+        if d is None:
+            problems.append(f"{pid}: the line after its comment declares no {tool} statement")
+            continue
+        if pid in found:
+            problems.append(f"{pid}: given twice")
+        found[pid] = (d.group(1), n + 1)
+    return found, problems
+
+
+def _dafny_body(code: str, i: int) -> int:
+    """Where the body of the declaration whose signature starts at `i` opens, or -1 when it has none: the
+    first `{` at bracket depth 0 that is not an attribute `{:` or an expression's set display (one after an
+    operator, `(`, `,` or `in`), before the next declaration or the end of the enclosing block."""
+    depth, n = 0, len(code)
+    while i < n:
+        c = code[i]
+        if c in "([":
+            depth += 1
+        elif c in ")]":
+            depth -= 1
+        elif c == "{" and depth == 0:
+            if code.startswith("{:", i):
+                i = code.find("}", i)
+                if i < 0:
+                    return -1
+            else:
+                before = code[:i].rstrip()
+                if not before.endswith(tuple("=<>!+-*/%|&,(:[")) and not re.search(r"\b(?:in|then|else)$", before):
+                    return i
+                close = _matching(code, i)
+                if close < 0:
+                    return -1
+                i = close
+        elif c == "}" and depth == 0:
+            return -1  # the end of the enclosing module or class
+        elif (
+            depth == 0 and (i == 0 or not (code[i - 1].isalnum() or code[i - 1] in "_'.")) and _DFY_STOP.match(code, i)
+        ):
+            return -1
+        i += 1
+    return -1
+
+
+def _matching(code: str, i: int) -> int:
+    depth = 0
+    for j in range(i, len(code)):
+        depth += {"{": 1, "}": -1}.get(code[j], 0)
+        if depth == 0:
+            return j
+    return -1
+
+
+_DFY_DECL = re.compile(r"\b(lemma|method|function|predicate)\s+(?:method\s+)?(?:\{:[^}]*\}\s*)*([A-Za-z_][\w']*)")
+
+
+# ---- rule 2: escape hatches ---------------------------------------------------------------------------
+
+
+def scan(root: Path, rep: Report) -> None:
+    proofs = root / "proofs"
+    for p in sorted(proofs.glob("dafny/**/*.dfy")):
+        code, rel = code_of(p), p.relative_to(root).as_posix()
+        for pat, what in (
+            (r"\bassume\b", "an assume statement"),
+            (r"\{:\s*axiom\b", "{:axiom}"),
+            (r"\{:\s*verify\s+false\s*\}", "{:verify false}"),
+            (r"\{:\s*extern\b", "{:extern}"),
+        ):
+            if re.search(pat, code):
+                rep.problems.append(f"{rel}: {what} is not allowed")
+        for m in _DFY_DECL.finditer(code):
+            if _dafny_body(code, m.end()) < 0:
+                rep.problems.append(f"{rel}: {m.group(1)} {m.group(2)} has no body")
+    allow_file = proofs / "axioms-allowlist.txt"
+    allowed = set(allow_file.read_text(encoding="utf-8").split()) if allow_file.is_file() else set()
+    lean = proofs / "lean"
+    for p in sorted(lean.rglob("*.lean")) if lean.is_dir() else []:
+        if ".lake" in p.parts:
+            continue
+        code, rel = code_of(p), p.relative_to(root).as_posix()
+        for word in ("sorry", "admit", "native_decide"):
+            if re.search(rf"(?<![\w.']){word}(?![\w'])", code):
+                rep.problems.append(f"{rel}: {word} is not allowed")
+        for name in re.findall(r"(?<![\w.'])axiom\s+([\w.'?!]+)", code):
+            if name not in allowed:
+                rep.problems.append(f"{rel}: axiom {name} is not in proofs/axioms-allowlist.txt")
+
+
+# ---- rules 1 and 3: the checkers ------------------------------------------------------------------------
+
+
+def run_tlc(work: Path, module: str, *, java: str, jar: str, timeout: float, meta: Path, cont: bool) -> str:
     cmd = [java, "-XX:+UseParallelGC", "-cp", jar, "tlc2.TLC", "-workers", "2", "-deadlock", "-noGenerateSpecTE"]
-    cmd += ["-cleanup", "-metadir", str(meta), "-config", cfg.name, module]
+    cmd += ["-continue"] if cont else []
+    cmd += ["-cleanup", "-metadir", str(meta), "-config", f"{module}.cfg", module]
     try:
         res = subprocess.run(
-            cmd, cwd=models_dir, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout
+            cmd, cwd=work, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout
         )
     except subprocess.TimeoutExpired:
-        return "\0timeout"
+        return f"\0timeout after {timeout:g} s"
     except OSError as e:
-        return f"\0could not run TLC: {e.strerror or e}"
+        return f"\0missing tool: could not run TLC: {e.strerror or e}"
     return f"{res.stdout}\n{res.stderr}\n\0exit {res.returncode}"
 
 
-def check_model(m: Model, out: str) -> None:
+def _tail(out: str) -> str:
+    return " ".join(out.rsplit("\0", 1)[0].split())[-240:]
+
+
+def read_tlc(m: Model, out: str, rep: Report) -> None:
     if out.startswith("\0"):
         m.result = out[1:]
         return
+    if v := _TLC_VERSION.search(out):
+        rep.checkers.setdefault("tla2tools", v.group(1))
     code = out.rsplit("\0exit ", 1)[-1].strip()
+    left = None
     if s := _STATES.findall(out):
         gen, dist, left = (int(x.replace(",", "")) for x in s[-1])
         m.generated, m.distinct = gen, dist
-    else:
-        left = None
-    violated = set(_VIOLATED.findall(out))
-    if _TEMPORAL.search(out):
-        violated.add("<temporal>")
+    m.violated = sorted(set(_VIOLATED.findall(out)) | ({"<temporal>"} if _TEMPORAL.search(out) else set()))
+    within = m.bound is not None and m.distinct is not None and m.distinct <= m.bound
+    m.finished = within and _DONE in out and left == 0 and code in ("0", "12")
     if m.bound is None:
         m.result = "no `\\* bound:` line: the cfg states no limit"
     elif m.distinct is not None and m.distinct > m.bound:
         m.result = f"state limit hit: {m.distinct} distinct states, bound {m.bound}"
-    elif m.expect is None:
-        if "Model checking completed. No error has been found." in out and code == "0" and left == 0:
-            m.result, m.ok = "no error", True
+    elif m.bug_for is not None:
+        if m.violated == [m.bug_for] or (m.violated == ["<temporal>"] and m.checks == [m.bug_for]):
+            m.result, m.ok = f"rejected ({m.bug_for} violated)", True
         else:
-            m.result = "violated " + ", ".join(sorted(violated)) if violated else f"TLC exited {code}"
-    elif m.expect in violated or (violated == {"<temporal>"} and m.expect in m.checks):
-        m.result, m.ok = f"rejected ({m.expect} violated)", True
+            m.result = f"seeded bug not rejected for {m.bug_for} alone: TLC said {m.violated or _tail(out)}"
+    elif m.violated:
+        m.result = "violated " + ", ".join(m.violated)
+    elif _DONE in out and code == "0" and left == 0:
+        m.result, m.ok = "no error", True
     else:
-        m.result = f"seeded bug not rejected: expected {m.expect} violated, got {sorted(violated) or 'no error'}"
+        m.result = f"TLC did not finish (exit {code}): {_tail(out)}"
 
 
-def run_dafny(work: Path, name: str, *, dafny: str, timeout: float) -> tuple[bool, str]:
+def run_tool(cmd: list[str], cwd: Path, timeout: float, what: str) -> tuple[int | None, str]:
     try:
         res = subprocess.run(
-            [dafny, "verify", name],
-            cwd=work,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout,
+            cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout
         )
     except subprocess.TimeoutExpired:
-        return False, "timeout"
+        return None, f"timeout after {timeout:g} s"
     except OSError as e:
-        return False, f"could not run Dafny: {e.strerror or e}"
-    m = _DAFNY.search(res.stdout + res.stderr)
-    if res.returncode != 0 or m is None or int(m.group(2)) != 0:
-        tail = " ".join((res.stdout + res.stderr).split())[-300:]
-        return False, f"exit {res.returncode}: {tail}"
-    if int(m.group(1)) == 0:
-        return False, "0 verified: nothing was proved"
-    return True, f"{m.group(1)} verified"
+        return None, f"missing tool: could not run {what}: {e.strerror or e}"
+    return res.returncode, res.stdout + res.stderr
+
+
+def check_tla(
+    root: Path, flat: Path, rep: Report, *, java: str, jar: str | None, timeout: float, meta: Path
+) -> dict[tuple[str, str], bool]:
+    """Run every spec and every seeded bug; returns (spec, operator) -> whether it holds, for each check."""
+    tla = root / "proofs" / "tla"
+    specs = sorted(tla.glob("*.tla"))
+    seeds = sorted((tla / "bugs").glob("*.tla")) if (tla / "bugs").is_dir() else []
+    if not specs:
+        return {}
+    if not jar:
+        rep.problems.append("missing tool: no tla2tools.jar given (--tla-jar or TLA2TOOLS_JAR): TLC did not run")
+        return {}
+    held: dict[tuple[str, str], bool] = {}
+    consts_of: dict[str, dict[str, str]] = {}
+    for p in specs:
+        cfg = p.with_suffix(".cfg")
+        if not cfg.is_file():
+            continue  # a module others extend; rule 4 fails it if it declares a property
+        checks, bound, consts, _ = read_cfg(cfg)
+        consts_of[p.stem] = consts
+        m = Model(p.stem, checks, bound=bound)
+        if not checks:
+            m.result = "its cfg checks nothing"
+        else:
+            read_tlc(m, run_tlc(flat, p.stem, java=java, jar=jar, timeout=timeout, meta=meta / p.stem, cont=True), rep)
+        rep.models.append(m)
+        if not m.ok:
+            rep.problems.append(f"proofs/tla/{p.stem}: {m.result}")
+        for c in checks:  # with -continue TLC searches on past a violation, so each check is judged alone
+            held[(p.stem, c)] = m.finished and c not in m.violated and "<temporal>" not in m.violated
+    rejected: set[tuple[str, str]] = set()
+    for p in seeds:
+        rel = f"proofs/tla/bugs/{p.name}"
+        name = re.fullmatch(r"([A-Za-z][A-Za-z0-9]*)_([A-Za-z]\w*)_([1-9][0-9]*)", p.stem)
+        if not name:
+            rep.problems.append(f"{rel}: a bug spec is named <Spec>_<Invariant>_<k>.tla")
+            continue
+        spec, inv = name.group(1), name.group(2)
+        if p.read_text(encoding="utf-8").splitlines()[:1] != [f"\\* bug for: {spec}.{inv}"]:
+            rep.problems.append(f"{rel}: its first line must be `\\* bug for: {spec}.{inv}`")
+            continue
+        if (spec, inv) not in held:
+            rep.problems.append(f"{rel}: {spec}.cfg does not check {inv}")
+            continue
+        if not re.search(rf"^\s*EXTENDS\s+{spec}\s*$", code_of(p), re.MULTILINE):
+            rep.problems.append(f"{rel}: a bug spec is `EXTENDS {spec}`, its one change BUG in its cfg")
+            continue
+        cfg = p.with_suffix(".cfg")
+        if not cfg.is_file():
+            rep.problems.append(f"{rel}: no .cfg beside it")
+            continue
+        checks, bound, consts, _ = read_cfg(cfg)
+        same = {k: v for k, v in consts.items() if k != "BUG"} == {
+            k: v for k, v in consts_of[spec].items() if k != "BUG"
+        }
+        if checks != [inv] or not same:
+            rep.problems.append(f"{rel}: its cfg must check {inv} alone and differ from {spec}.cfg only in BUG")
+            continue
+        if consts.get("BUG") in (None, consts_of[spec].get("BUG")):
+            rep.problems.append(f"{rel}: its cfg sets no other BUG than {spec}.cfg")
+            continue
+        m = Model(p.stem, checks, bug_for=inv, bound=bound)
+        read_tlc(m, run_tlc(flat, p.stem, java=java, jar=jar, timeout=timeout, meta=meta / p.stem, cont=False), rep)
+        rep.models.append(m)
+        if not m.ok:
+            rep.problems.append(f"{rel}: {m.result}")
+        elif held[(spec, inv)]:
+            rejected.add((spec, inv))
+    for (spec, inv), ok in sorted(held.items()):
+        if (spec, inv) not in rejected:
+            why = "" if ok else f" (none counts while {spec} itself does not hold it)"
+            rep.problems.append(f"proofs/tla/{spec}.cfg: {inv} has no seeded bug that TLC rejects{why}")
+    return held
+
+
+def check_dafny(root: Path, work: Path, rep: Report, *, dafny: str | None, timeout: float) -> set[str]:
+    """Verify every Dafny file; returns the names (relative to proofs/dafny) of those that verified."""
+    files = sorted((root / "proofs" / "dafny").glob("**/*.dfy"))
+    if not files:
+        return set()
+    if not dafny:
+        rep.problems.append("missing tool: no Dafny given (--dafny or DAFNY): Dafny did not run")
+        return set()
+    code, said = run_tool([dafny, "--version"], work, 120, "Dafny")
+    if code == 0 and said.strip():
+        rep.checkers["dafny"] = said.strip().splitlines()[0]
+    good: set[str] = set()
+    for p in files:
+        name = p.relative_to(root / "proofs" / "dafny").as_posix()
+        code, out = run_tool([dafny, "verify", name], work / "dafny", timeout, "Dafny")
+        m = _DAFNY.search(out)
+        if code is None:
+            said = out
+        elif code != 0 or m is None or int(m.group(2)) != 0:
+            said = f"exit {code}: " + " ".join(out.split())[-300:]
+        elif int(m.group(1)) == 0:
+            said = "0 verified: nothing was proved"
+        else:
+            said = f"{m.group(1)} verified"
+            good.add(name)
+        rep.dafny[name] = said
+        if name not in good:
+            rep.problems.append(f"proofs/dafny/{name}: {said}")
+    return good
+
+
+def check_lean(root: Path, work: Path, rep: Report, *, lake: str | None, timeout: float) -> bool:
+    if not (root / "proofs" / "lean").is_dir():
+        return False
+    if not lake:
+        rep.problems.append("missing tool: proofs/lean exists and no lake was given (--lake or LAKE)")
+        return False
+    code, out = run_tool([lake, "build"], work / "lean", timeout, "lake")
+    if code != 0:
+        rep.lean = out if code is None else f"exit {code}: " + " ".join(out.split())[-300:]
+    elif "declaration uses 'sorry'" in out:
+        rep.lean = "declaration uses 'sorry'"
+    else:
+        rep.lean = "built"
+        return True
+    rep.problems.append(f"proofs/lean: lake build: {rep.lean}")
+    return False
+
+
+# ---- rule 4: the map ------------------------------------------------------------------------------------
+
+
+def _defines(path: Path, name: str) -> bool:
+    text = path.read_text(encoding="utf-8", errors="replace")
+    return (
+        re.search(
+            rf"^(?:\s*(?:async\s+)?(?:def|class)\s+{re.escape(name)}\b|{re.escape(name)}\s*=)", text, re.MULTILINE
+        )
+        is not None
+    )
+
+
+def check_map(root: Path, rows: list[dict[str, str]], rep: Report) -> dict[str, tuple[str, str, Path]]:
+    """The map both ways; returns id -> (tool, declared name, file) for every id a proof file declares."""
+    where: dict[str, tuple[str, str, Path]] = {}
+    for tool, files in proof_files(root / "proofs").items():
+        for p in files:
+            rel = p.relative_to(root).as_posix()
+            found, problems = declarations(p, tool)
+            rep.problems += [f"{rel}: {x}" for x in problems]
+            if not found:
+                rep.problems.append(f"{rel}: holds no property (no id comment before a declaration)")
+            for pid, (name, _) in found.items():
+                if pid in where:
+                    rep.problems.append(f"{pid}: in two files, {where[pid][2].name} and {p.name}")
+                where[pid] = (tool, name, p)
+    seen: set[str] = set()
+    for row in rows:
+        pid, tool = row.get("id", ""), row.get("tool", "").strip("` ").lower()
+        if not ID.fullmatch(pid):
+            rep.problems.append(f"PROPERTIES.md: {pid!r} is not an id (P-<area>-<n>)")
+            continue
+        if pid in seen:
+            rep.problems.append(f"{pid}: in two rows of PROPERTIES.md")
+        seen.add(pid)
+        if not row.get("reads", "").strip():
+            rep.problems.append(f"{pid}: its Reads cell is empty")
+        if tool not in TOOLS:
+            rep.problems.append(f"{pid}: tool {tool!r} is none of {', '.join(TOOLS)}")
+        file = row.get("file", "").strip("` ")
+        if pid not in where:
+            rep.problems.append(f"{pid}: no proof file declares it (its id in a comment on the line before)")
+        elif (where[pid][2].relative_to(root).as_posix(), where[pid][0]) != (file, tool):
+            rep.problems.append(f"{pid}: its row says {file} ({tool}); it is declared in {where[pid][2].name}")
+        covers = row.get("covers", "").strip("` ")
+        path, _, name = covers.partition("::")
+        if not path or not (root / path).is_file():
+            rep.problems.append(f"{pid}: Covers {covers!r} is not a file that exists")
+        else:
+            text = (root / path).read_text(encoding="utf-8", errors="replace")
+            if name and not re.search(rf"\b{re.escape(name)}\b", text):
+                rep.problems.append(f"{pid}: Covers {covers}: {path} has no {name}")
+            if not re.search(rf"\b{re.escape(pid)}\b", text):
+                rep.problems.append(f"{pid}: Covers {path} does not name it, so the map is one way only")
+        follows = row.get("follows", "").strip("` ")
+        if follows in NONE_CELLS:
+            if tool == "tla":
+                rep.problems.append(f"{pid}: a TLA+ model is never the shipped code: Follows names a test")
+        else:
+            fpath, _, fname = follows.partition("::")
+            if not (root / fpath).is_file() or not fname or not _defines(root / fpath, fname.split("::")[-1]):
+                rep.problems.append(f"{pid}: Follows {follows!r} is not a test that exists")
+    for pid in sorted(set(where) - seen):
+        rep.problems.append(f"{pid}: declared in {where[pid][2].name} but has no row in PROPERTIES.md")
+    return where
+
+
+# ---- rule 5: fingerprints and the owner's accept --------------------------------------------------------
+
+_DEF_START = {
+    "tla": re.compile(
+        r"^([A-Za-z_]\w*)\s*(?:\([^)]*\))?\s*==|^(?:RECURSIVE|VARIABLES?|CONSTANTS?|EXTENDS)\b|^[-=]{4,}"
+    ),
+    "dafny": re.compile(
+        r"^\s*(?:(?:ghost|static|opaque)\s+)*(?:function|predicate|datatype|type|const|lemma|method)\s+"
+        r"(?:method\s+)?(?:\{:[^}]*\}\s*)*([A-Za-z_]\w*)|^\s*}\s*$"
+    ),
+    "lean": re.compile(
+        r"^\s*(?:(?:private|protected|noncomputable)\s+)*(?:def|abbrev|structure|inductive|theorem|lemma)\s+"
+        r"([\w.'?!]+)|^\s*$"
+    ),
+}
+
+
+def _top_defs(files: list[Path], tool: str) -> dict[str, str]:
+    """Top-level definitions by name, as text: TLA+ operators, Dafny declarations, Lean definitions."""
+    defs: dict[str, str] = {}
+    for p in files:
+        name, buf = None, []
+        for line in [*code_of(p).splitlines(), ""]:
+            m = _DEF_START[tool].match(line)
+            if m:
+                if name:
+                    defs[name] = defs.get(name, "") + "\n".join(buf)
+                name, buf = (m.group(1) if m.lastindex else None), [line]
+            else:
+                buf.append(line)
+        if name:
+            defs[name] = defs.get(name, "") + "\n".join(buf)
+    return {k: " ".join(v.split()) for k, v in defs.items()}
+
+
+def _closure(seeds: list[str], defs: dict[str, str], skip: set[str]) -> list[str]:
+    out: list[str] = []
+    todo = list(seeds)
+    while todo:
+        n = todo.pop()
+        if n in out or n not in defs or n in skip:
+            continue
+        out.append(n)
+        todo += re.findall(r"[A-Za-z_][\w'.]*", defs[n])
+    return sorted(out)
+
+
+def _signature(path: Path, line: int, tool: str) -> str:
+    """The statement a declaration makes: Dafny's up to its body, Lean's up to `:=`."""
+    text = "\n".join(code_of(path).splitlines()[line:])
+    if tool == "dafny":
+        m = _DFY_DECL.match(text.lstrip())
+        start = len(text) - len(text.lstrip()) + (m.end() if m else 0)
+        end = _dafny_body(text, start)
+        return " ".join(text[: end if end >= 0 else len(text)].split())
+    return " ".join(text.split(":=", 1)[0].split())
+
+
+def fingerprints(root: Path) -> dict[str, str]:
+    """Each id's fingerprint: 8 hex digits of the sha256 of its statement and its PROPERTIES.md row."""
+    proofs = root / "proofs"
+    table = proofs / "PROPERTIES.md"
+    rows = read_properties(table)[1] if table.is_file() else {}
+    allow = proofs / "axioms-allowlist.txt"
+    allow_text = " ".join(allow.read_text(encoding="utf-8").split()) if allow.is_file() else ""
+    out: dict[str, str] = {}
+    for tool, paths in proof_files(proofs).items():
+        defs = _top_defs(paths, tool)
+        for p in paths:
+            for pid, (name, line) in declarations(p, tool)[0].items():
+                if tool == "tla":
+                    cfg = p.with_suffix(".cfg")
+                    cfg_text, cfg_names = "", []
+                    if cfg.is_file():
+                        cfg_text = " ".join(cfg.read_text(encoding="utf-8").split())
+                        cfg_names = read_cfg(cfg)[3]
+                    parts = [cfg_text] + [defs[n] for n in _closure([name, *cfg_names], defs, set())]
+                else:
+                    sig = _signature(p, line, tool)
+                    used = _closure(re.findall(r"[A-Za-z_][\w'.]*", sig), defs, {name})
+                    proofs_only = re.compile(r"^(?:(?:ghost|static)\s+)?(?:lemma|method|theorem)\b")
+                    parts = [sig, allow_text if tool == "lean" else ""]
+                    parts += [defs[n] for n in used if not proofs_only.match(defs[n])]
+                h = hashlib.sha256("\0".join([tool, name, rows.get(pid, ""), *parts]).encode())
+                out[pid] = h.hexdigest()[:8]
+    return out
+
+
+def accepted_in(body: str) -> dict[str, str]:
+    """The `- Accepted: <id> <fingerprint>, ...` lines under the body's `## Spec review` heading."""
+    section = body.split(SPEC_REVIEW, 1)
+    if len(section) < 2:
+        return {}
+    text = re.split(r"^## ", section[1], maxsplit=1, flags=re.MULTILINE)[0]
+    got: dict[str, str] = {}
+    for line in text.splitlines():
+        if m := re.match(r"^\s*-\s*Accepted:\s*(.*)$", line):
+            for item in m.group(1).split(","):
+                if p := re.fullmatch(r"\s*(P-[a-z]+-[0-9]+)\s+([0-9a-f]{8}|removed)\s*", item):
+                    got[p.group(1)] = p.group(2)
+    return got
+
+
+def base_fingerprints(root: Path, base: str) -> dict[str, str] | None:
+    """The fingerprints at `base`; {} when the base has no proofs/, None when the base cannot be read."""
+    git = ["git", "-C", str(root)]
+    if subprocess.run([*git, "rev-parse", "--verify", "--quiet", f"{base}^{{commit}}"], capture_output=True).returncode:
+        return None
+    res = subprocess.run([*git, "archive", "--format=tar", base, "--", "proofs"], capture_output=True)
+    if res.returncode != 0:
+        return {}
+    with tempfile.TemporaryDirectory(prefix="proofs-base-") as tmp:
+        tar = Path(tmp) / "base.tar"
+        tar.write_bytes(res.stdout)
+        with tarfile.open(tar) as t:
+            for member in t.getmembers():  # regular files only, each written under root by its plain name
+                data = t.extractfile(member) if member.isfile() else None
+                parts = Path(member.name).parts
+                if data is None or member.name.startswith("/") or ".." in parts:
+                    continue
+                dest = Path(tmp, "root", *parts)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(data.read())
+        return fingerprints(Path(tmp) / "root")
+
+
+# ---- the verdict ----------------------------------------------------------------------------------------
 
 
 def check(
@@ -240,233 +700,118 @@ def check(
     java: str = "java",
     jar: str | None = None,
     dafny: str | None = None,
+    lake: str | None = None,
+    tlc_timeout: float = 600.0,
     timeout: float = 900.0,
-    accepted: str | None = None,
-    review: str | None = None,
     base: str | None = None,
+    pr_body: str | None = None,
 ) -> Report:
     rep = Report()
     proofs = root / "proofs"
     if not (proofs / "PROPERTIES.md").is_file():
         rep.problems.append("no proofs/PROPERTIES.md: nothing to check")
         return rep
-    rep.digest = digest(root)
-    # The banned words, anywhere in proofs/ (statements, proofs and tests alike).
-    for p in sorted(proofs.rglob("*")):
-        if p.is_file() and p.suffix in (".tla", ".cfg", ".dfy", ".lean", ".md"):
-            text = p.read_text(encoding="utf-8", errors="replace")
-            for pat, what in BANNED:
-                if pat.search(text):
-                    rep.problems.append(f"{p.relative_to(root).as_posix()}: {what} is not allowed")
-    rows = read_properties(proofs / "PROPERTIES.md")
+    rows = read_properties(proofs / "PROPERTIES.md")[0]
     if not rows:
         rep.problems.append("PROPERTIES.md has no property rows")
+    scan(root, rep)
+    where = check_map(root, rows, rep)
+    rep.fingerprints = fingerprints(root)
     with tempfile.TemporaryDirectory(prefix="proofs-") as tmp:
-        work = Path(tmp) / "proofs"
+        work = Path(tmp) / "work"
         shutil.copytree(proofs, work, symlinks=True)  # the checkers write beside what they read: never the checkout
-        models = _check_tla(root, work, rep, java=java, jar=jar, timeout=timeout, meta=Path(tmp) / "meta")
-        lemmas = _check_dafny(root, work, rep, dafny=dafny, timeout=timeout)
-    _map_rows(root, rows, models, lemmas, rep)
+        flat = Path(tmp) / "tla"  # TLC finds what a module EXTENDS beside it: the specs and the bugs, one folder
+        flat.mkdir()
+        for p in [*(work / "tla").glob("*"), *(work / "tla" / "bugs").glob("*")]:
+            if p.is_file() and not p.is_symlink() and p.suffix in (".tla", ".cfg"):
+                shutil.copy(p, flat / p.name)
+        held = check_tla(root, flat, rep, java=java, jar=jar, timeout=tlc_timeout, meta=Path(tmp) / "meta")
+        verified = check_dafny(root, work, rep, dafny=dafny, timeout=timeout)
+        built = check_lean(root, work, rep, lake=lake, timeout=timeout)
+    for row in rows:
+        pid = row.get("id", "")
+        tool, name, path = where.get(pid, ("", "", proofs))
+        ok = False
+        if tool == "tla":
+            cfg = path.with_suffix(".cfg")
+            if not cfg.is_file() or name not in read_cfg(cfg)[0]:
+                rep.problems.append(f"{pid}: {name} is not under INVARIANT or PROPERTY in {cfg.name}")
+            else:
+                ok = held.get((path.stem, name), False)
+        elif tool == "dafny":
+            ok = path.relative_to(proofs / "dafny").as_posix() in verified
+        elif tool == "lean":
+            ok = built
+        if any(x.startswith(f"{pid}:") for x in rep.problems):
+            ok = False  # its row breaks the map
+        if ID.fullmatch(pid):
+            rep.properties[pid] = PROVED if ok else FAILED
+    for cfg in sorted((proofs / "tla").glob("*.cfg")):
+        named = {n for t, n, p in where.values() if t == "tla" and p.with_suffix(".cfg") == cfg}
+        for c in read_cfg(cfg)[0]:
+            if c not in named:
+                rep.problems.append(f"{cfg.name}: checks {c}, which no id declares, so no row maps it")
     if base is not None:
-        changed = _changed_against(root, base)
-        rep.accepted = changed == [] if changed is not None else False
-        if changed is None:
-            rep.problems.append(f"could not compare the statements with {base!r}")
-    rep.accepted = rep.accepted or accepted == rep.digest or (review is not None and accepted_in(review, rep.digest))
+        before = base_fingerprints(root, base)
+        if before is None:
+            rep.problems.append(f"could not read the base {base!r}")
+        else:
+            now = rep.fingerprints
+            rep.changed = sorted({i for i in now if before.get(i) != now[i]} | (set(before) - set(now)))
+            said = accepted_in(pr_body or "")
+            rep.accepted = [i for i in rep.changed if said.get(i) == now.get(i, "removed")]
+            for i in set(rep.changed) - set(rep.accepted):
+                if rep.properties.get(i) == PROVED:
+                    rep.properties[i] = UNREVIEWED
     if rep.problems or FAILED in rep.properties.values():
         rep.verdict = FAILED
-    elif not rep.accepted or UNREVIEWED in rep.properties.values():
+    elif set(rep.changed) - set(rep.accepted):
         rep.verdict = UNREVIEWED
     else:
         rep.verdict = PROVED
     return rep
 
 
-def _check_tla(root, work: Path, rep: Report, *, java, jar, timeout, meta: Path) -> dict[tuple[str, str], Model]:
-    """Run every cfg; returns (cfg name, property) -> the main model that checks it."""
-    tla = work / "tla"
-    cfgs = sorted(tla.glob("*.cfg")) if tla.is_dir() else []
-    if not cfgs:
-        rep.problems.append("no TLA+ cfg under proofs/tla")
-        return {}
-    if not jar:
-        rep.problems.append("no tla2tools.jar given (--tla-jar or TLA2TOOLS_JAR): TLC did not run")
-        return {}
-    found: dict[tuple[str, str], Model] = {}
-    by_module: dict[str, list[tuple[Model, dict[str, str]]]] = {}
-    for cfg in cfgs:
-        module = cfg.name.split(".", 1)[0]
-        checks, expect, bound, consts = read_cfg(cfg)
-        m = Model(cfg.name, checks, expect, bound)
-        if not checks:
-            m.result = "checks nothing"
-        else:
-            check_model(m, run_tlc(tla, cfg, module, java=java, jar=jar, timeout=timeout, meta=meta / cfg.name))
-        rep.models.append(m)
-        by_module.setdefault(module, []).append((m, consts))
-        if expect is None:
-            for c in checks:
-                found[(cfg.name, c)] = m
-    for ms in by_module.values():
-        mains = [(m, c) for m, c in ms if m.expect is None]
-        for m, consts in ms:
-            if m.expect is None:
-                continue
-            twin = [
-                x
-                for x, c in mains
-                if x.ok
-                and m.expect in x.checks
-                and {k: v for k, v in c.items() if k != "BUG"} == {k: v for k, v in consts.items() if k != "BUG"}
-            ]
-            if m.ok and not twin:
-                m.ok = False
-                m.result += "; no passing cfg differs from it only in BUG, so the rejection proves nothing"
-        for x, _ in mains:
-            if not x.ok:
-                continue
-            for c in x.checks:
-                if not any(m.ok and m.expect == c for m, _ in ms if m.expect is not None):
-                    rep.problems.append(f"{x.cfg}: {c} holds but no seeded-bug cfg that TLC rejects expects it")
-    for m in rep.models:
-        if m.expect is not None and not m.ok or m.expect is None and not m.ok and not m.result.startswith("violated"):
-            rep.problems.append(f"{m.cfg}: {m.result}")
-    return found
-
-
-def _check_dafny(root, work: Path, rep: Report, *, dafny, timeout) -> set[str]:
-    """Verify every Dafny file but the specs (each is verified through the proof that includes it); returns
-    the names of the lemmas the specs state, when every file verified."""
-    d = work / "dafny"
-    files = sorted(d.glob("*.dfy")) if d.is_dir() else []
-    if not files:
-        rep.problems.append("no Dafny file under proofs/dafny")
-        return set()
-    if not dafny:
-        rep.problems.append("no Dafny given (--dafny or DAFNY): Dafny did not run")
-        return set()
-    specs = [p for p in files if p.name.endswith("_spec.dfy")]
-    abstract = {m for p in specs for m in re.findall(r"abstract\s+module\s+(\w+)", p.read_text(encoding="utf-8"))}
-    refined = {m for p in files for m in re.findall(r"module\s+\w+\s+refines\s+(\w+)", p.read_text(encoding="utf-8"))}
-    for m in sorted(abstract - refined):
-        rep.problems.append(f"abstract module {m} is refined by no proof: its lemmas are unproved")
-    ok = True
-    for p in files:
-        if p in specs:
-            continue
-        good, said = run_dafny(d, p.name, dafny=dafny, timeout=timeout)
-        rep.dafny[p.name] = said
-        if not good:
-            ok = False
-            rep.problems.append(f"proofs/dafny/{p.name}: {said}")
-    lemmas = {
-        name for p in specs for name in re.findall(r"^\s*lemma\s+(\w+)", p.read_text(encoding="utf-8"), re.MULTILINE)
-    }
-    return lemmas if ok else set()
-
-
-def _map_rows(root: Path, rows, models: dict[tuple[str, str], Model], lemmas: set[str], rep: Report) -> None:
-    named_tla: set[tuple[str, str]] = set()
-    named_dfy: set[str] = set()
-    specs = root / "proofs" / "dafny"
-    stated = (
-        {
-            n
-            for p in specs.glob("*_spec.dfy")
-            for n in re.findall(r"^\s*lemma\s+(\w+)", p.read_text(encoding="utf-8"), re.MULTILINE)
-        }
-        if specs.is_dir()
-        else set()
-    )
-    for row in rows:
-        pid, kind, src = row.get("p-id", ""), row.get("kind", "").lower(), row.get("source", "").lower()
-        verdict = PROVED
-        if not re.fullmatch(r"P-[a-z]+-\d+[a-z]?", pid):
-            rep.problems.append(f"PROPERTIES.md: {pid!r} is not a P-id")
-            continue
-        code = row.get("code", "")
-        if not code.lower().startswith("none") and not _items(code):  # "none (...)": said so, no code carries it
-            rep.problems.append(f"{pid}: names no code")
-        for path in [] if code.lower().startswith("none") else _items(code):
-            f = root / path
-            if not f.is_file():
-                rep.problems.append(f"{pid}: its code {path} does not exist")
-            elif pid not in f.read_text(encoding="utf-8", errors="replace"):
-                rep.problems.append(f"{pid}: its code {path} does not name it, so the map is one way only")
-        checks = _items(row.get("checks", ""))
-        if not checks:
-            rep.problems.append(f"{pid}: checks nothing")
-        for c in checks:
-            if kind == "tla":
-                name, _, cfg = c.partition("@")
-                named_tla.add((cfg, name))
-                cfg_path = root / "proofs" / "tla" / cfg
-                if not cfg_path.is_file() or name not in read_cfg(cfg_path)[0]:
-                    rep.problems.append(f"{pid}: {name} is missing from {cfg or 'its cfg'}")
-                    verdict = FAILED
-                    continue
-                m = models.get((cfg, name))
-                if m is None or not m.ok:
-                    verdict = FAILED
-            elif kind == "dafny":
-                named_dfy.add(c)
-                if c not in stated:
-                    rep.problems.append(f"{pid}: no *_spec.dfy states lemma {c}")
-                    verdict = FAILED
-                elif c not in lemmas:
-                    verdict = FAILED
-            else:
-                rep.problems.append(f"{pid}: kind {kind!r} is neither tla nor dafny")
-                verdict = FAILED
-        if verdict == PROVED and src != "owner":
-            verdict = UNREVIEWED  # a property the owner has not stated (a proposal) is never proved
-        said = row.get("verdict", "").strip("` ").lower()
-        if said and said != verdict:
-            rep.problems.append(f"{pid}: PROPERTIES.md says {said}, the checkers say {verdict}")
-        rank = (PROVED, UNREVIEWED, FAILED)  # a P-id checked in two rows is as good as its worse one
-        rep.properties[pid] = max(verdict, rep.properties.get(pid, PROVED), key=rank.index)
-    for cfg, name in models:
-        if (cfg, name) not in named_tla:
-            rep.problems.append(f"{cfg}: {name} is checked but no P-id in PROPERTIES.md names it")
-    for name in sorted(stated - named_dfy):
-        rep.problems.append(f"lemma {name} is stated but no P-id in PROPERTIES.md names it")
-
-
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="check_proofs", description=(__doc__ or "").split("\n\n")[0])
     ap.add_argument("--root", default=".", help="the checkout whose proofs/ to check (default: .)")
     ap.add_argument("--json", action="store_true", help="print the report as JSON")
+    ap.add_argument("--base", help="a git ref: each statement changed since it needs the owner's accept")
+    ap.add_argument("--pr-body", help="a file holding the PR body, whose '## Spec review' accepts statements")
+    ap.add_argument("--tlc-timeout", type=float, default=600.0, help="seconds per TLC run (default 600)")
+    ap.add_argument("--timeout", type=float, default=900.0, help="seconds per Dafny or Lake run (default 900)")
     ap.add_argument("--tla-jar", default=os.environ.get("TLA2TOOLS_JAR"))
     ap.add_argument("--dafny", default=os.environ.get("DAFNY"))
+    ap.add_argument("--lake", default=os.environ.get("LAKE"))
     ap.add_argument("--java", default=os.environ.get("JAVA", "java"))
-    ap.add_argument("--timeout", type=float, default=900.0, help="seconds per checker run")
-    ap.add_argument("--accepted", help="the statement digest the owner accepted")
-    ap.add_argument("--review", help="a file (a PR body) whose '## Spec review' may accept the digest")
-    ap.add_argument("--base", help="a git ref: statements unchanged against it need no accept")
     a = ap.parse_args(argv)
-    review = Path(a.review).read_text(encoding="utf-8") if a.review else None
     rep = check(
         Path(a.root).resolve(),
         java=a.java,
         jar=a.tla_jar,
         dafny=a.dafny,
+        lake=a.lake,
+        tlc_timeout=a.tlc_timeout,
         timeout=a.timeout,
-        accepted=a.accepted,
-        review=review,
         base=a.base,
+        pr_body=Path(a.pr_body).read_text(encoding="utf-8") if a.pr_body else None,
     )
     if a.json:
         print(json.dumps(asdict(rep), indent=2))
     else:
         for m in rep.models:
-            print(f"TLC {m.cfg}: {m.result} ({m.distinct} distinct of bound {m.bound}, {m.generated} generated)")
+            print(f"TLC {m.spec}: {m.result} ({m.distinct} distinct of bound {m.bound}, {m.generated} generated)")
         for f, said in rep.dafny.items():
             print(f"Dafny {f}: {said}")
+        if rep.lean:
+            print(f"Lean: {rep.lean}")
         for pid, v in rep.properties.items():
-            print(f"{pid}: {v}")
+            print(f"{pid} {rep.fingerprints.get(pid, '--------')}: {v}")
         for p in rep.problems:
             print(f"problem: {p}")
-        print(f"statements {rep.digest}: {'accepted' if rep.accepted else 'not accepted'}")
+        if a.base is not None:
+            print(f"statements changed since {a.base}: {', '.join(rep.changed) or 'none'}")
+            print(f"accepted: {', '.join(rep.accepted) or 'none'}")
         print(f"verdict: {rep.verdict}")
     return 0 if rep.verdict == PROVED else 1
 

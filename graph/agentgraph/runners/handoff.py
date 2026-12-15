@@ -152,16 +152,16 @@ class VerifierHandoff(_Wrapper):
         tla_jar: str | None = None,
         dafny: str | None = None,
         java: str = "java",
-        accepted_statements: str | None = None,
-        proof_timeout: float = 900.0,
+        proof_timeout: float = 600.0,
     ):
         super().__init__(inner)
         # The prover (proof verification): the run's verdict is the checkers', run by agentgraph's own
         # agentgraph.runners.proofs on the handed-off commit through the gate's sandbox, never the agent's.
-        # The operator gives the checkers and the statement digest they accepted; without both checkers the
-        # verdict is `failed` (a checker that did not run), and without the digest at best `unreviewed`.
+        # The operator gives the checkers; without both the verdict is `failed` (a checker that did not run).
+        # The checker runs rules 1 to 4 here: the owner's review of the statements (rule 5) needs a base and a
+        # PR body, and is CI's `proofs` job's (openspec/changes/proof-verification/design.md, D5).
         self.tla_jar, self.dafny, self.java = tla_jar, dafny, java
-        self.accepted_statements, self.proof_timeout = accepted_statements, proof_timeout
+        self.proof_timeout = proof_timeout
         self.sandbox: GateSandbox = sandbox or HostSandbox()  # where the gate runs agent-written code (2.2)
         # The kernel rule: the short probe, run on this sandbox before the test command when the identity is
         # an entry's but its kernel release is one no clean probe covered. Returns the probe's verdict.
@@ -189,10 +189,9 @@ class VerifierHandoff(_Wrapper):
             return _proofs.FAILED, {"problems": ["no checkers given to the prover (tla_jar and dafny)"]}
         cmd = [sys.executable, "-I", str(Path(_proofs.__file__).resolve()), "--root", ".", "--json"]
         cmd += ["--tla-jar", str(self.tla_jar), "--dafny", str(self.dafny), "--java", self.java]
-        cmd += ["--timeout", f"{self.proof_timeout:g}"]
-        if self.accepted_statements:
-            cmd += ["--accepted", self.accepted_statements]
-        r = self.sandbox.run(cmd, path, timeout=self.proof_timeout * 4, cap=1024 * 1024, cancelled=ctx.cancelled)
+        cmd += ["--tlc-timeout", f"{self.proof_timeout:g}", "--timeout", f"{self.proof_timeout:g}"]
+        # Every spec, seeded bug and Dafny file runs in turn, each within the timeout: the whole within a bound.
+        r = self.sandbox.run(cmd, path, timeout=self.proof_timeout * 40, cap=4 * 1024 * 1024, cancelled=ctx.cancelled)
         try:
             report = json.loads(r.stdout)
             verdict = report["verdict"]
@@ -201,7 +200,7 @@ class VerifierHandoff(_Wrapper):
             return _proofs.FAILED, {"problems": [f"the checker gave no report (exit {r.returncode}): {tail}"]}
         if verdict not in (_proofs.PROVED, _proofs.FAILED, _proofs.UNREVIEWED):
             return _proofs.FAILED, {"problems": [f"the checker gave no verdict ({str(verdict)[:40]!r})"]}
-        said = {k: report.get(k) for k in ("digest", "accepted", "properties", "dafny")}
+        said = {k: report.get(k) for k in ("properties", "fingerprints", "dafny", "checkers")}
         said["problems"] = list(report.get("problems") or [])[:20]
         return verdict, said
 

@@ -5,7 +5,7 @@ import threading
 
 import pytest
 
-from agentgraph.core import Node
+from agentgraph.core import Node, control
 
 from .conftest import Beats, Deadline, FakeClock, FnRunner, StepClock, Wake, act, drive, records
 
@@ -51,6 +51,21 @@ def test_crashed_workers_messages_are_retried(make_orc):
     status = orc.store.db.execute("SELECT status FROM runs WHERE id=?", (run_id,)).fetchone()["status"]
     assert status == "ungated"
     assert len(r.calls) == 1
+
+
+def test_a_claimed_batch_reaches_the_agent_in_send_order(make_orc):
+    """P-mbx-4 (MailboxNoFailures.tla): with no failure, one channel's messages are delivered in send order.
+    A claim leases its batch with UPDATE ... RETURNING, whose row order SQLite leaves unspecified, and the
+    agent reads the batch in the order the claim gives; the claim gives it by id, which is send order."""
+    clock = FakeClock()
+    orc = make_orc([Node("a", FnRunner(lambda i, c: act()), "")], clock=clock)
+    run_id = orc.start_run("g", "a")
+    with orc.store.tx() as db:
+        for k in range(4):
+            assert control._enqueue(db, run_id, "b", "a", f"m{k}", now=clock())
+    batch = orc._claim("a")
+    ids = [m["id"] for m in batch]
+    assert ids == sorted(ids) and [m["content"] for m in batch][1:] == ["m0", "m1", "m2", "m3"]
 
 
 def test_stale_worker_cannot_complete_reclaimed_work(make_orc):

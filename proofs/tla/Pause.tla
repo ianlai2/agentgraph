@@ -37,6 +37,7 @@ Next == Steer \/ Receive \/ Push
 
 Spec == Init /\ [][Next]_vars
 
-(* P-comms-1: a session that received "pause" pushes nothing until it receives "resume". *)
+(* A session that received "pause" pushes nothing until it receives "resume". *)
+\* P-comms-1
 NoPushWhilePaused == ~pushedWhilePaused
 =============================================================================

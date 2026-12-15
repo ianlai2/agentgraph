@@ -290,7 +290,7 @@ jobs:
           PR_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           printf '%s' "$PR_BODY" > "$RUNNER_TEMP/pr-body.md"
-          python3 graph/scripts/check_proofs.py --root . --json --base "$PR_BASE" --review "$RUNNER_TEMP/pr-body.md" | tee "$RUNNER_TEMP/proofs.json"
+          python3 graph/scripts/check_proofs.py --root . --json --base "$PR_BASE" --pr-body "$RUNNER_TEMP/pr-body.md" | tee "$RUNNER_TEMP/proofs.json"
 
   repo-tests:
     # The runner stack's repo tests (AGENTS.md rules, features/ map, skill copies), with graph's own

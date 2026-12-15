@@ -1,7 +1,8 @@
-"""Proof verification: the checker's rules (agentgraph.runners.proofs, graph/scripts/check_proofs.py) and the
-prover node, whose verdict is the checkers' on the handed-off commit, never the agent's.
+"""Proof verification: the checker's rules (agentgraph.runners.proofs, graph/scripts/check_proofs.py; the rules
+are docs/proof-verification-spec.md's) and the prover node, whose verdict is the checkers' on the handed-off
+commit, never the agent's.
 
-TLC and Dafny are faked here (`run_tlc` and `run_dafny`, the two places they are called), so each rule is
+TLC, Dafny and Lake are faked here (`run_tlc` and `run_tool`, the places they are called), so each rule is
 shown on a model that breaks it, on every system; CI's `proofs` job runs the real ones on proofs/.
 """
 
@@ -19,249 +20,457 @@ from agentgraph.runners.handoff import HANDOFF, VERDICT, VerifierHandoff
 
 from .test_handoff import Inner, git, inp
 
-OK = "Model checking completed. No error has been found.\n10 states generated, 5 distinct states found, 0 states left on queue.\n\0exit 0"
+DONE = "Model checking completed. No error has been found."
+OK = f"{DONE}\n10 states generated, 5 distinct states found, 0 states left on queue.\n\0exit 0"
 
 
-def violated(name: str) -> str:
-    return f"Error: Invariant {name} is violated.\n7 states generated, 4 distinct states found, 2 states left on queue.\n\0exit 12"
+def continued(name: str) -> str:
+    """What TLC says with -continue when an invariant is violated: it searches on, says no error, exits 0."""
+    return f"Error: Invariant {name} is violated.\n{OK}"
 
 
-def build(root: Path, **over: str) -> Path:
-    """A proofs/ tree whose every rule holds; `over` replaces a file (path under proofs/ -> content)."""
-    files = {
-        "tla/M.tla": "---- MODULE M ----\nVARIABLE x\n====\n",
-        "tla/M.main.cfg": '\\* bound: 100\nSPECIFICATION Spec\nCONSTANTS\n  N = 2\n  BUG = "none"\nINVARIANT Inv\n',
-        "tla/M.bug-x.cfg": '\\* expect: Inv\n\\* bound: 100\nSPECIFICATION Spec\nCONSTANTS\n  N = 2\n  BUG = "x"\nINVARIANT Inv\n',
-        "dafny/A_spec.dfy": "abstract module ASpec {\n  function F(x: int): int { x }\n  lemma L(x: int) ensures F(x) == x\n}\n",
-        "dafny/A_proof.dfy": 'include "A_spec.dfy"\nmodule AProof refines ASpec {\n  lemma L(x: int) { }\n}\n',
-        "PROPERTIES.md": (
-            "| P-id | Source | Statement | Kind | Checks | Code | Verdict |\n|---|---|---|---|---|---|---|\n"
-            "| P-m-1 | owner | Inv holds. | tla | `Inv@M.main.cfg` | `code.py` | proved |\n"
-            "| P-a-1 | owner | L holds. | dafny | `L` | `code.py` | proved |\n"
-        ),
+def violated(name: str, code: int = 12) -> str:
+    return f"Error: Invariant {name} is violated.\n7 states generated, 4 distinct states found, 2 states left on queue.\n\0exit {code}"
+
+
+TABLE = "| Id | Reads | File | Tool | Covers | Follows |\n|---|---|---|---|---|---|\n"
+ROW_M = "| P-m-1 | Inv holds | proofs/tla/M.tla | tla | code.py::f | test_code.py::test_f |\n"
+ROW_A = "| P-a-1 | L holds | proofs/dafny/A.dfy | dafny | code.py::f | — |\n"
+M_TLA = "---- MODULE M ----\nCONSTANTS N, BUG\nVARIABLE x\nSmall == x \\in 0..N\n\\* P-m-1\nInv == Small\n====\n"
+M_CFG = '\\* bound: 100\nSPECIFICATION Spec\nCONSTANTS\n  N = 2\n  BUG = "none"\nINVARIANT Inv\n'
+BUG_TLA = "\\* bug for: M.Inv\n---- MODULE M_Inv_1 ----\nEXTENDS M\n====\n"
+A_DFY = "module A {\n  function F(x: int): int { x }\n\n  // P-a-1\n  lemma L(x: int)\n    ensures F(x) in {x}\n  {\n  }\n}\n"
+
+
+def build(root: Path, **over: str | None) -> Path:
+    """A proofs/ tree whose every rule holds; `over` replaces a file (path under the root -> content, or
+    None to leave it out)."""
+    files: dict[str, str | None] = {
+        "proofs/tla/M.tla": M_TLA,
+        "proofs/tla/M.cfg": M_CFG,
+        "proofs/tla/bugs/M_Inv_1.tla": BUG_TLA,
+        "proofs/tla/bugs/M_Inv_1.cfg": M_CFG.replace('"none"', '"x"'),
+        "proofs/dafny/A.dfy": A_DFY,
+        "proofs/PROPERTIES.md": TABLE + ROW_M + ROW_A,
+        "code.py": "# P-m-1 and P-a-1 are about this file\ndef f():\n    return 1\n",
+        "test_code.py": "def test_f():\n    pass\n",
     }
-    files.update(over)
+    files.update({k.replace("__", "/"): v for k, v in over.items()})
     for rel, text in files.items():
-        p = root / "proofs" / rel
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(text, encoding="utf-8")
-    (root / "code.py").write_text("# P-m-1 and P-a-1 are about this file\n")
+        if text is not None:
+            p = root / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(text, encoding="utf-8")
     return root
 
 
 @pytest.fixture
 def fake(monkeypatch):
-    """What TLC says per cfg (default: no error for a main cfg, the expected rejection for a bug cfg) and
-    what Dafny says per file (default: 2 verified)."""
-    said: dict[str, str] = {}
-    dafny: dict[str, tuple[bool, str]] = {}
+    """What TLC says per module (default: no error for a spec, its invariant violated for a bug spec), what
+    Dafny says per file (default: 2 verified) and what lake says (default: built)."""
+    tlc: dict[str, str] = {}
+    tool: dict[str, tuple[int | None, str]] = {}
     calls: list[tuple[str, Path]] = []
 
-    def run_tlc(models_dir, cfg, module, *, java, jar, timeout, meta):
-        calls.append((cfg.name, models_dir))
-        (models_dir / "states").mkdir(exist_ok=True)  # TLC writes beside what it reads
-        expect = proofs.read_cfg(cfg)[1]
-        return said.get(cfg.name, violated(expect) if expect else OK)
+    def run_tlc(work, module, *, java, jar, timeout, meta, cont):
+        calls.append((module, work))
+        (work / "states").mkdir(exist_ok=True)  # TLC writes beside what it reads
+        checks = proofs.read_cfg(work / f"{module}.cfg")[0]
+        return tlc.get(module, violated(checks[0]) if "_" in module else OK)
 
-    def run_dafny(work, name, *, dafny: str, timeout):
-        calls.append((name, work))
-        (work / f"{name}-py").mkdir(exist_ok=True)
-        return dafny_said.get(name, (True, "2 verified"))
+    def run_tool(cmd, cwd, timeout, what):
+        calls.append((" ".join(cmd[1:]), cwd))
+        (cwd / "out").mkdir(exist_ok=True)
+        if cmd[1:] == ["--version"]:
+            return 0, "4.9.1\n"
+        default = (
+            (0, "built\n")
+            if cmd[1:] == ["build"]
+            else (0, "Dafny program verifier finished with 2 verified, 0 errors\n")
+        )
+        return tool.get(cmd[-1], default)
 
-    dafny_said = dafny
     monkeypatch.setattr(proofs, "run_tlc", run_tlc)
-    monkeypatch.setattr(proofs, "run_dafny", run_dafny)
-    return said, dafny, calls
+    monkeypatch.setattr(proofs, "run_tool", run_tool)
+    return tlc, tool, calls
 
 
 def check(root: Path, **kw):
-    return proofs.check(root, jar=kw.pop("jar", "tla2tools.jar"), dafny=kw.pop("dafny", "dafny"), **kw)
+    kw.setdefault("jar", "tla2tools.jar")
+    kw.setdefault("dafny", "dafny")
+    kw.setdefault("lake", "lake")
+    return proofs.check(root, **kw)
 
 
-def test_a_model_that_holds_and_whose_seeded_bug_is_rejected_is_proved_once_accepted(tmp_path, fake):
+def test_a_model_that_holds_and_whose_seeded_bug_is_rejected_is_proved(tmp_path, fake):
     root = build(tmp_path)
     rep = check(root)
-    assert (rep.verdict, rep.problems, rep.properties) == ("unreviewed", [], {"P-m-1": "proved", "P-a-1": "proved"})
-    rep = check(root, accepted=rep.digest)
-    assert (rep.verdict, rep.accepted) == ("proved", True)
-    assert proofs.main(["--root", str(root), "--tla-jar", "j", "--dafny", "d", "--accepted", rep.digest]) == 0
+    assert (rep.verdict, rep.problems, rep.properties) == ("proved", [], {"P-m-1": "proved", "P-a-1": "proved"})
+    assert [(m.spec, m.ok) for m in rep.models] == [("M", True), ("M_Inv_1", True)]
+    assert rep.checkers == {"dafny": "4.9.1"} and set(rep.fingerprints) == {"P-m-1", "P-a-1"}
+    assert proofs.main(["--root", str(root), "--tla-jar", "j", "--dafny", "d"]) == 0
+    fake[0]["M"] = violated("Inv")
     assert proofs.main(["--root", str(root), "--tla-jar", "j", "--dafny", "d"]) == 1
 
 
-BROKEN = {
-    "a-false-property": ({}, {"M.main.cfg": violated("Inv")}, {}, None),
-    "a-timeout": ({}, {"M.main.cfg": "\0timeout"}, {}, "timeout"),
-    "the-state-limit": (
+def _lean(**files: str) -> dict[str, str]:
+    return {f"proofs__lean__{k}": v for k, v in files.items()}
+
+
+LEAN_OK = "-- P-l-1\ntheorem t : True := trivial\n"
+ROW_L = "| P-l-1 | t | proofs/lean/Proofs/T.lean | lean | code.py::f | — |\n"
+BROKEN: dict[str, tuple[dict[str, str | None], dict[str, str], dict[str, tuple[int | None, str]], str]] = {
+    # rule 1 and 3: every checker exits 0, and TLC finishes within its bound
+    "a-false-property": ({}, {"M": violated("Inv")}, {}, "violated Inv"),
+    "tlc-continue-says-no-error-beside-a-violation": ({}, {"M": continued("Inv")}, {}, "violated Inv"),
+    "a-timeout": ({}, {"M": "\0timeout after 5 s"}, {}, "timeout"),
+    "the-state-limit": ({}, {"M": OK.replace("5 distinct", "500 distinct")}, {}, "state limit hit: 500"),
+    "states-left": ({}, {"M": OK.replace("0 states left", "3 states left")}, {}, "did not finish"),
+    "no-bound": ({"proofs__tla__M.cfg": M_CFG.replace("\\* bound: 100\n", "")}, {}, {}, "no `\\* bound:` line"),
+    "a-dafny-error": ({}, {}, {"A.dfy": (4, "1 error")}, "A.dfy: exit 4"),
+    "nothing-verified": ({}, {}, {"A.dfy": (0, "finished with 0 verified, 0 errors")}, "nothing was proved"),
+    "lake-fails": (
+        {**_lean(**{"Proofs/T.lean": LEAN_OK}), "proofs__PROPERTIES.md": TABLE + ROW_M + ROW_A + ROW_L},
         {},
-        {"M.main.cfg": OK.replace("5 distinct", "500 distinct")},
-        {},
-        "state limit hit: 500 distinct states, bound 100",
+        {"build": (1, "error")},
+        "lake build: exit 1",
     ),
-    "states-left": ({}, {"M.main.cfg": OK.replace("0 states left", "3 states left")}, {}, "TLC exited 0"),
-    "no-bound": ({"tla/M.main.cfg": "SPECIFICATION Spec\nINVARIANT Inv\n"}, {}, {}, "no `\\* bound:` line"),
-    "a-seeded-bug-not-rejected": ({}, {"M.bug-x.cfg": OK}, {}, "seeded bug not rejected"),
+    "lean-sorry-message": (
+        {**_lean(**{"Proofs/T.lean": LEAN_OK}), "proofs__PROPERTIES.md": TABLE + ROW_M + ROW_A + ROW_L},
+        {},
+        {"build": (0, "warning: declaration uses 'sorry'")},
+        "declaration uses 'sorry'",
+    ),
+    # seeded bugs
+    "a-seeded-bug-not-rejected": ({}, {"M_Inv_1": OK}, {}, "seeded bug not rejected"),
+    "a-seed-rejected-for-a-parse-error": (
+        {},
+        {"M_Inv_1": "Semantic errors:\n\0exit 255"},
+        {},
+        "seeded bug not rejected",
+    ),
+    "a-seed-rejected-for-another-invariant": ({}, {"M_Inv_1": violated("Other")}, {}, "seeded bug not rejected"),
     "a-seed-that-differs-in-more-than-bug": (
-        {"tla/M.bug-x.cfg": '\\* expect: Inv\n\\* bound: 100\nCONSTANTS\n  N = 3\n  BUG = "x"\nINVARIANT Inv\n'},
+        {"proofs__tla__bugs__M_Inv_1.cfg": M_CFG.replace("N = 2", "N = 3").replace('"none"', '"x"')},
         {},
         {},
-        "the rejection proves nothing",
+        "differ from M.cfg only in BUG",
     ),
-    "a-property-with-no-seed": ({"tla/M.bug-x.cfg": None}, {}, {}, "no seeded-bug cfg that TLC rejects expects it"),
-    "sorry": (
-        {"dafny/A_proof.dfy": 'include "A_spec.dfy"\nmodule AProof refines ASpec {\n  lemma L(x: int) { sorry }\n}\n'},
+    "a-seed-with-the-specs-own-bug": ({"proofs__tla__bugs__M_Inv_1.cfg": M_CFG}, {}, {}, "sets no other BUG"),
+    "a-seed-that-does-not-extend-its-spec": (
+        {"proofs__tla__bugs__M_Inv_1.tla": BUG_TLA.replace("EXTENDS M", "EXTENDS Naturals")},
         {},
         {},
-        "sorry",
+        "EXTENDS M",
     ),
-    "admit": ({"tla/M.tla": "---- MODULE M ----\n\\* admit\n====\n"}, {}, {}, "admit"),
-    "an-axiom": ({"tla/M.tla": "---- MODULE M ----\nAXIOM TRUE\n====\n"}, {}, {}, "axiom"),
+    "a-seed-whose-first-line-is-wrong": (
+        {"proofs__tla__bugs__M_Inv_1.tla": BUG_TLA.replace("M.Inv", "M.Other")},
+        {},
+        {},
+        "first line",
+    ),
+    "a-seed-misnamed": (
+        {
+            "proofs__tla__bugs__M_Inv_1.tla": None,
+            "proofs__tla__bugs__M_Inv_1.cfg": None,
+            "proofs__tla__bugs__MInv.tla": BUG_TLA,
+        },
+        {},
+        {},
+        "is named <Spec>_<Invariant>_<k>",
+    ),
+    "a-property-with-no-seed": (
+        {"proofs__tla__bugs__M_Inv_1.tla": None, "proofs__tla__bugs__M_Inv_1.cfg": None},
+        {},
+        {},
+        "Inv has no seeded bug",
+    ),
+    "a-seed-for-a-false-property": ({}, {"M": violated("Inv")}, {}, "none counts while M itself does not hold it"),
+    # rule 2: escape hatches
+    "lean-sorry": (
+        {
+            **_lean(**{"Proofs/T.lean": "-- P-l-1\ntheorem t : True := by sorry\n"}),
+            "proofs__PROPERTIES.md": TABLE + ROW_M + ROW_A + ROW_L,
+        },
+        {},
+        {},
+        "sorry is not allowed",
+    ),
+    "lean-admit": (
+        {
+            **_lean(**{"Proofs/T.lean": "-- P-l-1\ntheorem t : True := by admit\n"}),
+            "proofs__PROPERTIES.md": TABLE + ROW_M + ROW_A + ROW_L,
+        },
+        {},
+        {},
+        "admit is not allowed",
+    ),
+    "lean-native-decide": (
+        {
+            **_lean(**{"Proofs/T.lean": "-- P-l-1\ntheorem t : 1 = 1 := by native_decide\n"}),
+            "proofs__PROPERTIES.md": TABLE + ROW_M + ROW_A + ROW_L,
+        },
+        {},
+        {},
+        "native_decide is not allowed",
+    ),
+    "lean-axiom-not-allowed": (
+        {
+            **_lean(**{"Proofs/T.lean": "axiom ax : False\n-- P-l-1\ntheorem t : True := trivial\n"}),
+            "proofs__PROPERTIES.md": TABLE + ROW_M + ROW_A + ROW_L,
+        },
+        {},
+        {},
+        "axiom ax is not in",
+    ),
     "a-dafny-assume": (
-        {
-            "dafny/A_proof.dfy": 'include "A_spec.dfy"\nmodule AProof refines ASpec {\n  lemma L(x: int) { assume false; }\n}\n'
-        },
+        {"proofs__dafny__A.dfy": A_DFY.replace("  {\n  }\n}", "  {\n    assume false;\n  }\n}")},
         {},
         {},
-        "Dafny assume",
+        "an assume statement",
     ),
-    "a-dafny-axiom": (
-        {"dafny/A_proof.dfy": 'include "A_spec.dfy"\nmodule AProof refines ASpec {\n  lemma {:axiom} L(x: int)\n}\n'},
-        {},
-        {},
-        "axiom",
-    ),
+    "a-dafny-axiom": ({"proofs__dafny__A.dfy": A_DFY.replace("lemma L", "lemma {:axiom} L")}, {}, {}, "{:axiom}"),
     "verify-false": (
-        {
-            "dafny/A_proof.dfy": 'include "A_spec.dfy"\nmodule AProof refines ASpec {\n  lemma {:verify false} L(x: int) { }\n}\n'
-        },
+        {"proofs__dafny__A.dfy": A_DFY.replace("lemma L", "lemma {:verify false} L")},
         {},
         {},
         "{:verify false}",
     ),
+    "extern": ({"proofs__dafny__A.dfy": A_DFY.replace("function F", "function {:extern} F")}, {}, {}, "{:extern}"),
+    "a-bodyless-lemma": ({"proofs__dafny__A.dfy": A_DFY.replace("  {\n  }\n}", "}")}, {}, {}, "lemma L has no body"),
+    "a-bodyless-function": (
+        {"proofs__dafny__A.dfy": A_DFY.replace("function F(x: int): int { x }", "function F(x: int): int")},
+        {},
+        {},
+        "function F has no body",
+    ),
     "a-property-missing-from-its-cfg": (
         {
-            "PROPERTIES.md": "| P-id | Source | Statement | Kind | Checks | Code | Verdict |\n|---|---|---|---|---|---|---|\n| P-m-1 | owner | x | tla | `Inv@M.main.cfg`, `Other@M.main.cfg` | `code.py` | |\n| P-a-1 | owner | L | dafny | `L` | `code.py` | |\n"
+            "proofs__tla__M.tla": M_TLA.replace("====", "Other == TRUE\n===="),
+            "proofs__tla__M.cfg": M_CFG.replace("INVARIANT Inv", "INVARIANT Other"),
         },
         {},
         {},
-        "Other is missing from M.main.cfg",
+        "Inv is not under INVARIANT or PROPERTY in M.cfg",
     ),
-    "a-checked-property-no-p-id-names": (
+    # rule 4: the map both ways
+    "a-checked-operator-no-id-declares": (
         {
-            "PROPERTIES.md": "| P-id | Source | Statement | Kind | Checks | Code | Verdict |\n|---|---|---|---|---|---|---|\n| P-a-1 | owner | L | dafny | `L` | `code.py` | |\n"
+            "proofs__tla__M.tla": M_TLA.replace("====", "Other == TRUE\n===="),
+            "proofs__tla__M.cfg": M_CFG + "INVARIANT Other\n",
         },
         {},
         {},
-        "Inv is checked but no P-id",
+        "checks Other, which no id declares",
     ),
-    "a-stated-lemma-no-p-id-names": (
+    "an-id-with-no-row": ({"proofs__PROPERTIES.md": TABLE + ROW_M}, {}, {}, "P-a-1: declared in A.dfy but has no row"),
+    "a-row-no-file-declares": (
+        {"proofs__PROPERTIES.md": TABLE + ROW_M + ROW_A + ROW_A.replace("P-a-1", "P-a-2")},
+        {},
+        {},
+        "P-a-2: no proof file declares it",
+    ),
+    "an-id-that-is-not-an-integer": (
         {
-            "PROPERTIES.md": "| P-id | Source | Statement | Kind | Checks | Code | Verdict |\n|---|---|---|---|---|---|---|\n| P-m-1 | owner | x | tla | `Inv@M.main.cfg` | `code.py` | |\n"
+            "proofs__PROPERTIES.md": TABLE + ROW_M + ROW_A.replace("P-a-1", "P-a-1r"),
+            "proofs__dafny__A.dfy": A_DFY.replace("P-a-1", "P-a-1r"),
         },
         {},
         {},
-        "lemma L is stated but no P-id",
+        "'P-a-1r' is not an id",
     ),
-    "an-abstract-module-no-proof-refines": (
-        {"dafny/A_proof.dfy": "module Other {\n}\n"},
+    "an-id-in-two-rows": ({"proofs__PROPERTIES.md": TABLE + ROW_M + ROW_A + ROW_A}, {}, {}, "P-a-1: in two rows"),
+    "an-id-in-two-files": (
+        {"proofs__dafny__B.dfy": A_DFY.replace("module A", "module B")},
         {},
         {},
-        "abstract module ASpec is refined by no proof",
+        "P-a-1: in two files",
     ),
-    "a-dafny-error": ({}, {}, {"A_proof.dfy": (False, "exit 4: 1 error")}, "A_proof.dfy: exit 4"),
-    "nothing-verified": ({}, {}, {"A_proof.dfy": (False, "0 verified: nothing was proved")}, "nothing was proved"),
-    "code-that-does-not-name-its-p-id": (
-        {
-            "PROPERTIES.md": "| P-id | Source | Statement | Kind | Checks | Code | Verdict |\n|---|---|---|---|---|---|---|\n| P-m-1 | owner | x | tla | `Inv@M.main.cfg` | `other.py` | |\n| P-a-1 | owner | L | dafny | `L` | `code.py` | |\n"
-        },
+    "a-file-with-no-property": (
+        {"proofs__dafny__B.dfy": "module B {\n  function G(): int { 1 }\n}\n"},
         {},
         {},
-        "its code other.py does not exist",
+        "B.dfy: holds no property",
     ),
-    "a-verdict-column-the-checkers-contradict": (
-        {
-            "PROPERTIES.md": "| P-id | Source | Statement | Kind | Checks | Code | Verdict |\n|---|---|---|---|---|---|---|\n| P-m-1 | owner | x | tla | `Inv@M.main.cfg` | `code.py` | failed |\n| P-a-1 | owner | L | dafny | `L` | `code.py` | |\n"
-        },
+    "an-id-comment-before-no-declaration": (
+        {"proofs__dafny__A.dfy": A_DFY.replace("  // P-a-1\n", "  // P-a-1\n\n")},
         {},
         {},
-        "PROPERTIES.md says failed, the checkers say proved",
+        "declares no dafny statement",
     ),
-    "no-properties-md": ({"PROPERTIES.md": None}, {}, {}, "no proofs/PROPERTIES.md"),
+    "a-row-naming-the-wrong-file": (
+        {"proofs__PROPERTIES.md": TABLE + ROW_M + ROW_A.replace("A.dfy", "B.dfy")},
+        {},
+        {},
+        "it is declared in A.dfy",
+    ),
+    "covers-a-file-that-does-not-exist": (
+        {"proofs__PROPERTIES.md": TABLE + ROW_M + ROW_A.replace("code.py::f", "other.py")},
+        {},
+        {},
+        "Covers 'other.py' is not a file",
+    ),
+    "covers-a-name-the-file-lacks": (
+        {"proofs__PROPERTIES.md": TABLE + ROW_M + ROW_A.replace("code.py::f", "code.py::g")},
+        {},
+        {},
+        "code.py has no g",
+    ),
+    "code-that-does-not-name-its-id": (
+        {"code.py": "def f():\n    return 1\n"},
+        {},
+        {},
+        "does not name it, so the map is one way only",
+    ),
+    "follows-a-test-that-does-not-exist": (
+        {"proofs__PROPERTIES.md": TABLE + ROW_M.replace("test_f |", "test_g |") + ROW_A},
+        {},
+        {},
+        "Follows 'test_code.py::test_g' is not a test",
+    ),
+    "a-tla-row-with-no-follows": (
+        {"proofs__PROPERTIES.md": TABLE + ROW_M.replace("test_code.py::test_f", "—") + ROW_A},
+        {},
+        {},
+        "never the shipped code",
+    ),
+    "an-empty-reads": (
+        {"proofs__PROPERTIES.md": TABLE + ROW_M.replace("Inv holds", "") + ROW_A},
+        {},
+        {},
+        "Reads cell is empty",
+    ),
+    "an-unknown-tool": (
+        {"proofs__PROPERTIES.md": TABLE + ROW_M + ROW_A.replace("| dafny |", "| coq |")},
+        {},
+        {},
+        "tool 'coq'",
+    ),
+    "no-properties-md": ({"proofs__PROPERTIES.md": None}, {}, {}, "no proofs/PROPERTIES.md"),
 }
 
 
 @pytest.mark.parametrize("case", sorted(BROKEN))
 def test_each_rule_fails_on_a_model_that_breaks_it(tmp_path, fake, case):
-    files, tlc, dafny, problem = BROKEN[case]
-    root = build(tmp_path, **{k: v for k, v in files.items() if v is not None})
-    for rel, v in files.items():
-        if v is None:
-            (root / "proofs" / rel).unlink()
+    files, tlc, tool, problem = BROKEN[case]
+    root = build(tmp_path, **files)
     fake[0].update(tlc)
-    fake[1].update(dafny)
+    fake[1].update(tool)
     rep = check(root)
-    rep_accepted = check(root, accepted=rep.digest)
-    assert rep_accepted.verdict == "failed", (case, rep_accepted)
-    if problem is None:
+    assert rep.verdict == "failed", (case, rep)
+    assert any(problem in p for p in rep.problems), (case, rep.problems)
+    if case.startswith(("a-false-property", "tlc-continue")):
         assert rep.properties["P-m-1"] == "failed"
-    else:
-        assert any(problem in p for p in rep.problems), (case, rep.problems)
 
 
-def test_a_checker_that_did_not_run_fails(tmp_path, fake):
-    root = build(tmp_path)
-    for kw in ({"jar": None}, {"dafny": None}):
-        rep = check(root, **kw)
-        assert rep.verdict == "failed" and any("did not run" in p for p in rep.problems), rep.problems
-
-
-def test_a_proposed_property_is_never_proved(tmp_path, fake):
-    table = (
-        "| P-id | Source | Statement | Kind | Checks | Code | Verdict |\n|---|---|---|---|---|---|---|\n"
-        "| P-m-1r | proposed | x | tla | `Inv@M.main.cfg` | `code.py` | unreviewed |\n"
-        "| P-a-1 | owner | L | dafny | `L` | `code.py` | proved |\n"
+def test_a_failed_property_is_named_and_the_others_still_hold(tmp_path, fake):
+    """TLC runs with -continue, so a cfg that checks a false property and a true one reports each."""
+    root = build(
+        tmp_path,
+        **{
+            "proofs__tla__M.tla": M_TLA.replace("====", "\\* P-m-2\nBad == FALSE\n===="),
+            "proofs__tla__M.cfg": M_CFG + "INVARIANT Bad\n",
+            "proofs__tla__bugs__M_Bad_1.tla": BUG_TLA.replace("M.Inv", "M.Bad").replace("M_Inv_1", "M_Bad_1"),
+            "proofs__tla__bugs__M_Bad_1.cfg": M_CFG.replace('"none"', '"x"').replace("Inv", "Bad"),
+            "proofs__PROPERTIES.md": TABLE + ROW_M + ROW_M.replace("P-m-1", "P-m-2") + ROW_A,
+            "code.py": "# P-m-1 P-m-2 P-a-1\ndef f():\n    return 1\n",
+        },
     )
-    root = build(tmp_path, **{"PROPERTIES.md": table})
-    (root / "code.py").write_text("# P-m-1r P-a-1\n")
+    fake[0]["M"] = continued("Bad")
     rep = check(root)
-    rep = check(root, accepted=rep.digest)
-    assert (rep.verdict, rep.properties["P-m-1r"]) == ("unreviewed", "unreviewed")
+    assert rep.verdict == "failed"
+    assert rep.properties == {"P-m-1": "proved", "P-m-2": "failed", "P-a-1": "proved"}
+
+
+def test_comments_and_strings_are_ignored_and_tla_assume_is_not_dafnys(tmp_path, fake):
+    root = build(
+        tmp_path,
+        **{
+            "proofs__dafny__A.dfy": A_DFY.replace(
+                "module A {",
+                'module A {\n  // assume {:axiom} {:extern} sorry\n  /* lemma X() */\n  const s := "assume";',
+            ),
+            "proofs__tla__M.tla": M_TLA.replace("VARIABLE x", "VARIABLE x\nASSUME N > 0\n(* axiom sorry *)"),
+            **_lean(
+                **{
+                    "Proofs/T.lean": '-- sorry admit\n/- axiom a : False -/\ndef s := "native_decide"\n-- P-l-1\ntheorem t : True := trivial\n'
+                }
+            ),
+            "proofs__PROPERTIES.md": TABLE + ROW_M + ROW_A + ROW_L,
+            "code.py": "# P-m-1 P-a-1 P-l-1\ndef f():\n    return 1\n",
+        },
+    )
+    rep = check(root)
+    assert (rep.verdict, rep.problems) == ("proved", [])
+    assert rep.lean == "built" and rep.properties["P-l-1"] == "proved"
+
+
+@pytest.mark.parametrize("missing", ["jar", "dafny", "lake"])
+def test_a_checker_that_did_not_run_fails(tmp_path, fake, missing):
+    root = build(
+        tmp_path,
+        **{
+            **_lean(**{"Proofs/T.lean": LEAN_OK}),
+            "proofs__PROPERTIES.md": TABLE + ROW_M + ROW_A + ROW_L,
+            "code.py": "# P-m-1 P-a-1 P-l-1\ndef f():\n    return 1\n",
+        },
+    )
+    assert check(root).verdict == "proved"
+    rep = check(root, **{missing: None})
+    assert rep.verdict == "failed" and any(p.startswith("missing tool") for p in rep.problems), rep.problems
+
+
+def _commit(root: Path, msg: str) -> None:
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", msg)
 
 
 def test_the_statements_need_the_owners_accept(tmp_path, fake):
-    """The digest covers every statement (each .tla and .cfg, bug cfgs included, each *_spec.dfy and
-    PROPERTIES.md) and no proof; an accept is the digest given, or an `Accepted:` line under `## Spec
-    review`; statements unchanged against the base need none."""
+    """Each id's fingerprint covers its statement (a TLA+ operator with its cfg and every operator either
+    uses, a Dafny signature with what its requires and ensures use, a Lean statement up to `:=`) and its
+    PROPERTIES.md row, and no proof; with a base, each changed id needs `- Accepted: <id> <fingerprint>` under
+    `## Spec review` in the PR body."""
     root = build(tmp_path)
-    first = proofs.digest(root)
-    (root / "proofs" / "dafny" / "A_proof.dfy").write_text(
-        'include "A_spec.dfy"\nmodule AProof refines ASpec {\n  lemma L(x: int) { assert true; }\n}\n'
-    )
-    assert proofs.digest(root) == first
-    for rel in ("tla/M.tla", "tla/M.bug-x.cfg", "dafny/A_spec.dfy", "PROPERTIES.md"):
-        p = root / "proofs" / rel
+    first = proofs.fingerprints(root)
+    a = root / "proofs" / "dafny" / "A.dfy"
+    a.write_text(A_DFY.replace("  {\n  }\n}", "  {\n    assert F(x) == x;\n  }\n}"))
+    assert proofs.fingerprints(root) == first  # a proof body is no statement
+    for rel, old, new, pid in (
+        ("proofs/dafny/A.dfy", "ensures F(x) in {x}", "ensures F(x) in {x, 1}", "P-a-1"),
+        ("proofs/dafny/A.dfy", "function F(x: int): int { x }", "function F(x: int): int { x + 0 }", "P-a-1"),
+        ("proofs/tla/M.tla", "Small == x \\in 0..N", "Small == x \\in 1..N", "P-m-1"),
+        ("proofs/tla/M.cfg", "N = 2", "N = 3", "P-m-1"),
+        ("proofs/PROPERTIES.md", "L holds", "L always holds", "P-a-1"),
+    ):
+        p = root / rel
         before = p.read_text()
-        p.write_text(before + "\n")
-        assert proofs.digest(root) != first, rel
+        p.write_text(before.replace(old, new))
+        now = proofs.fingerprints(root)
+        assert now[pid] != first[pid], rel
+        assert all(now[i] == first[i] for i in now if i != pid), rel
         p.write_text(before)
-    review = f"## Retro\nAccepted: {first}\n\n## Spec review\n\nAccepted: {first}\n\n## Next\n"
-    assert proofs.accepted_in(review, first) and not proofs.accepted_in(
-        review.replace("## Spec review", "## Other"), first
-    )
-    assert check(root, review=review).verdict == "proved"
+    a.write_text(A_DFY)
     git(root, "init", "-q", "-b", "main")
     git(root, "config", "user.email", "t@example.invalid")
     git(root, "config", "user.name", "t")
-    git(root, "add", ".")
-    git(root, "commit", "-qm", "base")
+    _commit(root, "base")
     git(root, "checkout", "-qb", "change")
-    (root / "proofs" / "dafny" / "A_proof.dfy").write_text(
-        'include "A_spec.dfy"\nmodule AProof refines ASpec {\n  lemma L(x: int) { }\n}\n'
-    )
-    git(root, "commit", "-qam", "a proof only")
-    assert check(root, base="main").verdict == "proved"
-    (root / "proofs" / "tla" / "M.bug-x.cfg").write_text((root / "proofs" / "tla" / "M.bug-x.cfg").read_text() + "\n")
-    git(root, "commit", "-qam", "a statement")
-    assert check(root, base="main").verdict == "unreviewed"
+    assert (check(root, base="main").verdict, check(root, base="main").changed) == ("proved", [])
+    a.write_text(A_DFY.replace("ensures F(x) in {x}", "ensures F(x) == x"))
+    _commit(root, "a statement")
+    rep = check(root, base="main")
+    fp = rep.fingerprints["P-a-1"]
+    assert (rep.verdict, rep.changed, rep.properties["P-a-1"]) == ("unreviewed", ["P-a-1"], "unreviewed")
+    body = f"## Spec review\n\n- Statements changed: P-a-1\n- Accepted: P-a-1 {fp}\n\n## Next\n"
+    assert check(root, base="main", pr_body=body).verdict == "proved"
+    assert check(root, base="main", pr_body=body.replace("## Spec review", "## Retro")).verdict == "unreviewed"
+    assert check(root, base="main", pr_body=body.replace(fp, first["P-a-1"])).verdict == "unreviewed"
+    assert check(root, base="no-such-ref").verdict == "failed"
+    (root / "proofs" / "PROPERTIES.md").write_text(TABLE + ROW_M)
+    a.unlink()
+    _commit(root, "a removed property")
+    rep = check(root, base="main", pr_body="## Spec review\n- Accepted: P-a-1 removed\n")
+    assert (rep.changed, rep.accepted, rep.verdict) == (["P-a-1"], ["P-a-1"], "proved")
 
 
 def test_the_checkers_never_write_the_checkout(tmp_path, fake):
@@ -269,7 +478,7 @@ def test_the_checkers_never_write_the_checkout(tmp_path, fake):
     before = sorted(p.relative_to(root).as_posix() for p in root.rglob("*"))
     check(root)
     assert sorted(p.relative_to(root).as_posix() for p in root.rglob("*")) == before
-    assert all(root not in where.parents for _, where in fake[2])
+    assert fake[2] and all(root not in where.parents and where != root for _, where in fake[2])
 
 
 def test_tlc_runs_without_trace_specs_in_a_meta_folder_of_its_own(tmp_path, monkeypatch):
@@ -280,13 +489,12 @@ def test_tlc_runs_without_trace_specs_in_a_meta_folder_of_its_own(tmp_path, monk
         return subprocess.CompletedProcess(cmd, 0, OK.rsplit("\0", 1)[0], "")
 
     monkeypatch.setattr(proofs.subprocess, "run", fake_run)
-    out = proofs.run_tlc(
-        tmp_path, tmp_path / "M.main.cfg", "M", java="java", jar="t.jar", timeout=5, meta=tmp_path / "meta"
-    )
+    out = proofs.run_tlc(tmp_path, "M", java="java", jar="t.jar", timeout=5, meta=tmp_path / "meta", cont=True)
     assert out.endswith("\0exit 0")
     cmd = seen["cmd"]
-    assert {"-noGenerateSpecTE", "-cleanup", "-deadlock"} <= set(cmd)
+    assert {"-noGenerateSpecTE", "-cleanup", "-deadlock", "-continue"} <= set(cmd)
     assert cmd[cmd.index("-metadir") + 1] == str(tmp_path / "meta") and cmd[-1] == "M"
+    assert cmd[cmd.index("-config") + 1] == "M.cfg"
 
 
 # The prover node
@@ -341,13 +549,14 @@ def test_the_provers_verdict_is_the_checkers_on_the_handed_off_commit(repo, verd
     """The verdict in the record and the `verdict` artifact the next agent reads are the checkers', run by
     agentgraph's own checker on a fresh checkout of exactly the handed-off commit; the agent's `pass` is kept
     after it as its review and decides nothing."""
-    box = _ProofBox(json.dumps({"verdict": verdict, "digest": "d", "accepted": True, "problems": []}))
-    res = prove(repo, box, tla_jar="t.jar", dafny="dafny", accepted_statements="d")
+    box = _ProofBox(json.dumps({"verdict": verdict, "properties": {}, "problems": []}))
+    res = prove(repo, box, tla_jar="t.jar", dafny="dafny", proof_timeout=60)
     assert res.meta["verdict"] == verdict
     art = next(a["content"] for a in res.action["artifacts"] if a["key"] == VERDICT)
     assert art.startswith(f"{verdict} (agentgraph's proof checkers") and "decides nothing" in art
     ((cmd, where),) = box.commands
-    assert cmd[2] == str(Path(proofs.__file__).resolve()) and cmd[cmd.index("--accepted") + 1] == "d"
+    assert cmd[2] == str(Path(proofs.__file__).resolve()) and cmd[cmd.index("--tlc-timeout") + 1] == "60"
+    assert "--base" not in cmd and "--pr-body" not in cmd  # rule 5 is CI's (design D5)
     assert git(where, "rev-parse", "HEAD") == git(repo, "rev-parse", "HEAD")
 
 

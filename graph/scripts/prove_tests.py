@@ -300,6 +300,17 @@ MUTANTS = [
     # Proof verification: the prover's verdict is the checkers', the checker's rules, and the orchestrator's
     # decisions as the functions proofs/dafny proves
     Mutant(
+        "a-batch-is-claimed-newest-first",
+        "tests/core/test_leases.py::test_a_claimed_batch_reaches_the_agent_in_send_order",
+        [
+            (
+                ORC,
+                '            return sorted(leased, key=lambda m: m["id"])',
+                '            return sorted(leased, key=lambda m: -m["id"])',
+            )
+        ],
+    ),
+    Mutant(
         "the-final-is-applied-on-a-replaced-handoff",
         "tests/core/test_final_gate.py::test_a_final_is_not_applied_once_its_handoff_was_replaced",
         [(ORC, "                if VERIFIED_COMMIT in action:  # P-gate-2", "                if False:  # P-gate-2")],
@@ -372,79 +383,172 @@ MUTANTS = [
     Mutant(
         "the-state-limit-is-not-checked",
         "tests/runners/test_proofs.py::test_each_rule_fails_on_a_model_that_breaks_it[the-state-limit]",
-        [(PROOFS_, "    elif m.distinct is not None and m.distinct > m.bound:", "    elif False:")],
+        [
+            (PROOFS_, "    elif m.distinct is not None and m.distinct > m.bound:", "    elif False:"),
+        ],
     ),
     Mutant(
-        "a-seed-needs-no-twin",
+        "a-violation-tlc-searched-past-counts-as-no-error",
+        "tests/runners/test_proofs.py::test_each_rule_fails_on_a_model_that_breaks_it[tlc-continue-says-no-error-beside-a-violation]",
+        [
+            (PROOFS_, "    elif m.violated:", "    elif False:"),
+        ],
+    ),
+    Mutant(
+        "each-check-is-judged-by-its-whole-cfg",
+        "tests/runners/test_proofs.py::test_a_failed_property_is_named_and_the_others_still_hold",
+        [
+            (
+                PROOFS_,
+                '            held[(p.stem, c)] = m.finished and c not in m.violated and "<temporal>" not in m.violated',
+                "            held[(p.stem, c)] = m.ok",
+            ),
+        ],
+    ),
+    Mutant(
+        "a-seed-may-differ-in-more-than-bug",
         "tests/runners/test_proofs.py::test_each_rule_fails_on_a_model_that_breaks_it[a-seed-that-differs-in-more-than-bug]",
-        [(PROOFS_, "            if m.ok and not twin:", "            if False:")],
+        [
+            (PROOFS_, "        if checks != [inv] or not same:", "        if checks != [inv]:"),
+        ],
+    ),
+    Mutant(
+        "a-seed-rejected-for-any-reason-counts",
+        "tests/runners/test_proofs.py::test_each_rule_fails_on_a_model_that_breaks_it[a-seed-rejected-for-a-parse-error]",
+        [
+            (
+                PROOFS_,
+                '        if m.violated == [m.bug_for] or (m.violated == ["<temporal>"] and m.checks == [m.bug_for]):',
+                "        if True:",
+            ),
+        ],
     ),
     Mutant(
         "a-property-needs-no-seed",
         "tests/runners/test_proofs.py::test_each_rule_fails_on_a_model_that_breaks_it[a-property-with-no-seed]",
         [
+            (PROOFS_, "        if (spec, inv) not in rejected:", "        if False:"),
+        ],
+    ),
+    Mutant(
+        "a-seed-need-not-extend-its-spec",
+        "tests/runners/test_proofs.py::test_each_rule_fails_on_a_model_that_breaks_it[a-seed-that-does-not-extend-its-spec]",
+        [
             (
                 PROOFS_,
-                "                if not any(m.ok and m.expect == c for m, _ in ms if m.expect is not None):",
-                "                if False:",
-            )
+                '        if not re.search(rf"^\\s*EXTENDS\\s+{spec}\\s*$", code_of(p), re.MULTILINE):',
+                "        if False:",
+            ),
         ],
     ),
     Mutant(
         "sorry-passes",
-        "tests/runners/test_proofs.py::test_each_rule_fails_on_a_model_that_breaks_it[sorry]",
-        [(PROOFS_, '    (re.compile(r"\\bsorry\\b"), "sorry"),\n', "")],
-    ),
-    Mutant(
-        "a-proposed-property-is-proved",
-        "tests/runners/test_proofs.py::test_a_proposed_property_is_never_proved",
-        [(PROOFS_, '        if verdict == PROVED and src != "owner":', "        if False:")],
-    ),
-    Mutant(
-        "statements-need-no-accept",
-        "tests/runners/test_proofs.py::test_a_model_that_holds_and_whose_seeded_bug_is_rejected_is_proved_once_accepted",
+        "tests/runners/test_proofs.py::test_each_rule_fails_on_a_model_that_breaks_it[lean-sorry]",
         [
             (
                 PROOFS_,
-                "    elif not rep.accepted or UNREVIEWED in rep.properties.values():",
-                "    elif UNREVIEWED in rep.properties.values():",
-            )
+                '        for word in ("sorry", "admit", "native_decide"):',
+                '        for word in ("admit", "native_decide"):',
+            ),
+        ],
+    ),
+    Mutant(
+        "a-bodyless-lemma-passes",
+        "tests/runners/test_proofs.py::test_each_rule_fails_on_a_model_that_breaks_it[a-bodyless-lemma]",
+        [
+            (PROOFS_, "            if _dafny_body(code, m.end()) < 0:", "            if False:"),
+        ],
+    ),
+    Mutant(
+        "comments-and-strings-are-scanned",
+        "tests/runners/test_proofs.py::test_comments_and_strings_are_ignored_and_tla_assume_is_not_dafnys",
+        [
+            (PROOFS_, "        return _blank(text, line, block)", "        return text"),
+        ],
+    ),
+    Mutant(
+        "a-property-need-not-be-in-its-cfg",
+        "tests/runners/test_proofs.py::test_each_rule_fails_on_a_model_that_breaks_it[a-property-missing-from-its-cfg]",
+        [
+            (
+                PROOFS_,
+                "            if not cfg.is_file() or name not in read_cfg(cfg)[0]:",
+                "            if not cfg.is_file():",
+            ),
+        ],
+    ),
+    Mutant(
+        "the-code-need-not-name-its-id",
+        "tests/runners/test_proofs.py::test_each_rule_fails_on_a_model_that_breaks_it[code-that-does-not-name-its-id]",
+        [
+            (PROOFS_, '            if not re.search(rf"\\b{re.escape(pid)}\\b", text):', "            if False:"),
+        ],
+    ),
+    Mutant(
+        "an-id-needs-no-row",
+        "tests/runners/test_proofs.py::test_each_rule_fails_on_a_model_that_breaks_it[an-id-with-no-row]",
+        [
+            (
+                PROOFS_,
+                '        rep.problems.append(f"{pid}: declared in {where[pid][2].name} but has no row in PROPERTIES.md")',
+                "        pass",
+            ),
+        ],
+    ),
+    Mutant(
+        "a-follows-test-need-not-exist",
+        "tests/runners/test_proofs.py::test_each_rule_fails_on_a_model_that_breaks_it[follows-a-test-that-does-not-exist]",
+        [
+            (
+                PROOFS_,
+                '            if not (root / fpath).is_file() or not fname or not _defines(root / fpath, fname.split("::")[-1]):',
+                "            if False:",
+            ),
+        ],
+    ),
+    Mutant(
+        "statements-need-no-accept",
+        "tests/runners/test_proofs.py::test_the_statements_need_the_owners_accept",
+        [
+            (PROOFS_, "    elif set(rep.changed) - set(rep.accepted):", "    elif False:"),
+        ],
+    ),
+    Mutant(
+        "a-function-a-statement-uses-is-not-in-its-fingerprint",
+        "tests/runners/test_proofs.py::test_the_statements_need_the_owners_accept",
+        [
+            (
+                PROOFS_,
+                "                    parts += [defs[n] for n in used if not proofs_only.match(defs[n])]",
+                "                    parts += []",
+            ),
         ],
     ),
     Mutant(
         "the-checkers-write-the-checkout",
         "tests/runners/test_proofs.py::test_the_checkers_never_write_the_checkout",
         [
-            (PROOFS_, '        work = Path(tmp) / "proofs"\n', "        work = proofs\n"),
+            (PROOFS_, '        work = Path(tmp) / "work"\n', "        work = proofs\n"),
             (PROOFS_, "        shutil.copytree(proofs, work, symlinks=True)", "        pass"),
         ],
     ),
     Mutant(
         "a-checker-that-did-not-run-passes",
-        "tests/runners/test_proofs.py::test_a_checker_that_did_not_run_fails",
+        "tests/runners/test_proofs.py::test_a_checker_that_did_not_run_fails[jar]",
         [
             (
                 PROOFS_,
-                '        rep.problems.append("no tla2tools.jar given (--tla-jar or TLA2TOOLS_JAR): TLC did not run")\n',
+                '        rep.problems.append("missing tool: no tla2tools.jar given (--tla-jar or TLA2TOOLS_JAR): TLC did not run")\n',
                 "",
-            )
-        ],
-    ),
-    Mutant(
-        "a-proof-change-needs-an-accept",
-        "tests/runners/test_proofs.py::test_the_statements_need_the_owners_accept",
-        [
-            (
-                PROOFS_,
-                '    files = [*proofs.glob("tla/*.tla"), *proofs.glob("tla/*.cfg"), *proofs.glob("dafny/*_spec.dfy")]',
-                '    files = [*proofs.glob("tla/*.tla"), *proofs.glob("tla/*.cfg"), *proofs.glob("dafny/*.dfy")]',
-            )
+            ),
         ],
     ),
     Mutant(
         "tlc-writes-trace-specs",
         "tests/runners/test_proofs.py::test_tlc_runs_without_trace_specs_in_a_meta_folder_of_its_own",
-        [(PROOFS_, '"-deadlock", "-noGenerateSpecTE"]', '"-deadlock"]')],
+        [
+            (PROOFS_, '"-deadlock", "-noGenerateSpecTE"]', '"-deadlock"]'),
+        ],
     ),
 ]
 

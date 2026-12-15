@@ -62,6 +62,7 @@ Next == Ask \/ (\E a \in Agents : WorkerDone(a)) \/ (\E a \in Agents : Ping(a)) 
 Spec == Init /\ [][Next]_vars
 
 -----------------------------------------------------------------------------
-(* P-gate-1: a question to the human is only ever answered by the human. *)
+(* A question to the human is only ever answered by the human. *)
+\* P-gate-1
 OnlyTheHumanAnswers == \A i \in Ids : (msg[i].rcp = HUMAN /\ msg[i].st = "done") => msg[i].by = HUMAN
 =============================================================================

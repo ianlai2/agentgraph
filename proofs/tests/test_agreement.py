@@ -1,7 +1,7 @@
 """The Python the orchestrator calls agrees with the Dafny functions proofs/dafny proves things of.
 
-proofs/dafny/Agreement.dfy prints, through Dafny's Python target, the answers of BudgetSpec.MayStart and
-HopLands and of RunEndSpec.FinalEnd over a generated grid; this compares each line with
+proofs/tests/Agreement.dfy prints, through Dafny's Python target, the answers of Budget.MayStart and
+HopLands and of RunEnd.FinalEnd over a generated grid; this compares each line with
 agentgraph.core.decide, the module the orchestrator imports (not a copy), and runs decide.claim_call, the
 budget test made one SQL statement, on the same grid. Run by CI's `proofs` job, which has Dafny (DAFNY);
 with no Dafny it fails: it never skips.
@@ -36,12 +36,13 @@ GATES = {
 def dafny_lines(tmp_path_factory) -> list[list[str]]:
     dafny = os.environ.get("DAFNY")
     assert dafny, "DAFNY names no Dafny: the agreement cannot be checked (it never skips)"
-    work = tmp_path_factory.mktemp("agreement")
-    for p in (ROOT / "proofs" / "dafny").glob("*.dfy"):  # Dafny writes beside its input: never in the checkout
-        shutil.copy(p, work / p.name)
+    work = tmp_path_factory.mktemp("agreement")  # Dafny writes beside its input: never in the checkout
+    shutil.copytree(ROOT / "proofs" / "dafny", work / "dafny")
+    (work / "tests").mkdir()
+    shutil.copy(ROOT / "proofs" / "tests" / "Agreement.dfy", work / "tests" / "Agreement.dfy")
     res = subprocess.run(
         [dafny, "run", "--target:py", "--no-verify", "Agreement.dfy"],
-        cwd=work,
+        cwd=work / "tests",
         capture_output=True,
         text=True,
         encoding="utf-8",

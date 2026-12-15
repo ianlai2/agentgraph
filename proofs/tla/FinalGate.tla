@@ -81,8 +81,9 @@ Next == Handoff \/ ProverStart \/ ProverEnd \/ Validate \/ Apply \/ Decide \/ Ot
 Spec == Init /\ [][Next]_vars
 
 -----------------------------------------------------------------------------
-(* P-gate-2: a run reaches done only after a passing gate (an isolated pass, with
-   the proofs proved) on the exact handed-off commit. *)
+(* A run reaches done only after a passing gate (an isolated pass, with the
+   proofs proved) on the exact handed-off commit. *)
+\* P-gate-2
 DoneOnlyOnTheHandoffsProvedIsolatedPass ==
   status = "done" =>
     /\ handoff # NONE
