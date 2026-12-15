@@ -227,7 +227,7 @@ def test_a_failed_end_needs_no_verdict_and_never_reads_as_a_pass(make_orc):
     claims nothing passed."""
     from .test_final_gate import graph, verifier
 
-    row = drive(graph(make_orc, verifier("pass"), lambda inp, ctx: _failing(fail="gave up")), "g", "c")
+    row = drive(graph(make_orc, verifier("proved"), lambda inp, ctx: _failing(fail="gave up")), "g", "c")
     assert (row["status"], row["result"]) == ("goal_failed", "gave up")
 
 

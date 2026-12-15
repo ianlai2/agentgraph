@@ -10,6 +10,21 @@ import time
 from pathlib import Path
 
 from .control import ACCEPTED, AWAITING, HUMAN, Control, _enqueue, missing_inputs
+from .decide import (
+    ACCEPTED_DOGFOOD,
+    AWAITING_END,
+    DONE,
+    GATE_DOGFOOD,
+    GATE_ISOLATED_PASS,
+    GATE_NOT_ISOLATED,
+    NO_GATE_RAN,
+    PROVED,
+    UNGATED,
+    budget_refusal,
+    claim_call,
+    final_end,
+    hop_lands,
+)
 from .records import RunRecords
 from .redaction import TOKEN_FILE, cut, redact, register_secret_file
 from .store import Store
@@ -30,6 +45,9 @@ from .types import (
 )
 
 HOP_LIMIT = "hop_limit"  # the action would have passed max_hops, so none of it was applied
+# A final whose verified handoff was replaced between its check and its transaction: not applied, retried,
+# so its next check reads the new handoff (P-gate-2)
+HANDOFF_MOVED = "handoff_moved"
 # How much of a refusal the retry prompt repeats. Every refusal starts with its reason (the orchestrator's own
 # words, or the CLI's error); what may follow is quoted agent output, up to the runner's output cap, which
 # would grow every retry prompt by its size. 500 is runner hardening 4.1's bound, not a measured one. The run
@@ -37,6 +55,9 @@ HOP_LIMIT = "hop_limit"  # the action would have passed max_hops, so none of it 
 PROMPT_ERROR_CHARS = 500
 LIVE = ("running", "paused")  # run states in which an in-flight action may still be applied
 # Every status a run can end with. notify and the console read this list, so a new one is never missed (C66).
+# P-run-1 (proofs/tla/RunLifecycle.tla) states that a run ends only with a status on this list and never
+# changes once ended: TLC finds both false (`cancelled` is not on it; Control revives `stalled` and
+# `dead_lettered`). P-run-1r, proposed and unreviewed, states what the code does.
 # A finisher's `fail`: the run is over and its goal was not met (steering, after the template's fourth live attempt)
 GOAL_FAILED = "goal_failed"
 RUN_ENDS = (
@@ -60,18 +81,21 @@ class _OverHops(Exception):
     """Raised inside the apply transaction when the action would pass the run's hop limit."""
 
 
+class _HandoffMoved(Exception):
+    """Raised inside the apply transaction when a final's verified handoff is no longer the run's handoff."""
+
+
 NO_GATE = "_ended_without_a_test_gate"  # set by _validate on an accepted `final`; read when it is applied
 # A verdict's gate: `pass`, `fail`, or `inconclusive` when no test gate ran (`none` in records made before
 # runner hardening). Only `fail` and NULL block `final`; a run that ends inconclusive says so in its result.
-NO_GATE_RAN = ("inconclusive", "none")
 INCONCLUSIVE = "[inconclusive: no test gate ran]"
 # A graph with no verifier: nothing checked the final, so it ends ungated, never done (codex, PR 5 row 1.2)
 NO_VERIFIER = "[inconclusive: no verifier in the graph]"
-# A checker (verifier, judge or auditor) from the same vendor as an implementer gives at most this, with or
-# without --allow-same-vendor (the amendment of 2026-12-09); a run that ends on it ends `inconclusive`.
-CHECKERS = ("verifier", "judge", "auditor")
-SAME_VENDOR_VERDICT = "inconclusive (same vendor)"
-SAME_VENDOR_END = "[inconclusive: same vendor]"
+# The proof rule (proof verification, replacing the vendor gate): a run with a verifier, the prover, ends done
+# only when the checkers, run read-only on the handed-off commit by agentgraph and never by the agent, say
+# `proved`, and its test gate passed isolated (decide.final_end, proved in proofs/dafny/RunEnd_spec.dfy). The
+# vendor of the prover's model is recorded and decides nothing.
+VERIFIED_COMMIT = "_verified_commit"  # set by _validate on an accepted `final`; rechecked where it is applied
 # Item E, the owner's rule: a test gate gives pass or fail only when it is isolated (it cannot write the
 # trusted tree, registry, evidence or scoring code; no user credentials, no network), proven by a probe with
 # canaries. A verifier reports, for each run, the identity its gate ran under (`gate_isolation` in its
@@ -145,9 +169,6 @@ def gate_isolated(key: object, kernel: object, probe: object) -> bool:
     return not kernel_unseen(key, kernel) or probe == KERNEL_PROBE_CLEAN
 
 
-GATE_ISOLATED_PASS = "pass (isolated)"
-GATE_NOT_ISOLATED = "inconclusive (gate not isolated)"
-GATE_DOGFOOD = "inconclusive (gate not isolated), accepted for dogfood"
 # Gate isolation 3.5: a job node runs agent-written code as a gate does. Its run record names the identity
 # its backend reported only when that identity is a recorded entry; any other job, a failed or local one
 # included, is "job not isolated". A record only: it changes neither what a job needs (--allow-full) nor
@@ -167,7 +188,7 @@ def check_graph(nodes: list[Node], limits: Limits) -> None:
     names = [n.name for n in nodes]
     if len(set(names)) != len(names):
         raise ValueError(f"duplicate node names in {names}")
-    if HUMAN in names:
+    if HUMAN in names:  # P-gate-1 (proofs/tla/HumanGate.tla): only the human answers the human's mailbox
         raise ValueError(f"no agent may be named {HUMAN!r}: that mailbox belongs to the operator")
     for n in nodes:
         bad = [t for t in n.can_message if t not in names and t != HUMAN]
@@ -195,33 +216,6 @@ def check_graph(nodes: list[Node], limits: Limits) -> None:
                 "no sandbox, or it does not declare `runs_agent_code`, so it counts as full permission; enable it explicitly with --allow-full "
                 "(Limits.allow_full=True)"
             )
-    for n in nodes:  # the vendor is the pinned model's; unknown is refused, with or without the override
-        if _role(n) in ("implementer", *CHECKERS) and not getattr(n.runner, "vendor", None):
-            raise ValueError(
-                f"agent {n.name!r} ({_role(n)}) has no known vendor: "
-                f"{getattr(n.runner, 'vendor_why', 'its runner names no vendor')}; the vendor gate needs it"
-            )
-    if limits.allow_same_vendor:
-        return
-    for c, i in same_vendor_pairs(nodes):
-        raise ValueError(
-            f"{_role(c)} {c.name!r} and implementer {i.name!r} both use vendor {c.runner.vendor!r}; "
-            f"a {_role(c)} must use a different vendor. To accept this knowingly, pass "
-            "--allow-same-vendor or set AGENTGRAPH_ALLOW_SAME_VENDOR=1 (recorded in every run record); "
-            f"its passing verdict then counts only as {SAME_VENDOR_VERDICT!r}."
-        )
-
-
-def same_vendor_pairs(nodes: list[Node]) -> list[tuple[Node, Node]]:
-    """(checker, implementer) pairs whose models come from one vendor."""
-    impls = [n for n in nodes if _role(n) == "implementer"]
-    return [
-        (c, i)
-        for c in nodes
-        if _role(c) in CHECKERS
-        for i in impls
-        if getattr(c.runner, "vendor", None) and c.runner.vendor == getattr(i.runner, "vendor", None)
-    ]
 
 
 def _check_data_outside_workdirs(nodes: list[Node], paths: list[str]) -> None:
@@ -238,17 +232,6 @@ def _check_data_outside_workdirs(nodes: list[Node], paths: list[str]) -> None:
                     f"the mailbox directory {data} is inside agent {n.name!r}'s working directory {work}, "
                     "where the agent could read every message and the console token; put --db outside it"
                 )
-
-
-def _cap_verdict_artifact(action: dict) -> dict:
-    """The `verdict` artifact the next agent reads says the pass counted only as inconclusive."""
-    arts = [
-        {**a, "content": f"{SAME_VENDOR_VERDICT} (a same-vendor checker's verdict, which said: {a['content']})"}
-        if a.get("key") == "verdict"
-        else a
-        for a in action.get("artifacts", [])
-    ]
-    return {**action, "artifacts": arts}
 
 
 def _role(node: Node) -> str:
@@ -295,7 +278,6 @@ class Orchestrator:
         self.limits = limits
         check_graph(nodes, limits)
         self.nodes = {n.name: n for n in nodes}
-        self.same_vendor = {c.name for c, _ in same_vendor_pairs(nodes)}  # loaded only with the override
         # Reserved artifact keys and the nodes allowed to write each (review defect 6): a runner
         # declares `produces`, just as it declares `requires`; no other node may write those keys.
         self.producers: dict[str, list[str]] = {}
@@ -376,7 +358,11 @@ class Orchestrator:
 
     def _claim(self, agent: str) -> list[sqlite3.Row]:
         """Lease every ready message for the oldest pending run in this agent's inbox.
-        Each claim bumps `attempts`, which is the batch's fencing token (design D4)."""
+        Each claim bumps `attempts`, which is the batch's fencing token (design D4).
+        Modelled in proofs/tla/Mailbox.tla: P-mbx-1 (at most once holds; send order fails when a message
+        waits out a retry's backoff or a dead worker's lease while a later one is claimed; P-mbx-1o, send
+        order with no failure, holds) and P-mbx-2 (fails: the last attempt is dead-lettered by design;
+        P-mbx-2r, nothing lost silently, holds)."""
         now = self.clock()
         cap = self.limits.max_attempts
         with self.store.tx() as db:
@@ -491,11 +477,12 @@ class Orchestrator:
             return self._fail_batch(node, run_id, fence, err, retry=False)
         if over := self._over_wall(run):  # the whole run's wall clock, before the call as the budgets are
             return self._finish(run_id, "timed_out", over)
-        if run["calls"] >= self.limits.max_calls:
-            return self._finish(run_id, "failed", f"call budget ({self.limits.max_calls}) exhausted")
-        if over := self._over_budget(run_id):  # before the spend, so failing calls can't keep spending
-            return self._finish(run_id, "failed", over)
-        self.store.db.execute("UPDATE runs SET calls=calls+1 WHERE id=?", (run_id,))
+        # P-bud-1: the test and the count are one statement, so two orchestrators on the mailbox never both
+        # start the last call (Budget.tla, seeded bug "twostep"); before the spend, so failing calls can't
+        # keep spending. On a refusal, decide.budget_refusal (proved in Budget_spec.dfy) says why.
+        lim = self.limits
+        if not claim_call(self.store.db, run_id, lim.max_calls, lim.max_tokens, lim.max_gpu_hours):
+            return self._finish(run_id, "failed", self._why_no_call(run_id))
         inp = AgentInput(
             run_id,
             run["goal"],
@@ -533,15 +520,10 @@ class Orchestrator:
             if not isinstance(res, RunResult):
                 raise InvalidAction(f"runner returned {type(res).__name__}, not a RunResult")
             meta = dict(res.meta or {})
-            capped = node.name in self.same_vendor and meta.get("verdict") == "pass"
-            if capped:  # at most inconclusive: in the record, the final gate and the verdict artifact
-                meta["verdict"] = SAME_VENDOR_VERDICT
             if meta.get("gate_result") in PASSING:  # what it counts as, in the record and the final gate: a
                 meta["gate_result"] = self._gate_pass(meta, meta["gate_result"])  # passing label is the
                 # orchestrator's (row 1.4), never stronger than the runner reported
             action = self._validate(node, res.action, run_id, meta)
-            if capped:
-                action = _cap_verdict_artifact(action)
             outcome = "ok"
         except RunnerFailure as e:  # redacted: a CLI may echo a token in its error (runner hardening 4.1)
             outcome, err = e.outcome, f"{type(e).__name__}: {redact(str(e), limit=None)}"
@@ -619,9 +601,6 @@ class Orchestrator:
             return self._finish(run_id, "goal_failed", action["fail"])
         if action.get("final"):
             mark = action.get(NO_GATE)
-            if mark == SAME_VENDOR_END:
-                self.store.log(run_id, "orchestrator", "note", "final accepted on a same-vendor checker's verdict")
-                return self._finish(run_id, "inconclusive", f"{SAME_VENDOR_END} {action['final']}")
             if mark == NO_VERIFIER:
                 self.store.log(run_id, "orchestrator", "note", "final accepted with no verifier in the graph")
                 return self._finish(run_id, "ungated", f"{NO_VERIFIER} {action['final']}")
@@ -674,12 +653,21 @@ class Orchestrator:
                     if s["to"] in self._wake:
                         woken.add(s["to"])
                 hops = db.execute("SELECT hops FROM runs WHERE id=?", (run_id,)).fetchone()["hops"]
-                if hops > self.limits.max_hops:  # checked before the commit: none of the action lands
+                if not hop_lands(hops, self.limits.max_hops):  # before the commit: none of the action lands
                     raise _OverHops()
+                if VERIFIED_COMMIT in action:  # P-gate-2: the handoff a final was verified for is still the
+                    # handoff, read in the transaction that ends the run (FinalGate.tla, seeded bug "norecheck")
+                    now_handoff = db.execute(
+                        "SELECT content FROM artifacts WHERE run_id=? AND key=?", (run_id, HANDOFF)
+                    ).fetchone()
+                    if not _same_commit(action[VERIFIED_COMMIT], _named_commit(now_handoff and now_handoff[0])):
+                        raise _HandoffMoved()
         except _LeaseLost:
             return "lease_lost", set(), 0
         except _OverHops:
             return HOP_LIMIT, set(), 0
+        except _HandoffMoved:
+            return HANDOFF_MOVED, set(), 0
         return "ok", woken, hops
 
     def _gpu_pool(self, run_id: str) -> GpuPool:
@@ -717,6 +705,20 @@ class Orchestrator:
         spent = self.clock() - started
         return f"run wall clock ({lim:g} s) exhausted: {spent:.0f} s since it started" if spent >= lim else None
 
+    def _why_no_call(self, run_id: str) -> str:
+        """Why `claim_call` refused the call, in decide.budget_refusal's words (the wall clock was checked
+        before it, so it is not asked again here)."""
+        run = self.store.db.execute("SELECT calls, tokens, gpu_hours FROM runs WHERE id=?", (run_id,)).fetchone()
+        lim = self.limits
+        why = budget_refusal(
+            run["calls"], lim.max_calls, run["tokens"], lim.max_tokens, run["gpu_hours"], lim.max_gpu_hours, 0.0, None
+        )
+        if why == "tokens":
+            return f"token budget ({lim.max_tokens}) exhausted: {run['tokens']} used"
+        if why == "gpu":
+            return f"GPU-hours budget ({lim.max_gpu_hours}) exhausted: {run['gpu_hours']:.2f} used"
+        return f"call budget ({lim.max_calls}) exhausted"
+
     def _over_budget(self, run_id: str) -> str | None:
         run = self.store.db.execute("SELECT tokens, gpu_hours FROM runs WHERE id=?", (run_id,)).fetchone()
         lim = self.limits
@@ -730,15 +732,19 @@ class Orchestrator:
         rows = self.store.db.execute("SELECT key, content FROM artifacts WHERE run_id=?", (run_id,))
         return {r["key"]: r["content"] for r in rows}
 
-    def _unverified(self, node: Node, run_id: str, meta: dict, board: dict[str, str]) -> tuple[str, str | None]:
-        """Why a `final` must wait (review risk 7), or "" when it may go: in a graph with a verifier,
-        the latest verdict must be `pass`, its gate `pass` or one that never ran (`inconclusive`, or `none` in old
-        records), and its SHA the current handoff's.
-        Also returns that verdict's gate, so a run that ends without one can say so. `board` is the board as
-        the finishing action leaves it, its own artifacts applied (codex round 9, row 3)."""
+    def _unverified(
+        self, node: Node, run_id: str, meta: dict, board: dict[str, str]
+    ) -> tuple[str, str | None, str | None]:
+        """Why a `final` must wait (review risk 7), or "" when it may go: in a graph with a verifier (the
+        prover), the latest verdict must be `proved` (the checkers' verdict on the handed-off commit, never
+        the agent's), its gate a pass or one that never ran (`inconclusive`, or `none` in old records), and
+        its SHA the current handoff's; decide.final_end decides (RunEnd_spec.dfy).
+        Also returns how the run ends, and the commit the verdict is for, which the transaction that applies
+        the final checks again (P-gate-2). `board` is the board as the finishing action leaves it, its own
+        artifacts applied (codex round 9, row 3)."""
         verifiers = [n for n in self.nodes.values() if _role(n) == "verifier"]
         if not verifiers:
-            return "", NO_VERIFIER
+            return "", NO_VERIFIER, None
         if node in verifiers and meta.get("verdict"):  # a verifier finishing on its own verdict
             got = {k: meta.get(k) for k in ("verdict", "gate_result", "sha")}
         else:
@@ -749,46 +755,40 @@ class Orchestrator:
                 (run_id, *names),
             ).fetchone()
             if row is None:
-                return "no verifier verdict yet", None
+                return "no verifier verdict yet", None, None
             got = dict(row)
-        if got["verdict"] not in ("pass", SAME_VENDOR_VERDICT):
-            return f"the latest verdict is {got['verdict']!r}, not 'pass'", None
-        if got["gate_result"] not in PASSABLE:  # NULL: the verifier never said whether a gate ran
-            return f"the latest verdict's test gate is {got['gate_result']!r}, not a pass or inconclusive", None
+        end = final_end(got["verdict"], got["gate_result"])
+        if got["verdict"] != PROVED:
+            return f"the latest verdict is {got['verdict']!r}, not {PROVED!r}", None, None
+        if end not in (DONE, UNGATED, ACCEPTED_DOGFOOD, AWAITING_END):  # NULL: never said whether a gate ran
+            return f"the latest verdict's test gate is {got['gate_result']!r}, not a pass or inconclusive", None, None
         # Only the handoff carries a commit: it is compared always, never only when present, so a handoff that
         # is missing, is not a JSON object or names no full commit id refuses the final (codex round 10, row 1;
         # round 11, row 2). Any other artifact a verifier requires is checked for its declared fields only.
         want = _named_commit(board.get(HANDOFF))
         for v in verifiers:
             if HANDOFF not in _requires(v):  # a verifier that reads no handoff ties its verdict to no commit
-                return f"verifier {v.name!r} declares no {HANDOFF!r}, so its verdict is for no handoff", None
+                return f"verifier {v.name!r} declares no {HANDOFF!r}, so its verdict is for no handoff", None, None
             if want is None:
-                return f"{HANDOFF!r} names no commit, so no verdict can be for it", None
+                return f"{HANDOFF!r} names no commit, so no verdict can be for it", None, None
             if missing := _missing(v, board):
-                return missing, None
+                return missing, None, None
             if not _same_commit(got["sha"], want):
                 have = parse_commit(got["sha"])
                 return (
                     f"the latest verdict is for {have[:12] if have else 'no commit'}, but {HANDOFF!r} now names {want[:12]}",
                     None,
+                    None,
                 )
-        return "", self._final_gate_mark(got["verdict"], got["gate_result"])
+        return "", self._final_gate_mark(end), want
 
     @staticmethod
-    def _final_gate_mark(verdict: str, gate: str) -> str | None:
-        """How a run whose final passed the gate ends, strongest reason first (a failed gate never gets
-        here): a same-vendor verdict ends inconclusive and is never offered to the human; no test gate ends
-        ungated; a gate proven isolated ends done; a dogfood gate ends accepted for dogfood; anything else,
-        a plain `pass` from a record made before isolation was recorded included, waits for the human."""
-        if verdict == SAME_VENDOR_VERDICT:
-            return SAME_VENDOR_END
-        if gate in NO_GATE_RAN:
-            return INCONCLUSIVE
-        if gate == GATE_ISOLATED_PASS:
-            return None
-        if gate == GATE_DOGFOOD:
-            return DOGFOOD_END
-        return AWAITING
+    def _final_gate_mark(end: str) -> str | None:
+        """The mark a final that may go carries to where it is applied, from decide.final_end: no test gate
+        ends ungated; a gate proven isolated ends done (no mark); a dogfood gate ends accepted for dogfood;
+        any other passing gate, a plain `pass` from a record made before isolation was recorded included,
+        waits for the human."""
+        return {DONE: None, UNGATED: INCONCLUSIVE, ACCEPTED_DOGFOOD: DOGFOOD_END}.get(end, AWAITING)
 
     def _gate_pass(self, meta: dict, reported: str) -> str:
         """What a passing test gate counts as: a pass only when the identity this run's gate ran under is
@@ -836,6 +836,8 @@ class Orchestrator:
     def _validate(self, node: Node, action, run_id: str, meta: dict | None = None) -> dict:
         if not isinstance(action, dict):
             raise InvalidAction(f"action is a {type(action).__name__}, not an object")
+        # The orchestrator's own marks start with "_": an agent's action never carries one in (P-gate-2)
+        action = {k: v for k, v in action.items() if not (isinstance(k, str) and k.startswith("_"))}
         for key, kind in (("send", list), ("artifacts", list)):
             if not isinstance(action.get(key, []), kind):
                 raise InvalidAction(f"{key!r} must be a list")
@@ -868,11 +870,13 @@ class Orchestrator:
         # from before the action's own artifacts (codex round 9, row 3)
         board = {**self._artifacts(run_id), **{a["key"]: a["content"] for a in action.get("artifacts", [])}}
         if action.get("final"):
-            why, mark = self._unverified(node, run_id, meta or {}, board)
+            why, mark, commit = self._unverified(node, run_id, meta or {}, board)
             if why:
                 raise InvalidAction(f"{node.name} may not finish the run yet: {why}")
             if mark:
                 action = {**action, NO_GATE: mark}
+            if commit is not None:
+                action = {**action, VERIFIED_COMMIT: commit}
         for a in action.get("artifacts", []):
             owners = self.producers.get(a["key"])
             if owners and node.name not in owners:

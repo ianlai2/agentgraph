@@ -5,7 +5,10 @@ import time
 
 import pytest
 
-from agentgraph.core import Node, RunResult
+import sqlite3
+
+from agentgraph.core import Control, Node, RunResult
+from agentgraph.core.decide import claim_call
 from agentgraph.core.types import BudgetExceeded, RunnerError
 
 from .conftest import FnRunner, act, drive, messages, records
@@ -32,6 +35,25 @@ def test_call_budget(make_orc):
         "SELECT COUNT(*) c FROM messages WHERE run_id=? AND status IN ('queued','leased')", (row["id"],)
     ).fetchone()["c"]
     assert live == 0
+
+
+def test_orchestrators_sharing_a_mailbox_never_both_start_the_last_call(make_orc):
+    """P-bud-1 (Budget.tla, seeded bug "twostep"): the call budget was read, then counted, in two
+    statements, so two orchestrators on one mailbox that both read before either counted both started the
+    last call. The test and the count are one statement now: of two connections that both see one call
+    left, exactly one starts it."""
+    orc = make_orc(graph(), max_calls=2)
+    rid = Control(orc.store).start_run("g", "a")
+    orc.store.db.execute("UPDATE runs SET calls=1 WHERE id=?", (rid,))
+    one = sqlite3.connect(orc.store.path, isolation_level=None)
+    two = sqlite3.connect(orc.store.path, isolation_level=None)
+    try:
+        started = [claim_call(c, rid, 2, None, None) for c in (one, two)]
+        calls = one.execute("SELECT calls FROM runs WHERE id=?", (rid,)).fetchone()[0]
+    finally:
+        one.close()
+        two.close()
+    assert (started, calls) == ([True, False], 2)
 
 
 def test_hop_budget(make_orc):

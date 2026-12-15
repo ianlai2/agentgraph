@@ -1,110 +1,70 @@
-"""3.10 Verifiers use a different vendor from implementers, unless overridden."""
+"""Proof verification: the vendor gate no longer decides a pass.
 
-import json
-from dataclasses import dataclass, field
+A run with a verifier (the prover) ends done only on the checkers' `proved` for the handed-off commit and a
+test gate proven isolated (decide.final_end, RunEnd_spec.dfy). The vendor of any agent's model is recorded
+and decides nothing: a same-vendor prover loads and its proof counts, and no agent's own `pass`, whatever
+its vendor, ends a run. `--allow-same-vendor` is kept only as a recorded flag.
+"""
 
 import pytest
 
-from agentgraph.core import Limits, Node, Orchestrator
+from agentgraph.core import Limits, Node, RunResult
+from agentgraph.core.orchestrator import check_graph
 
 from .conftest import FnRunner, act, drive, records
+from .test_final_gate import PROOF, Verifier, handoff, isolated_gates  # noqa: F401 - the fixture is autouse
 
 SHA = "a" * 40
-HANDOFF = {"handoff": json.dumps({"sha": SHA})}
 
 
-@dataclass
-class Implementer(FnRunner):
-    produces: frozenset = frozenset({"handoff"})
-
-
-@dataclass
-class Checker(FnRunner):
-    """A verifier ties its verdict to the commit it was handed (codex round 10, row 1)."""
-
-    requires: dict = field(default_factory=lambda: {"handoff": ["sha"]})
-
-
-def nodes():
-    impl = Implementer(lambda i, c: act(send=[("verifier", "check sha")], artifacts=HANDOFF), vendor="anthropic")
-    # A verifier states a verdict: in a graph with a verifier, a run ends only on `pass` (risk 7).
-    ver = Checker(
-        lambda i, c: act(final="verified"),
-        vendor="anthropic",
-        meta={"verdict": "pass", "gate_result": "none", "sha": SHA},
+def nodes(verdict: str, impl_vendor: str = "anthropic", prover_vendor: str = "anthropic", role: str = "verifier"):
+    impl = FnRunner(
+        lambda i, c: act(send=[("prover", "check it")], artifacts={"handoff": handoff(SHA)}), vendor=impl_vendor
     )
+
+    def prove(inp, ctx):
+        meta = {"verdict": verdict, "gate_result": "pass", "sha": SHA, "vendor": prover_vendor}
+        meta |= {"gate_isolation": PROOF.key, "gate_kernel": PROOF.kernels[0]}
+        # The agent's own word, as an artifact: it decides nothing.
+        return RunResult(act(final="shipped", artifacts={"verdict": "pass: looks right"}), meta)
+
+    prover = Verifier(prove, vendor=prover_vendor, role=role)
     return [
-        Node("impl", impl, "", ["verifier"], role="implementer"),
-        Node("verifier", ver, "", can_finish=True, role="verifier"),
+        Node("impl", impl, "", ["prover"], role="implementer"),
+        Node("prover", prover, "", can_finish=True, role=role),
     ]
 
 
-def test_same_vendor_verifier_refused(tmp_path, monkeypatch):
+def test_a_same_vendor_prover_is_loaded_and_its_proof_decides(make_orc, monkeypatch):
     monkeypatch.delenv("AGENTGRAPH_ALLOW_SAME_VENDOR", raising=False)
-    with pytest.raises(ValueError) as e:
-        Orchestrator(nodes(), str(tmp_path / "m.db"))
-    msg = str(e.value)
-    assert "impl" in msg and "verifier" in msg and "--allow-same-vendor" in msg
-
-
-def test_different_vendor_allowed(tmp_path, monkeypatch):
-    monkeypatch.delenv("AGENTGRAPH_ALLOW_SAME_VENDOR", raising=False)
-    ns = nodes()
-    ns[1].runner.vendor = "openai"  # type: ignore[attr-defined]
-    orc = Orchestrator(ns, str(tmp_path / "m.db"), Limits())
-    orc.close()
-
-
-def test_override_allowed_and_recorded(make_orc):
-    """The amendment of 2026-12-09: with the override the run proceeds and is recorded, but a same-vendor
-    verifier's pass counts as at most "inconclusive (same vendor)", so the run never ends `done`."""
-    orc = make_orc(nodes(), allow_same_vendor=True)
+    orc = make_orc(nodes("proved"))
     row = drive(orc, "g", "impl")
-    assert row["status"] == "inconclusive"
-    assert row["result"].startswith("[inconclusive: same vendor]")
-    recs = records(orc, row["id"])
-    assert [r["same_vendor_override"] for r in recs] == [1, 1]
-    assert [r["verdict"] for r in recs if r["agent"] == "verifier"] == ["inconclusive (same vendor)"]
+    assert (row["status"], row["result"]) == ("done", "shipped")
+    recs = [r for r in records(orc, row["id"]) if r["agent"] == "prover"]
+    assert [(r["verdict"], r["vendor"]) for r in recs] == [("proved", "anthropic")]
 
 
-def checker_nodes(role: str, verdict: str, artifact: str | None = None):
-    impl = Implementer(lambda i, c: act(send=[("checker", "check sha")], artifacts=HANDOFF), vendor="anthropic")
-    arts = {"verdict": artifact} if artifact else None
-    chk = Checker(
-        lambda i, c: act(final="checked", artifacts=arts),
-        vendor="anthropic",
-        meta={"verdict": verdict, "gate_result": "pass", "sha": SHA},
-    )
-    return [
-        Node("impl", impl, "", ["checker"], role="implementer"),
-        Node("checker", chk, "", can_finish=True, role=role),
-    ]
-
-
-@pytest.mark.parametrize("role", ["judge", "auditor"])
-def test_a_judge_or_an_auditor_is_gated_like_a_verifier(tmp_path, monkeypatch, role):
-    monkeypatch.delenv("AGENTGRAPH_ALLOW_SAME_VENDOR", raising=False)
-    with pytest.raises(ValueError) as e:
-        Orchestrator(checker_nodes(role, "pass"), str(tmp_path / "m.db"))
-    assert "impl" in str(e.value) and "checker" in str(e.value)
-
-
-def test_a_same_vendor_pass_is_capped_everywhere_it_is_read(make_orc):
-    """The record, the verdict the final gate reads and the verdict artifact the next agent sees all say
-    inconclusive; a same-vendor `fail` stays `fail`."""
-    orc = make_orc(checker_nodes("verifier", "pass", "pass: looks right"), allow_same_vendor=True)
+@pytest.mark.parametrize("verdict", ["pass", "unreviewed", "failed"])
+@pytest.mark.parametrize("vendors", [("anthropic", "openai"), ("anthropic", "anthropic")])
+def test_no_agents_pass_ends_a_run_whatever_its_vendor(make_orc, verdict, vendors):
+    """The agent's `pass` artifact, a `pass` in the record (the old verdict) and anything but `proved` refuse
+    the final, with a prover of another vendor as with one of the same."""
+    orc = make_orc(nodes(verdict, *vendors))
     row = drive(orc, "g", "impl")
-    assert row["status"] == "inconclusive"
-    board = {r["key"]: r["content"] for r in orc.store.db.execute("SELECT key, content FROM artifacts")}
-    assert board["verdict"].startswith("inconclusive (same vendor)")
-    orc2 = make_orc(checker_nodes("verifier", "fail"), allow_same_vendor=True)
-    row2 = drive(orc2, "g", "impl")
-    assert row2["status"] != "done"
-    assert [r["verdict"] for r in records(orc2, row2["id"]) if r["agent"] == "checker"][:1] == ["fail"]
+    assert row["status"] not in ("done", "awaiting_acceptance", "accepted", "inconclusive")
+    refused = [r for r in records(orc, row["id"]) if r["outcome"] == "invalid_action"]
+    assert refused and all("not 'proved'" in r["detail"] for r in refused)
 
 
-def test_override_by_environment(tmp_path, monkeypatch):
-    monkeypatch.setenv("AGENTGRAPH_ALLOW_SAME_VENDOR", "1")
-    orc = Orchestrator(nodes(), str(tmp_path / "m.db"))
-    assert orc.limits.allow_same_vendor is True
-    orc.close()
+@pytest.mark.parametrize("role", ["verifier", "judge", "auditor"])
+@pytest.mark.parametrize("model_vendor", ["anthropic", None])
+def test_a_checker_of_any_vendor_or_none_is_loaded(role, model_vendor):
+    """No refusal is left of the vendor gate: a same-vendor checker, or one whose vendor is unknown, loads."""
+    check_graph(nodes("proved", prover_vendor=model_vendor, role=role), Limits())  # type: ignore[arg-type]
+
+
+def test_the_override_is_only_recorded(make_orc):
+    orc = make_orc(nodes("proved"), allow_same_vendor=True)
+    row = drive(orc, "g", "impl")
+    assert row["status"] == "done"
+    assert {r["same_vendor_override"] for r in records(orc, row["id"])} == {1}

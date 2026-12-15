@@ -21,6 +21,7 @@ OUTCOMES = (
     "cancelled",
     "lease_lost",
     "hop_limit",
+    "handoff_moved",  # a final whose verified handoff was replaced before it was applied (P-gate-2)
 )
 
 RECORDS_SQL = """

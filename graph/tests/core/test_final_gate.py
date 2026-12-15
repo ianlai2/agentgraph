@@ -1,7 +1,8 @@
 """Review risk 7: in a graph with a verifier, a run ends only on a passing verdict for the current handoff.
 
 The test gate and verdict were recorded but not enforced: a coordinator could send `final` before the
-verifier ran, or after a `fail`. Now a `final` needs the latest verifier verdict to be `pass`, its gate
+verifier ran, or after a `fail`. Now a `final` needs the latest verifier verdict to be `proved` (proof
+verification: the checkers' verdict, never the agent's), its gate
 not failed, and its SHA the one the current handoff names. A graph with no verifier is unaffected.
 """
 
@@ -86,7 +87,7 @@ def finish_when_told(inp, ctx):
 
 
 def test_a_run_ends_on_a_passing_verdict(make_orc):
-    row = drive(graph(make_orc, verifier("pass"), finish_when_told), "g", "c")
+    row = drive(graph(make_orc, verifier("proved"), finish_when_told), "g", "c")
     assert (row["status"], row["result"]) == ("done", "shipped")
 
 
@@ -96,7 +97,7 @@ def test_final_before_any_verdict_is_rejected(make_orc):
             return act(final="shipped without review")
         return finish_when_told(inp, ctx)
 
-    orc = graph(make_orc, verifier("pass"), eager)
+    orc = graph(make_orc, verifier("proved"), eager)
     row = drive(orc, "g", "c")
     recs = records(orc, row["id"])
     assert (recs[0]["agent"], recs[0]["outcome"]) == ("c", "invalid_action")
@@ -105,7 +106,7 @@ def test_final_before_any_verdict_is_rejected(make_orc):
 
 
 def test_a_failing_verdict_or_gate_blocks_final(make_orc):
-    for ver in (verifier("fail"), verifier("pass", gate="fail")):
+    for ver in (verifier("fail"), verifier("proved", gate="fail")):
         orc = graph(make_orc, ver, finish_when_told)
         row = drive(orc, "g", "c")
         assert row["status"] != "done"
@@ -114,7 +115,7 @@ def test_a_failing_verdict_or_gate_blocks_final(make_orc):
 
 
 def test_a_verdict_on_an_older_handoff_does_not_count(make_orc):
-    orc = graph(make_orc, verifier("pass", sha="b" * 40), finish_when_told)
+    orc = graph(make_orc, verifier("proved", sha="b" * 40), finish_when_told)
     row = drive(orc, "g", "c")
     assert row["status"] != "done"
     # refused for naming another commit, not because neither id parses (codex round 11)
@@ -136,7 +137,7 @@ def test_a_verdict_from_a_rejected_call_does_not_count(make_orc):
         if len(calls) == 1:
             return RunResult(act(send=[("c", "fail")]), {"verdict": "fail", "gate_result": "pass", "sha": "a" * 40})
         if len(calls) == 2:  # `i` is not one of v's edges: the call is rejected, its verdict recorded
-            return RunResult(act(send=[("i", "pass")]), {"verdict": "pass", "gate_result": "pass", "sha": "a" * 40})
+            return RunResult(act(send=[("i", "pass")]), {"verdict": "proved", "gate_result": "pass", "sha": "a" * 40})
         return act(send=[("c", "still looking")])
 
     def coord(inp, ctx):
@@ -148,14 +149,14 @@ def test_a_verdict_from_a_rejected_call_does_not_count(make_orc):
     orc = graph(make_orc, Verifier(ver), coord)
     row = drive(orc, "g", "c")
     outcomes = [(r["agent"], r["verdict"], r["outcome"]) for r in records(orc, row["id"])]
-    assert ("v", "pass", "edge_violation") in outcomes  # the scenario happened
+    assert ("v", "proved", "edge_violation") in outcomes  # the scenario happened
     assert row["status"] != "done"
 
 
 def test_a_verdict_that_does_not_say_whether_a_gate_ran_blocks_final(make_orc):
     """Steering's re-review, risk 6: a NULL gate let `final` through. A verifier states `pass`, `fail` or
     `none` (no test command); saying nothing is not a gate that passed."""
-    orc = graph(make_orc, verifier("pass", gate=None), finish_when_told)
+    orc = graph(make_orc, verifier("proved", gate=None), finish_when_told)
     row = drive(orc, "g", "c")
     assert row["status"] != "done"
     assert any("gate" in (r["detail"] or "") for r in records(orc, row["id"]) if r["outcome"] == "invalid_action")
@@ -166,7 +167,7 @@ def test_a_run_may_end_without_a_test_gate_and_says_so(make_orc, gate):
     """Steering's addendum, point 1: a run that ends without a test gate is inconclusive, not a pass. It may still
     end (D-away-19, the user's call), but its result says so, wherever it is read, and (item E) it ends with
     its own status, `ungated`, never `done`."""
-    orc = graph(make_orc, verifier("pass", gate=gate), finish_when_told)
+    orc = graph(make_orc, verifier("proved", gate=gate), finish_when_told)
     row = drive(orc, "g", "c")
     assert (row["status"], row["result"]) == ("ungated", "[inconclusive: no test gate ran] shipped")
     events = [dict(e) for e in orc.store.db.execute("SELECT kind, detail FROM events WHERE run_id=?", (row["id"],))]
@@ -194,7 +195,7 @@ def test_a_final_is_checked_against_the_board_its_own_action_leaves(make_orc):
     orc = make_orc(
         [
             Node("c", Producer(coord), "", ["v"], can_finish=True),
-            Node("v", verifier("pass"), "", ["c"]),
+            Node("v", verifier("proved"), "", ["c"]),
         ]
     )
     row = drive(orc, "g", "c")
@@ -226,7 +227,7 @@ def test_a_final_whose_handoff_names_no_commit_is_refused(make_orc, replacement)
     orc = make_orc(
         [
             Node("c", Producer(coord), "", ["v"], can_finish=True),
-            Node("v", verifier("pass"), "", ["c"]),
+            Node("v", verifier("proved"), "", ["c"]),
         ]
     )
     row = drive(orc, "g", "c")
@@ -256,7 +257,7 @@ def test_a_verdict_counts_for_a_handoff_only_by_its_full_commit_id(make_orc, sai
         return act(final="shipped")
 
     def run(inp, ctx):
-        return RunResult(act(send=[("c", "pass")]), {"verdict": "pass", "gate_result": "pass", "sha": said})
+        return RunResult(act(send=[("c", "pass")]), {"verdict": "proved", "gate_result": "pass", "sha": said})
 
     orc = make_orc(
         [
@@ -318,7 +319,7 @@ def test_a_verifier_may_require_an_artifact_that_carries_no_commit(make_orc, fin
             return act(send=[("v", "verify")], artifacts=arts)
         return act(final="shipped", artifacts={"approval": final_approval} if final_approval else None)
 
-    ver = verifier("pass")
+    ver = verifier("proved")
     ver.requires = {"handoff": ["branch", "sha"], "approval": ["by"]}
     orc = make_orc([Node("c", Producer(coord), "", ["v"], can_finish=True), Node("v", ver, "", ["c"])])
     row = drive(orc, "g", "c")
@@ -335,7 +336,7 @@ def test_a_verifier_that_declares_no_input_cannot_back_a_final(make_orc):
     commit. Its verdict is for no handoff, so it backs no `final`."""
 
     def run(inp, ctx):
-        return RunResult(act(send=[("c", "pass")]), {"verdict": "pass", "gate_result": "pass", "sha": "a" * 40})
+        return RunResult(act(send=[("c", "pass")]), {"verdict": "proved", "gate_result": "pass", "sha": "a" * 40})
 
     orc = graph(make_orc, Verifier(run, requires={}), finish_when_told)
     row = drive(orc, "g", "c")
@@ -343,3 +344,26 @@ def test_a_verifier_that_declares_no_input_cannot_back_a_final(make_orc):
     assert any(
         r["outcome"] == "invalid_action" and "declares no 'handoff'" in r["detail"] for r in records(orc, row["id"])
     )
+
+
+def test_a_final_is_not_applied_once_its_handoff_was_replaced(make_orc):
+    """P-gate-2 (FinalGate.tla, seeded bug "norecheck"): a final was checked against the handoff, then the
+    call waited for its heartbeat before the action was applied, and a new handoff landing in that window
+    left the run `done` on a verdict for the old commit. The transaction that applies the final reads the
+    handoff again: the final is not applied, and its retry is refused for the commit it no longer names."""
+    orc = graph(make_orc, verifier("proved"), finish_when_told)
+    validate = orc._validate
+
+    def then_a_new_handoff_lands(node, action, run_id, meta=None):
+        checked = validate(node, action, run_id, meta)
+        if checked.get("final"):  # another action lands between the check and the apply
+            orc.store.db.execute(
+                "UPDATE artifacts SET content=? WHERE run_id=? AND key='handoff'", (handoff("b" * 40), run_id)
+            )
+        return checked
+
+    orc._validate = then_a_new_handoff_lands  # type: ignore[method-assign]
+    row = drive(orc, "g", "c")
+    assert row["status"] != "done"
+    outcomes = [(r["agent"], r["outcome"]) for r in records(orc, row["id"])]
+    assert ("c", "handoff_moved") in outcomes
