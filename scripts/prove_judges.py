@@ -87,9 +87,9 @@ MUTANTS = [
         [(RG, "if r.returncode != 0 or said is None or said not in r.stdout + r.stderr:", "if False:")],
     ),
     Mutant(
-        "row5-claims-read-a-stack-commit",
+        "row5-claims-read-a-stack-commit",  # PR 10's head: the stack commit this branch does not merge
         "tests/repo/test_claims.py::test_no_repo_test_reads_a_commit_outside_this_branch",
-        [(CC, "\nHARNESS_LINE = re.compile(", "\n# d52188d" + "655866da6003e10ccbe72bf0a60838a51\nHARNESS_LINE = re.compile(")],
+        [(CC, "\nHARNESS_LINE = re.compile(", "\n# e666957" + "b485cb3c5a32bf46c64d84e060fbe398a\nHARNESS_LINE = re.compile(")],
     ),
     Mutant(
         "row6-public-text-takes-plus-plus-for-a-header",
@@ -214,6 +214,22 @@ MUTANTS = [
         "item26-copy-not-pinned",
         "tests/repo/test_pr_body.py::test_the_live_check_fails_on_any_other_file",
         [(CAN, "    if blob_id(copy) != CANONICAL_BLOB:", "    if False:")],
+    ),
+    Mutant(
+        "a-judge-starts-the-bare-bash",
+        "tests/repo/test_inventory.py::test_no_judge_starts_bash_by_its_bare_name",
+        [("tests/repo/test_ci_cost.py", '        [shutil.which("bash") or "bash", "-eo", "pipefail"', '        ["bash", "-eo", "pipefail"')],
+        proves="the meta-test finds the bare bash test_ci_cost.py's decide step started before CI run 49503420169 showed it",
+    ),
+    Mutant(
+        "proof-copies-not-pinned",
+        "tests/repo/test_pr_body.py::test_the_proof_checker_and_its_spec_are_the_templates_files_at_the_pinned_commit",
+        [(CAN, "        if path not in copies or blob_id(copies[path]) != blob:", "        if False:")],
+    ),
+    Mutant(
+        "proof-spec-not-judging",
+        "tests/repo/test_pr_body.py::test_what_is_not_a_judging_input_is_named_and_every_other_file_judges",
+        [(CPB, "    if path == PROOF_SPEC:\n        return False\n", "")],
     ),
     Mutant(
         "skips-pass-the-run",
@@ -406,6 +422,12 @@ MUTANTS = [
         frozenset({"UnicodeDecodeError"}),
     ),
     Mutant(
+        "a-tracked-link-stops-the-copy",
+        "tests/repo/test_prove_judges.py::test_a_tracked_link_is_never_followed_or_copied",
+        [(PJ, "        if meta.split()[0] == LINK:\n            continue\n", "")],
+        expect=frozenset({"CopyError"}),  # the stack's symptom: the copy refused its generated skill links
+    ),
+    Mutant(
         "codepage-a-child-read-as-strict-utf8",
         "tests/repo/test_inventory.py::test_every_child_but_git_is_read_with_an_error_policy",
         [("tests/repo/test_empty_input.py", 'encoding="utf-8",\n                             errors="replace", timeout=120)', 'encoding="utf-8",\n                             timeout=120)')],
@@ -506,6 +528,7 @@ MUTANTS = [
 
 
 REGULAR = ("100644", "100755")  # the modes git gives a regular file
+LINK = "120000"  # the mode git gives a link, which the copy leaves out
 # Checklist item 23: the target runs with these variables only, what Python, git and a temp folder need on Linux
 # and Windows; nothing else the harness inherited (a token) reaches it. Its home is an empty folder of its own and
 # git reads no system configuration, so no credential helper or URL rewrite reaches it either (the adversarial
@@ -522,13 +545,18 @@ class CopyError(ValueError):
 
 def _copy(dest: Path, root: Path) -> None:
     """The tracked files, each a regular file copied as itself. The other vendor's second read of PR 11, row 7:
-    a tracked link was followed out of the repository and its target copied in; a link or submodule in the
-    index, or a file that is a link on disk, now stops the harness (no link is followed, none is copied)."""
+    a tracked link was followed out of the repository and its target copied in. A link in the index is now left
+    out of the copy; a submodule, or a file the index calls regular that is a link on disk, stops the harness
+    (no link is followed, none is copied)."""
     staged = subprocess.run(["git", "-C", str(root), "ls-files", "-s", "-z"], capture_output=True, check=True).stdout
     real_root = root.resolve()
     for entry in filter(None, staged.decode("utf-8").split("\0")):
         meta, name = entry.split("\t", 1)
         src = root / name
+        # a link in the index is left out, never followed and never copied (the runner stack tracks its
+        # generated skill links); a file the index calls regular that is a link on disk still stops the copy
+        if meta.split()[0] == LINK:
+            continue
         # class C of the third read: only the modes of a regular file are copied, never a list of modes refused
         if meta.split()[0] not in REGULAR or src.is_symlink():
             raise CopyError(f"{name} is not a regular tracked file (a link or submodule); the harness copies regular files only")

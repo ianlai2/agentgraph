@@ -88,3 +88,30 @@ def test_every_child_but_git_is_read_with_an_error_policy():
             if kw & {"text", "encoding", "universal_newlines"} and "errors" not in kw and not git:
                 bare.append(f"{f.relative_to(ROOT).as_posix()}:{n.lineno}")
     assert bare == [], bare
+
+
+def bare_bash(source: str) -> list[int]:
+    """The lines of `source` that start a child whose program is the bare word "bash"."""
+    lines = []
+    for n in ast.walk(ast.parse(source)):
+        if not (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and isinstance(n.func.value, ast.Name)
+                and n.func.value.id == "subprocess" and n.func.attr in ("run", "check_output", "check_call", "call", "Popen")):
+            continue
+        arg = n.args[0] if n.args else next((k.value for k in n.keywords if k.arg == "args"), None)
+        first = arg.elts[0] if isinstance(arg, (ast.List, ast.Tuple)) and arg.elts else arg
+        if isinstance(first, ast.Constant) and isinstance(first.value, str) and first.value.split(" ", 1)[0] == "bash":
+            lines.append(n.lineno)
+    return lines
+
+
+def test_no_judge_starts_bash_by_its_bare_name():
+    """[windows-only], seen twice in tests/repo/test_ci_cost.py (proof-verification notes, P8): on Windows a bare
+    "bash" finds System32's (WSL) before the Git bash CI's steps run, so a child started that way runs another
+    shell or none (CI run 49500520486 on e1e365e, then CI run 49503420169 on 488cad5). The judges start the bash on
+    PATH (`shutil.which("bash")`). Read from the code of scripts/ and tests/repo, with a control. What it cannot
+    observe: a program name built at run time, or a child started through another module."""
+    assert bare_bash('import subprocess\nsubprocess.run(["bash", "-c", "x"])\nsubprocess.run("bash x", shell=True)\n') == [2, 3]
+    assert bare_bash('import shutil, subprocess\nsubprocess.run([shutil.which("bash") or "bash", "x"])\n') == []
+    files = discovered([*(ROOT / "scripts").glob("*.py"), *(ROOT / "tests" / "repo").glob("*.py")], "the judges' code")
+    found = [f"{f.relative_to(ROOT).as_posix()}:{n}" for f in files for n in bare_bash(f.read_text(encoding="utf-8"))]
+    assert found == [], found

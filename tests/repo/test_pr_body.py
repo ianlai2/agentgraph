@@ -215,6 +215,20 @@ def test_the_live_check_fails_on_any_other_file():
     assert canon.problems(data, data.replace(b"- A mutant counts", b"- A mutant counted", 1)) != []
 
 
+def test_the_proof_checker_and_its_spec_are_the_templates_files_at_the_pinned_commit():
+    """[unverified-template], seen twice (proof-verification notes): the proof checker and its spec are
+    agentic-starter's files at its pinned commit, word for word. Offline: each committed copy is its pinned blob;
+    the live check (the `canonical` job) passes only when the fetched files are those blobs too. The control, the
+    copies compared with themselves, passes; a changed byte, a missing file or an empty fetch fails."""
+    copies = {p: (ROOT / p).read_bytes() for p in canon.PROOF_COPIES}
+    assert canon.copy_problems(copies, copies) == []
+    for path, data in copies.items():
+        assert canon.copy_problems({**copies, path: data + b"\n"}, copies) != [], path
+        assert canon.copy_problems(copies, {**copies, path: data.replace(b"check", b"chek", 1)}) != [], path
+        assert canon.copy_problems({k: v for k, v in copies.items() if k != path}, copies) != [], path
+    assert canon.copy_problems({p: b"" for p in copies}, copies) != []
+
+
 def test_what_is_not_a_judging_input_is_named_and_every_other_file_judges():
     """The other vendor's third read of PR 11, row 1, class C (a protected set kept as a list misses a member,
     twice: the workflow keys, then `tests/__init__.py`, which pytest runs at collection). The list is inverted:
@@ -228,6 +242,7 @@ def test_what_is_not_a_judging_input_is_named_and_every_other_file_judges():
     for path in ("README.md", "LICENSE", "agentgraph.py", "static/app.js", "openspec/changes/x/notes.md",
                  "docs/x.md", "graph/agentgraph/core/x.py"):
         assert not cpb.judges(path), path
+    assert cpb.judges("docs/proof-verification-spec.md"), "the one document a judge reads"
     assert cpb.classified("tests/__init__.py") and cpb.classified("README.md")
     for path in ("yaml.py", "pytest.py", "newdir/x.txt", "docs/x.py"):
         assert not cpb.classified(path), path

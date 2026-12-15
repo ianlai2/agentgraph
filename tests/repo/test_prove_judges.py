@@ -110,8 +110,9 @@ def test_a_target_that_did_not_run_and_pass_unchanged_never_counts(repo, target)
 
 def test_a_tracked_link_is_never_followed_or_copied(repo, tmp_path):
     """Row 7: a link tracked in the repository was followed by the copy and its target, outside the repository,
-    copied in. A link in the index (planted with update-index, so the test needs no right to make links) or on
-    disk stops the harness, and nothing outside is copied."""
+    copied in. A link in the index (planted with update-index, so the test needs no right to make links) is
+    left out of the copy, never followed (the runner stack tracks its generated skill links); a file the index
+    calls regular that is a link on disk stops the harness. Nothing outside is copied either way."""
     outside = tmp_path / "outside.txt"
     outside.write_text("not the repository's\n", encoding="utf-8", newline="\n")
     git = ["git", "-C", str(repo)]
@@ -123,10 +124,17 @@ def test_a_tracked_link_is_never_followed_or_copied(repo, tmp_path):
         pass
     dest = tmp_path / "copy"
     dest.mkdir()
-    with pytest.raises(pj.CopyError, match="leak.txt is not a regular"):
-        pj._copy(dest, repo)
-    assert not (dest / "leak.txt").exists()
-    assert pj.prove(_m("return 2"), repo).startswith("the repository was not copied: leak.txt")
+    pj._copy(dest, repo)
+    assert not (dest / "leak.txt").exists() and not (dest / "leak.txt").is_symlink()
+    assert pj.prove(_m("return 2"), repo) == "killed"  # the control: the harness runs with the link left out
+    regular = subprocess.run([*git, "hash-object", "-w", "--stdin"], input="x\n", capture_output=True, text=True, encoding="utf-8", check=True)
+    subprocess.run([*git, "update-index", "--add", "--cacheinfo", f"100644,{regular.stdout.strip()},leak.txt"], check=True)
+    if (repo / "leak.txt").is_symlink():  # the index says regular, the disk has a link
+        again = tmp_path / "again"
+        again.mkdir()
+        with pytest.raises(pj.CopyError, match="leak.txt is not a regular"):
+            pj._copy(again, repo)
+        assert not (again / "leak.txt").exists()
 
 
 def _folder_link(target: Path, link: Path) -> None:

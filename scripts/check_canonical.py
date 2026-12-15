@@ -5,6 +5,11 @@ Checklist item 26: the judges' tests compare the PR template with a committed co
 `canonical` job of ci.yml, fetches the file at that commit and fails unless its blob id, and the committed
 copy's, are the pinned one. It is the only check that reads the network for the checklist.
 
+It checks the proof checker the same way: `scripts/check_proofs.py` and `docs/proof-verification-spec.md` are
+agentic-starter's files at PROOF_SHA, word for word, the committed copies and the fetched files both the pinned
+blobs (the template's spec and checker; a copy taken without reading the template was the mistake seen twice,
+proof-verification notes, [unverified-template]).
+
     python3 scripts/check_canonical.py
 """
 
@@ -21,6 +26,11 @@ CANONICAL_SHA = "8cbd90df365d48940f6facb5ca669b4d3dd2bc3b"  # agentic-starter, i
 CANONICAL_BLOB = "05afeae9d99bf05d500c8aafd16b0b824036ca48"  # its scripts/governance.py at that commit
 COPY = ROOT / "tests" / "repo" / "fixtures" / "canonical" / "governance-8cbd90d.py"
 URL = f"https://raw.githubusercontent.com/ianlai2/agentic-starter/{CANONICAL_SHA}/scripts/governance.py"
+PROOF_SHA = "1775275f8baf7cae6509ff533899c13bd2f4f280"  # agentic-starter's branch proof-verification
+PROOF_COPIES = {  # path, in both repositories -> its blob id at PROOF_SHA
+    "scripts/check_proofs.py": "5d5479c11a11745369fa54d3d69d927064388ea0",
+    "docs/proof-verification-spec.md": "2096cbcf5bd688cbfca7cd02782673047ad9e969",
+}
 
 
 def blob_id(data: bytes) -> str:
@@ -48,14 +58,29 @@ def problems(live: bytes, copy: bytes) -> list[str]:
     return out
 
 
+def copy_problems(live: dict[str, bytes], copies: dict[str, bytes]) -> list[str]:
+    """The proof checker's copies: each committed copy and each fetched file must be its pinned blob."""
+    out = []
+    for path, blob in PROOF_COPIES.items():
+        if path not in copies or blob_id(copies[path]) != blob:
+            out.append(f"the committed {path} is not the pinned blob {blob[:12]}")
+        if path not in live or blob_id(live[path]) != blob:
+            out.append(f"agentic-starter's {path} at {PROOF_SHA[:12]} is not the pinned blob {blob[:12]}")
+    return out
+
+
 def main() -> int:
     try:
         with urllib.request.urlopen(URL, timeout=30) as r:
             live = r.read()
+        fetched = {}
+        for path in PROOF_COPIES:
+            with urllib.request.urlopen(f"https://raw.githubusercontent.com/ianlai2/agentic-starter/{PROOF_SHA}/{path}", timeout=30) as r:
+                fetched[path] = r.read()
     except OSError as e:
         print(f"canonical: cannot fetch the pinned file ({type(e).__name__})", file=sys.stderr)
         return 1
-    found = problems(live, COPY.read_bytes())
+    found = problems(live, COPY.read_bytes()) + copy_problems(fetched, {p: (ROOT / p).read_bytes() for p in PROOF_COPIES})
     for p in found:
         print(f"canonical: {p}", file=sys.stderr)
     print("canonical: ok" if not found else "canonical: the copy is not the pinned file", file=sys.stderr)

@@ -60,8 +60,9 @@ NOT_JUDGING_DIRS = {  # folder: the kinds of file in it that do not judge (None:
 # the judging inputs known by name: with the files named above, every file is classified
 JUDGING_DIRS = (
     ".github/", "scripts/", "tests/", "evidence/", "openspec/", "graph/", "features/", ".agents/", ".claude/",
-    ".gemini/", "node_modules/", ".venv/",
-)  # `graph/` past its product package: its tests, scripts, configuration and deploy files
+    ".gemini/", "node_modules/", ".venv/", "proofs/",
+)  # `graph/` past its product package: its tests, scripts, configuration and deploy files; `proofs/`, which the
+# proofs job checks
 JUDGING_FILES = frozenset(
     {
         ".gitignore", ".gitattributes", "pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg", "uv.toml", "uv.lock",
@@ -79,6 +80,8 @@ RECORD_SYSTEMS = frozenset({"linux", "windows", "macos"})
 # made every later PR isolated. The gate must be the key of an entry the product lists as isolated, on the
 # judge's own tree; with no such list there (the default branch today), no record counts.
 GATE_LIST = "graph/agentgraph/core/orchestrator.py"
+# The template's proof spec, a document that scripts/check_canonical.py reads (its pinned blob): it judges
+PROOF_SPEC = "docs/proof-verification-spec.md"
 GATE_KEY_FIELDS = ("backend", "version", "os", "image", "flags")  # GateEntry.key, in its order
 DOGFOOD = "inconclusive (gate not isolated), accepted for dogfood"
 OWNER_DECIDES = "the owner decides"
@@ -99,8 +102,10 @@ MACHINE_SYSTEM = re.compile(rf"{_SYSTEM}(?:\W+\w+){{0,3}}?\W+machines?\b|\bmachi
 def not_judging(path: str) -> bool:
     """Whether a file is named as not judging: the product and the documents (the third read, row 1). The one
     product file a judge reads, the list of isolated gates, judges (tests/repo/test_pr_body.py reads every path
-    the judging scripts name)."""
+    the judging scripts name), as does the one document a judge reads, the pinned copy of the proof spec."""
     if path == GATE_LIST:
+        return False
+    if path == PROOF_SPEC:
         return False
     if path in NOT_JUDGING_FILES:
         return True
@@ -117,7 +122,7 @@ def judges(path: str) -> bool:
 
 def classified(path: str) -> bool:
     """Whether a file is in a named class: named as not judging, or a known judging input."""
-    return not_judging(path) or path.startswith(JUDGING_DIRS) or path in JUDGING_FILES
+    return not_judging(path) or path.startswith(JUDGING_DIRS) or path in JUDGING_FILES or path == PROOF_SPEC
 
 
 def visible(body: str) -> str:

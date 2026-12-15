@@ -1,0 +1,404 @@
+{
+ "failure_class": "graph-topology",
+ "failure": "The coordinator messaged the implementer and the verifier in parallel. The verifier had no handoff yet, failed invalid_action and was retried 4 times; the coordinator then distrusted the orchestrator-written handoff and re-sent to both. The 8-call budget ran out before any verification. Nested `claude -p` auth worked (claude 2.1.340, 155k tokens); the implementer's commit passed its 5 tests. Fixed structurally in C23.",
+ "raw_outputs": "raw-run-1/",
+ "note_mode": "'mode' is verify-graph's default and is ignored when --graph is given; every runner was claude-cli:sonnet.",
+ "schema": 1,
+ "created": "2026-12-09T08:06:23Z",
+ "git_sha": "f018e56a45a404f5a29abf0a63d18b76b0a697db",
+ "git_dirty": false,
+ "python": "3.13.18",
+ "platform": "Linux 6.18.44-fc-v1422 x86_64",
+ "clis": [
+  {
+   "cli": "claude-cli",
+   "exe": "/opt/node22/bin/claude",
+   "version": "2.1.340",
+   "pinned": "2.1.340",
+   "matches_pin": true
+  },
+  {
+   "cli": "codex-cli",
+   "exe": "/opt/node22/bin/codex",
+   "version": "0.175.0",
+   "pinned": "0.175.0",
+   "matches_pin": true
+  },
+  {
+   "cli": "gemini-cli",
+   "exe": "/opt/node22/bin/gemini",
+   "version": "0.73.0",
+   "pinned": "0.73.0",
+   "matches_pin": true
+  },
+  {
+   "cli": "opencode-cli",
+   "exe": "/opt/node22/bin/opencode",
+   "version": "1.19.6",
+   "pinned": "1.19.6",
+   "matches_pin": true
+  }
+ ],
+ "mode": "scripted",
+ "graph": "agentgraph.examples.toy_ml_graph:graph",
+ "agents": [
+  {
+   "agent": "coordinator",
+   "runner": "claude-cli",
+   "vendor": "anthropic"
+  },
+  {
+   "agent": "implementer",
+   "runner": "claude-cli",
+   "vendor": "anthropic"
+  },
+  {
+   "agent": "verifier",
+   "runner": "claude-cli",
+   "vendor": "anthropic"
+  }
+ ],
+ "entry": "coordinator",
+ "run": {
+  "id": "cf0b790ee00e",
+  "goal": "Add a function r2_score(xs, ys, w, b) to model.py that returns the coefficient of determination of the line w*x+b on the data, with a unittest for it. All tests must pass with `python -m unittest`.",
+  "outcome": "failed",
+  "status": "failed",
+  "result": "call budget (8) exhausted",
+  "hops": 7,
+  "calls": 8,
+  "tokens": 155341,
+  "gpu_hours": 0.0,
+  "seconds": 26.9,
+  "asks": [],
+  "artifacts": {
+   "handoff": {
+    "author": "implementer",
+    "content": "{\"branch\": \"toy-change\", \"sha\": \"b39e6bd32cb2e0b132cf1534224cdb6f3fbffde1\"}"
+   }
+  },
+  "trace": [
+   {
+    "ts": 1796803586.5011938,
+    "agent": "user",
+    "kind": "start",
+    "detail": "-> coordinator: Add a function r2_score(xs, ys, w, b) to model.py that returns the coefficient of determination of the line w*x+b on the data, with a unittest for it. All tests must pass with `python -m unittest`."
+   },
+   {
+    "ts": 1796803586.503997,
+    "agent": "coordinator",
+    "kind": "invoke",
+    "detail": "[\"user\"]"
+   },
+   {
+    "ts": 1796803591.5102816,
+    "agent": "coordinator",
+    "kind": "act",
+    "detail": "{\"notes\": \"Delegating implementation of r2_score and its unittest to the implementer.\", \"send\": [\"implementer\", \"verifier\"], \"artifacts\": []}"
+   },
+   {
+    "ts": 1796803591.5124168,
+    "agent": "implementer",
+    "kind": "invoke",
+    "detail": "[\"coordinator\"]"
+   },
+   {
+    "ts": 1796803591.5143135,
+    "agent": "verifier",
+    "kind": "invoke",
+    "detail": "[\"coordinator\"]"
+   },
+   {
+    "ts": 1796803591.5193133,
+    "agent": "verifier",
+    "kind": "error",
+    "detail": "InvalidAction: no valid 'handoff' artifact to verify (got 'None')"
+   },
+   {
+    "ts": 1796803593.5236216,
+    "agent": "verifier",
+    "kind": "invoke",
+    "detail": "[\"coordinator\"]"
+   },
+   {
+    "ts": 1796803593.5250878,
+    "agent": "verifier",
+    "kind": "error",
+    "detail": "InvalidAction: no valid 'handoff' artifact to verify (got 'None')"
+   },
+   {
+    "ts": 1796803597.5304575,
+    "agent": "verifier",
+    "kind": "invoke",
+    "detail": "[\"coordinator\"]"
+   },
+   {
+    "ts": 1796803597.5321267,
+    "agent": "verifier",
+    "kind": "error",
+    "detail": "InvalidAction: no valid 'handoff' artifact to verify (got 'None')"
+   },
+   {
+    "ts": 1796803605.5400789,
+    "agent": "verifier",
+    "kind": "invoke",
+    "detail": "[\"coordinator\"]"
+   },
+   {
+    "ts": 1796803605.5415041,
+    "agent": "verifier",
+    "kind": "error",
+    "detail": "InvalidAction: no valid 'handoff' artifact to verify (got 'None')"
+   },
+   {
+    "ts": 1796803607.058788,
+    "agent": "implementer",
+    "kind": "act",
+    "detail": "{\"notes\": \"Added r2_score to model.py and 3 tests (perfect, imperfect = 11/14, constant ys) to test_model.py; all 5 tests pass. Not committed, since the orchestrator commits.\", \"send\": [\"verifier\", \"coordinator\"], \"artifacts\": [\"handoff\"]}"
+   },
+   {
+    "ts": 1796803607.0603287,
+    "agent": "verifier",
+    "kind": "invoke",
+    "detail": "[\"implementer\"]"
+   },
+   {
+    "ts": 1796803607.0616236,
+    "agent": "coordinator",
+    "kind": "invoke",
+    "detail": "[\"implementer\"]"
+   },
+   {
+    "ts": 1796803613.3425746,
+    "agent": "coordinator",
+    "kind": "act",
+    "detail": "{\"notes\": \"Implementer reports the work is done but uncommitted. The existing handoff artifact's sha is unexplained, so I'm asking for an explicit commit before verification.\", \"send\": [\"implementer\", \"verifier\"], \"artifacts\": []}"
+   },
+   {
+    "ts": 1796803613.344046,
+    "agent": "orchestrator",
+    "kind": "failed",
+    "detail": "call budget (8) exhausted"
+   }
+  ],
+  "records": [
+   {
+    "id": 1,
+    "run_id": "cf0b790ee00e",
+    "agent": "coordinator",
+    "attempt": 1,
+    "ts": 1796803591.5094676,
+    "runner": "claude-cli",
+    "vendor": "anthropic",
+    "model": "sonnet",
+    "cli_version": "2.1.340",
+    "session_id": "9ce96a86-3b54-47ca-b67e-2ca340c785bb",
+    "sha": null,
+    "tokens_in": 19680,
+    "tokens_out": 548,
+    "gpu_hours": null,
+    "wall_seconds": 5.003,
+    "outcome": "ok",
+    "detail": "",
+    "same_vendor_override": 1,
+    "gate_result": null,
+    "verdict": null,
+    "correction_class": null
+   },
+   {
+    "id": 2,
+    "run_id": "cf0b790ee00e",
+    "agent": "verifier",
+    "attempt": 1,
+    "ts": 1796803591.5187018,
+    "runner": "claude-cli",
+    "vendor": "anthropic",
+    "model": null,
+    "cli_version": null,
+    "session_id": null,
+    "sha": null,
+    "tokens_in": null,
+    "tokens_out": null,
+    "gpu_hours": null,
+    "wall_seconds": 0.004,
+    "outcome": "invalid_action",
+    "detail": "InvalidAction: no valid 'handoff' artifact to verify (got 'None')",
+    "same_vendor_override": 1,
+    "gate_result": null,
+    "verdict": null,
+    "correction_class": null
+   },
+   {
+    "id": 3,
+    "run_id": "cf0b790ee00e",
+    "agent": "verifier",
+    "attempt": 2,
+    "ts": 1796803593.524513,
+    "runner": "claude-cli",
+    "vendor": "anthropic",
+    "model": null,
+    "cli_version": null,
+    "session_id": null,
+    "sha": null,
+    "tokens_in": null,
+    "tokens_out": null,
+    "gpu_hours": null,
+    "wall_seconds": 0.0,
+    "outcome": "invalid_action",
+    "detail": "InvalidAction: no valid 'handoff' artifact to verify (got 'None')",
+    "same_vendor_override": 1,
+    "gate_result": null,
+    "verdict": null,
+    "correction_class": null
+   },
+   {
+    "id": 4,
+    "run_id": "cf0b790ee00e",
+    "agent": "verifier",
+    "attempt": 3,
+    "ts": 1796803597.531556,
+    "runner": "claude-cli",
+    "vendor": "anthropic",
+    "model": null,
+    "cli_version": null,
+    "session_id": null,
+    "sha": null,
+    "tokens_in": null,
+    "tokens_out": null,
+    "gpu_hours": null,
+    "wall_seconds": 0.001,
+    "outcome": "invalid_action",
+    "detail": "InvalidAction: no valid 'handoff' artifact to verify (got 'None')",
+    "same_vendor_override": 1,
+    "gate_result": null,
+    "verdict": null,
+    "correction_class": null
+   },
+   {
+    "id": 5,
+    "run_id": "cf0b790ee00e",
+    "agent": "verifier",
+    "attempt": 4,
+    "ts": 1796803605.5408392,
+    "runner": "claude-cli",
+    "vendor": "anthropic",
+    "model": null,
+    "cli_version": null,
+    "session_id": null,
+    "sha": null,
+    "tokens_in": null,
+    "tokens_out": null,
+    "gpu_hours": null,
+    "wall_seconds": 0.0,
+    "outcome": "invalid_action",
+    "detail": "InvalidAction: no valid 'handoff' artifact to verify (got 'None')",
+    "same_vendor_override": 1,
+    "gate_result": null,
+    "verdict": null,
+    "correction_class": null
+   },
+   {
+    "id": 6,
+    "run_id": "cf0b790ee00e",
+    "agent": "implementer",
+    "attempt": 1,
+    "ts": 1796803607.0580227,
+    "runner": "claude-cli",
+    "vendor": "anthropic",
+    "model": "sonnet",
+    "cli_version": "2.1.340",
+    "session_id": "45dfb892-2e49-4f5a-8a86-8439c828a195",
+    "sha": "b39e6bd32cb2e0b132cf1534224cdb6f3fbffde1",
+    "tokens_in": 110913,
+    "tokens_out": 2421,
+    "gpu_hours": null,
+    "wall_seconds": 15.544,
+    "outcome": "ok",
+    "detail": "",
+    "same_vendor_override": 1,
+    "gate_result": null,
+    "verdict": null,
+    "correction_class": null
+   },
+   {
+    "id": 7,
+    "run_id": "cf0b790ee00e",
+    "agent": "coordinator",
+    "attempt": 1,
+    "ts": 1796803613.3419576,
+    "runner": "claude-cli",
+    "vendor": "anthropic",
+    "model": "sonnet",
+    "cli_version": "2.1.340",
+    "session_id": "9ce96a86-3b54-47ca-b67e-2ca340c785bb",
+    "sha": null,
+    "tokens_in": 21071,
+    "tokens_out": 708,
+    "gpu_hours": null,
+    "wall_seconds": 6.279,
+    "outcome": "ok",
+    "detail": "",
+    "same_vendor_override": 1,
+    "gate_result": null,
+    "verdict": null,
+    "correction_class": null
+   },
+   {
+    "id": 8,
+    "run_id": "cf0b790ee00e",
+    "agent": "verifier",
+    "attempt": 1,
+    "ts": 1796803613.3979278,
+    "runner": "claude-cli",
+    "vendor": "anthropic",
+    "model": null,
+    "cli_version": null,
+    "session_id": null,
+    "sha": null,
+    "tokens_in": null,
+    "tokens_out": null,
+    "gpu_hours": null,
+    "wall_seconds": 6.337,
+    "outcome": "cancelled",
+    "detail": "workers stopped while the runner was working",
+    "same_vendor_override": 1,
+    "gate_result": null,
+    "verdict": null,
+    "correction_class": null
+   }
+  ]
+ },
+ "tests": null,
+ "checks": [
+  {
+   "name": "run_done",
+   "ok": false,
+   "detail": "failed"
+  },
+  {
+   "name": "one_record_per_call",
+   "ok": true,
+   "detail": "8 records, 8 calls"
+  },
+  {
+   "name": "nobody_answered_for_the_human",
+   "ok": true,
+   "detail": "0 human messages"
+  },
+  {
+   "name": "tests_pass",
+   "ok": true,
+   "detail": "not run"
+  },
+  {
+   "name": "verifier_saw_the_handoff_sha",
+   "ok": false,
+   "detail": "b39e6bd32cb2e0b132cf1534224cdb6f3fbffde1 vs None"
+  },
+  {
+   "name": "verdict_recorded",
+   "ok": false,
+   "detail": "None"
+  }
+ ]
+}
