@@ -8,6 +8,8 @@
 | P2 | 2026-12-15 | Task 3.3, the recheck test | [closed-list] | `records.append` refused the new outcome `handoff_moved`, so the test failed for the wrong reason; the outcome is on the list. |
 | P3 | 2026-12-15 | Task 2.1, TLC with `-continue` | [trusted-summary] (new) | With `-continue`, TLC prints "No error has been found" and exits 0 after reporting a violation; a check on the summary line alone would pass a false property. The checker fails any run that names a violated property (`a-violation-tlc-searched-past-counts-as-no-error`). |
 | P4 | 2026-12-15 | Task 1.4, the spec | [unverified-template] | The first draft said the template had no copy of the spec and wrote the rules from the task; the template's copy had landed. It is now copied word for word, the checker conforms to it, and design.md names each deviation. |
+| P5 | 2026-12-15 | Task 4.1, the merged stack under the judges | [closed-list] | The judges' list of file classes had no `proofs/`; the existing check over every tracked file caught it before any push (`tests/repo/test_pr_body.py::test_every_tracked_file_is_classified`), which is the higher-layer check for this class, so none is added. `proofs/` is now a judging input. |
+| P6 | 2026-12-15 | Task 4.1, the judges' mutants | [merged-history] (new) | The mutant `row5-claims-read-a-stack-commit` planted d52188d as a commit outside the branch; merging the stack made it an ancestor and the mutant survived. It now plants PR 10's head, which this branch does not merge. |
 
 ## 2026-12-15, the change (one session)
 

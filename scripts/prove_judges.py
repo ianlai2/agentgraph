@@ -87,9 +87,9 @@ MUTANTS = [
         [(RG, "if r.returncode != 0 or said is None or said not in r.stdout + r.stderr:", "if False:")],
     ),
     Mutant(
-        "row5-claims-read-a-stack-commit",
+        "row5-claims-read-a-stack-commit",  # PR 10's head: the stack commit this branch does not merge
         "tests/repo/test_claims.py::test_no_repo_test_reads_a_commit_outside_this_branch",
-        [(CC, "\nHARNESS_LINE = re.compile(", "\n# d52188d" + "655866da6003e10ccbe72bf0a60838a51\nHARNESS_LINE = re.compile(")],
+        [(CC, "\nHARNESS_LINE = re.compile(", "\n# e666957" + "b485cb3c5a32bf46c64d84e060fbe398a\nHARNESS_LINE = re.compile(")],
     ),
     Mutant(
         "row6-public-text-takes-plus-plus-for-a-header",

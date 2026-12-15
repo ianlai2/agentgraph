@@ -60,8 +60,9 @@ NOT_JUDGING_DIRS = {  # folder: the kinds of file in it that do not judge (None:
 # the judging inputs known by name: with the files named above, every file is classified
 JUDGING_DIRS = (
     ".github/", "scripts/", "tests/", "evidence/", "openspec/", "graph/", "features/", ".agents/", ".claude/",
-    ".gemini/", "node_modules/", ".venv/",
-)  # `graph/` past its product package: its tests, scripts, configuration and deploy files
+    ".gemini/", "node_modules/", ".venv/", "proofs/",
+)  # `graph/` past its product package: its tests, scripts, configuration and deploy files; `proofs/`, which the
+# proofs job checks
 JUDGING_FILES = frozenset(
     {
         ".gitignore", ".gitattributes", "pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg", "uv.toml", "uv.lock",
