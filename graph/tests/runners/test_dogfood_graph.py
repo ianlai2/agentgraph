@@ -55,7 +55,8 @@ def test_the_dogfood_graph_needs_a_clone(monkeypatch):
 
 def test_rehearsal_of_the_dogfood_run(tmp_path):
     """The real docs run pinned every agent to one vendor's model with --allow-same-vendor. Replayed today,
-    everything up to the verdict is the same, but the verifier's pass is capped and the run ends inconclusive."""
+    everything up to the verdict is the same, but the graph gives its prover no proof checkers, so the verdict is
+    `failed` whatever the agent wrote, the coordinator's final is refused, and the run never ends done."""
     repo = clone(tmp_path)
     out = tmp_path / "ev.json"
     argv = [
@@ -69,13 +70,14 @@ def test_rehearsal_of_the_dogfood_run(tmp_path):
     gate = [e["detail"] for e in run["trace"] if e["kind"] == "error"] + [str(run["artifacts"].get("verdict"))]
     assert p.returncode == 1, p.stdout + p.stderr + "\n".join(gate)
     failed = {c["name"] for c in json.loads(out.read_text(encoding="utf-8"))["checks"] if not c["ok"]}
-    assert failed == {"run_done", "verdict_recorded", "verdict_agrees_with_test_gate"}, gate
-    assert run["outcome"] == "inconclusive", (run.get("result"), gate)
-    assert [(r["agent"], r["outcome"]) for r in run["records"]] == [
-        ("coordinator", "ok"), ("implementer", "ok"), ("verifier", "ok"), ("coordinator", "ok"),
-    ]  # fmt: skip
+    assert failed == {"run_done", "verdict_proved"}, gate
+    assert run["outcome"] == "dead_lettered", (run.get("result"), gate)
+    assert "the latest verdict is 'failed', not 'proved'" in (run.get("result") or ""), gate
+    got = [(r["agent"], r["outcome"]) for r in run["records"]]
+    assert got[:3] == [("coordinator", "ok"), ("implementer", "ok"), ("verifier", "ok")]
+    assert set(got[3:]) == {("coordinator", "invalid_action")}, got
     ver = run["records"][2]
-    assert (ver["gate_result"], ver["verdict"]) == ("inconclusive (gate not isolated)", "inconclusive (same vendor)")
+    assert (ver["gate_result"], ver["verdict"]) == ("inconclusive (gate not isolated)", "failed")
     sha = json.loads(run["artifacts"]["handoff"]["content"])["sha"]
     assert "## Writing your own graph" in git(repo, "show", f"{sha}:graph/README.md")
     assert "def test_the_readme_graph_example_runs_to_its_end" in git(repo, "show", f"{sha}:{TEST}")

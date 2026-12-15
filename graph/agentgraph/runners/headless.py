@@ -192,7 +192,7 @@ class HeadlessRunner:
         self.spec = SPECS[cli]
         self.name = cli
         # The vendor of the pinned model, never of the CLI (the user's item 9); None when it cannot be told,
-        # and the vendor gate then refuses this runner as an implementer or a checker.
+        # recorded with each call; it decides nothing (proof verification replaced the vendor gate).
         self.vendor: str | None = vendor_of_model(model)
         self.vendor_why = (
             f"it runs {cli} with no pinned model (use {cli}:<model>)"

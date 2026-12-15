@@ -6,9 +6,9 @@
     uv run graph --db /tmp/dogfood-db/mailbox.db start --goal "$(python -m agentgraph.examples.dogfood_graph goal)" \
         --entry coordinator
 
-Every agent runs `claude-cli:sonnet` unless DOGFOOD_<AGENT>=<runner spec> says otherwise. On one
-vendor's models the run ends `inconclusive (same vendor)`, not `done`: pin the verifier to another
-vendor's model for a verdict that counts. The gate
+Every agent runs `claude-cli:sonnet` unless DOGFOOD_<AGENT>=<runner spec> says otherwise; the vendor is
+recorded and decides nothing. The verifier is the prover, and this graph gives it no proof checkers, so
+its verdict is `failed` whatever the agent writes, and the run never ends `done`. The gate
 runs the new test from the verifier's checkout, importing that checkout's agentgraph (POSIX `sh`).
 """
 

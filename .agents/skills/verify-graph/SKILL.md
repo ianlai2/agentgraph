@@ -49,8 +49,9 @@ uv run python scripts/verify_graph.py --mode live --workdir /tmp/toy \
   --out ../openspec/changes/<id>/evidence/live.json
 ```
 
-`--allow-same-vendor` is needed only when every agent runs on one vendor's CLI
-(the vendor gate otherwise refuses a same-vendor verifier); say so in the
+`--allow-same-vendor` is only recorded now: no vendor gate refuses a graph, and a
+run's verdict is the proof checkers' (`docs/proof-verification-spec.md`). A verifier
+given no checkers gives `failed`, so such a run never ends `done`; say so in the
 evidence write-up.
 
 ## 3. Drive

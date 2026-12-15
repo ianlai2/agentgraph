@@ -128,7 +128,7 @@ class Notifier:
                 prio, tag, kind = (3, "white_check_mark", "done") if e["kind"] == "done" else (4, "warning", e["kind"])
                 if kind == "done" and (e["detail"] or "").startswith(INCONCLUSIVE):  # no pass mark (addendum, 1)
                     tag, kind = "grey_question", "done, no test gate ran"
-                if kind == "inconclusive":  # a same-vendor checker's verdict: a run to look at, never a pass
+                if kind == "inconclusive":  # a same-vendor verdict, from a mailbox kept from before proofs
                     tag, kind = "grey_question", "inconclusive, same vendor"
                 if kind == "ungated":
                     tag, kind = "grey_question", "ungated, no test gate ran"

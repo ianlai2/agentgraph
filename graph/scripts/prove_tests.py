@@ -30,6 +30,8 @@ from pathlib import Path
 
 GRAPH = Path(__file__).resolve().parents[1]
 ORC = "agentgraph/core/orchestrator.py"
+DECIDE = "agentgraph/core/decide.py"
+PROOFS_ = "agentgraph/runners/proofs.py"
 CTL = "agentgraph/core/control.py"
 TYPES = "agentgraph/core/types.py"
 PROCS = "agentgraph/runners/procs.py"
@@ -126,22 +128,34 @@ MUTANTS = [
     Mutant(
         "ignore-call-budget",
         "tests/core/test_budgets.py::test_call_budget",
-        [(ORC, 'if run["calls"] >= self.limits.max_calls:', "if False:")],
+        [
+            (
+                DECIDE,
+                '"UPDATE runs SET calls=calls+1 WHERE id=? AND calls<? "',
+                '"UPDATE runs SET calls=calls+1 WHERE id=? AND ?>-1 "',
+            )
+        ],
     ),
     Mutant(
         "ignore-hop-budget",
         "tests/core/test_budgets.py::test_hop_budget",
-        [(ORC, "if hops > self.limits.max_hops:", "if False:")],
+        [(ORC, "if not hop_lands(hops, self.limits.max_hops):", "if False:")],
     ),
     Mutant(
         "ignore-token-budget",
         "tests/core/test_budgets.py::test_token_budget",
-        [(ORC, 'if lim.max_tokens is not None and run["tokens"] >= lim.max_tokens:', "if False:")],
+        [
+            (ORC, 'if lim.max_tokens is not None and run["tokens"] >= lim.max_tokens:', "if False:"),
+            (DECIDE, "(? IS NULL OR tokens<?)", "(? IS NULL OR ? IS NOT NULL)"),
+        ],
     ),
     Mutant(
         "ignore-gpu-budget",
         "tests/core/test_budgets.py::test_gpu_hours_budget",
-        [(ORC, 'if lim.max_gpu_hours is not None and run["gpu_hours"] >= lim.max_gpu_hours:', "if False:")],
+        [
+            (ORC, 'if lim.max_gpu_hours is not None and run["gpu_hours"] >= lim.max_gpu_hours:', "if False:"),
+            (DECIDE, "(? IS NULL OR gpu_hours<?)", "(? IS NULL OR ? IS NOT NULL)"),
+        ],
     ),
     Mutant(
         "no-stall-detection",
@@ -218,34 +232,6 @@ MUTANTS = [
         ],
     ),
     Mutant(
-        "no-vendor-gate",
-        "tests/core/test_vendor_gate.py::test_same_vendor_verifier_refused",
-        [(ORC, "    for c, i in same_vendor_pairs(nodes):\n        raise", "    for c, i in []:\n        raise")],
-    ),
-    Mutant(
-        "vendor-from-the-cli",
-        "tests/runners/test_vendor_from_model.py::test_the_same_cli_with_models_of_different_vendors_passes",
-        [(HEADLESS_, "self.vendor: str | None = vendor_of_model(model)", "self.vendor: str | None = self.spec.vendor")],
-        expect=("ValueError",),
-        why="the vendor gate refuses a pair of models it must pass",
-    ),
-    Mutant(
-        "vendor-from-the-cli-misses-one-vendor-on-two-clis",
-        "tests/runners/test_vendor_from_model.py::test_different_clis_with_models_of_one_vendor_are_refused",
-        [(HEADLESS_, "self.vendor: str | None = vendor_of_model(model)", "self.vendor: str | None = self.spec.vendor")],
-    ),
-    Mutant(
-        "an-unknown-vendor-is-allowed",
-        "tests/runners/test_vendor_from_model.py::test_no_pinned_model_or_an_unknown_vendor_is_refused",
-        [
-            (
-                ORC,
-                """if _role(n) in ("implementer", *CHECKERS) and not getattr(n.runner, "vendor", None):""",
-                "if False:",
-            )
-        ],
-    ),
-    Mutant(
         "an-unknown-prefix-is-skipped",
         "tests/runners/test_vendor_from_model.py::test_the_vendor_is_read_from_the_model",
         [
@@ -260,32 +246,6 @@ MUTANTS = [
         "a-contradicting-prefix-is-ignored",
         "tests/runners/test_vendor_from_model.py::test_the_vendor_is_read_from_the_model",
         [(SPECS_, "if family is None or (declared and declared != {family}):", "if family is None:")],
-    ),
-    Mutant(
-        "only-a-verifier-is-gated",
-        "tests/core/test_vendor_gate.py::test_a_judge_or_an_auditor_is_gated_like_a_verifier",
-        [(ORC, "        if _role(c) in CHECKERS\n", '        if _role(c) == "verifier"\n')],
-    ),
-    Mutant(
-        "a-same-vendor-pass-counts",
-        "tests/core/test_vendor_gate.py::test_override_allowed_and_recorded",
-        [(ORC, 'capped = node.name in self.same_vendor and meta.get("verdict") == "pass"', "capped = False")],
-    ),
-    Mutant(
-        "the-verdict-artifact-keeps-a-same-vendor-pass",
-        "tests/core/test_vendor_gate.py::test_a_same_vendor_pass_is_capped_everywhere_it_is_read",
-        [
-            (
-                ORC,
-                "            if capped:\n                action = _cap_verdict_artifact(action)",
-                "            if False:\n                action = _cap_verdict_artifact(action)",
-            )
-        ],
-    ),
-    Mutant(
-        "a-same-vendor-run-ends-like-any-other",
-        "tests/core/test_vendor_gate.py::test_override_allowed_and_recorded",
-        [(ORC, "if mark == SAME_VENDOR_END:", "if False:")],
     ),
     Mutant(
         "notify-misses-an-inconclusive-run",
@@ -322,7 +282,7 @@ MUTANTS = [
     ),
     Mutant(
         "override-not-recorded",
-        "tests/core/test_vendor_gate.py::test_override_allowed_and_recorded",
+        "tests/core/test_vendor_gate.py::test_the_override_is_only_recorded",
         [(ORC, "same_vendor_override=self.limits.allow_same_vendor,", "same_vendor_override=False,")],
     ),
     Mutant(
@@ -336,6 +296,155 @@ MUTANTS = [
                 "\" WHERE (recipient=? OR recipient='human') AND run_id=? AND\"",
             ),
         ],
+    ),
+    # Proof verification: the prover's verdict is the checkers', the checker's rules, and the orchestrator's
+    # decisions as the functions proofs/dafny proves
+    Mutant(
+        "the-final-is-applied-on-a-replaced-handoff",
+        "tests/core/test_final_gate.py::test_a_final_is_not_applied_once_its_handoff_was_replaced",
+        [(ORC, "                if VERIFIED_COMMIT in action:  # P-gate-2", "                if False:  # P-gate-2")],
+    ),
+    Mutant(
+        "two-orchestrators-both-start-the-last-call",
+        "tests/core/test_budgets.py::test_orchestrators_sharing_a_mailbox_never_both_start_the_last_call",
+        [
+            (
+                DECIDE,
+                '"UPDATE runs SET calls=calls+1 WHERE id=? AND calls<? "',
+                '"UPDATE runs SET calls=calls+1 WHERE id=? AND ?>-1 "',
+            )
+        ],
+    ),
+    Mutant(
+        "the-agents-pass-decides",
+        "tests/core/test_vendor_gate.py::test_no_agents_pass_ends_a_run_whatever_its_vendor",
+        [
+            (ORC, """if got["verdict"] != PROVED:""", """if got["verdict"] not in (PROVED, "pass"):"""),
+            (
+                DECIDE,
+                "    if proof != PROVED:\n        return REFUSED",
+                '    if proof not in (PROVED, "pass"):\n        return REFUSED',
+            ),
+        ],
+    ),
+    Mutant(
+        "a-same-vendor-checker-is-refused",
+        "tests/core/test_vendor_gate.py::test_a_checker_of_any_vendor_or_none_is_loaded",
+        [
+            (
+                ORC,
+                "    if len(set(names)) != len(names):\n",
+                "    if len({getattr(n.runner, 'vendor', None) for n in nodes}) < len(nodes):\n"
+                "        raise ValueError('a checker shares its implementer\\'s vendor')\n"
+                "    if len(set(names)) != len(names):\n",
+            )
+        ],
+        expect=("ValueError",),
+        why="the defect is the vendor gate's refusal itself, which check_graph raises as ValueError",
+    ),
+    Mutant(
+        "the-prover-takes-a-verdict-it-did-not-check",
+        "tests/runners/test_proofs.py::test_the_provers_verdict_is_the_checkers_on_the_handed_off_commit",
+        [(HANDOFF_, '"verdict": proof,  # the checkers\'', '"verdict": "proved",  # the checkers\'')],
+    ),
+    Mutant(
+        "a-prover-with-no-checkers-proves",
+        "tests/runners/test_proofs.py::test_a_prover_whose_checkers_did_not_report_fails_closed",
+        [
+            (
+                HANDOFF_,
+                '            return _proofs.FAILED, {"problems": ["no checkers given to the prover (tla_jar and dafny)"]}',
+                '            return _proofs.PROVED, {"problems": ["no checkers given to the prover (tla_jar and dafny)"]}',
+            )
+        ],
+    ),
+    Mutant(
+        "a-prover-is-not-agent-code",
+        "tests/runners/test_proofs.py::test_a_prover_runs_agent_code_and_so_needs_allow_full",
+        [
+            (
+                HANDOFF_,
+                "return bool(self.test_command) or self.proves or super().runs_agent_code",
+                "return bool(self.test_command) or super().runs_agent_code",
+            )
+        ],
+    ),
+    Mutant(
+        "the-state-limit-is-not-checked",
+        "tests/runners/test_proofs.py::test_each_rule_fails_on_a_model_that_breaks_it[the-state-limit]",
+        [(PROOFS_, "    elif m.distinct is not None and m.distinct > m.bound:", "    elif False:")],
+    ),
+    Mutant(
+        "a-seed-needs-no-twin",
+        "tests/runners/test_proofs.py::test_each_rule_fails_on_a_model_that_breaks_it[a-seed-that-differs-in-more-than-bug]",
+        [(PROOFS_, "            if m.ok and not twin:", "            if False:")],
+    ),
+    Mutant(
+        "a-property-needs-no-seed",
+        "tests/runners/test_proofs.py::test_each_rule_fails_on_a_model_that_breaks_it[a-property-with-no-seed]",
+        [
+            (
+                PROOFS_,
+                "                if not any(m.ok and m.expect == c for m, _ in ms if m.expect is not None):",
+                "                if False:",
+            )
+        ],
+    ),
+    Mutant(
+        "sorry-passes",
+        "tests/runners/test_proofs.py::test_each_rule_fails_on_a_model_that_breaks_it[sorry]",
+        [(PROOFS_, '    (re.compile(r"\\bsorry\\b"), "sorry"),\n', "")],
+    ),
+    Mutant(
+        "a-proposed-property-is-proved",
+        "tests/runners/test_proofs.py::test_a_proposed_property_is_never_proved",
+        [(PROOFS_, '        if verdict == PROVED and src != "owner":', "        if False:")],
+    ),
+    Mutant(
+        "statements-need-no-accept",
+        "tests/runners/test_proofs.py::test_a_model_that_holds_and_whose_seeded_bug_is_rejected_is_proved_once_accepted",
+        [
+            (
+                PROOFS_,
+                "    elif not rep.accepted or UNREVIEWED in rep.properties.values():",
+                "    elif UNREVIEWED in rep.properties.values():",
+            )
+        ],
+    ),
+    Mutant(
+        "the-checkers-write-the-checkout",
+        "tests/runners/test_proofs.py::test_the_checkers_never_write_the_checkout",
+        [
+            (PROOFS_, '        work = Path(tmp) / "proofs"\n', "        work = proofs\n"),
+            (PROOFS_, "        shutil.copytree(proofs, work, symlinks=True)", "        pass"),
+        ],
+    ),
+    Mutant(
+        "a-checker-that-did-not-run-passes",
+        "tests/runners/test_proofs.py::test_a_checker_that_did_not_run_fails",
+        [
+            (
+                PROOFS_,
+                '        rep.problems.append("no tla2tools.jar given (--tla-jar or TLA2TOOLS_JAR): TLC did not run")\n',
+                "",
+            )
+        ],
+    ),
+    Mutant(
+        "a-proof-change-needs-an-accept",
+        "tests/runners/test_proofs.py::test_the_statements_need_the_owners_accept",
+        [
+            (
+                PROOFS_,
+                '    files = [*proofs.glob("tla/*.tla"), *proofs.glob("tla/*.cfg"), *proofs.glob("dafny/*_spec.dfy")]',
+                '    files = [*proofs.glob("tla/*.tla"), *proofs.glob("tla/*.cfg"), *proofs.glob("dafny/*.dfy")]',
+            )
+        ],
+    ),
+    Mutant(
+        "tlc-writes-trace-specs",
+        "tests/runners/test_proofs.py::test_tlc_runs_without_trace_specs_in_a_meta_folder_of_its_own",
+        [(PROOFS_, '"-deadlock", "-noGenerateSpecTE"]', '"-deadlock"]')],
     ),
 ]
 
@@ -988,8 +1097,8 @@ MUTANTS += [
         [
             (
                 "agentgraph/runners/handoff.py",
-                "return bool(self.test_command) or super().runs_agent_code",
-                "return super().runs_agent_code",
+                "return bool(self.test_command) or self.proves or super().runs_agent_code",
+                "return self.proves or super().runs_agent_code",
             )
         ],
     ),
@@ -1089,8 +1198,8 @@ MUTANTS += [
         [(CTL, "AND sender=? AND status='queued'", "AND (sender=? OR 1) AND status='queued'")],
     ),
     Mutant(
-        "vendor-gate-reads-the-label",
-        "tests/runners/test_handoff.py::test_the_vendor_gate_takes_the_role_from_the_runner",
+        "the-prover-is-found-by-its-label",
+        "tests/runners/test_handoff.py::test_the_prover_is_found_by_its_runner_not_its_label",
         [(ORC, 'return str(getattr(node.runner, "role", None) or node.role or "")', 'return str(node.role or "")')],
     ),
     Mutant(
@@ -1107,12 +1216,15 @@ MUTANTS += [
     Mutant(
         "a-fail-verdict-may-finish",
         "tests/core/test_final_gate.py::test_a_failing_verdict_or_gate_blocks_final",
-        [(ORC, """if got["verdict"] not in ("pass", SAME_VENDOR_VERDICT):""", "if False:")],
+        [
+            (ORC, """if got["verdict"] != PROVED:""", "if False:"),
+            (DECIDE, "    if proof != PROVED:\n        return REFUSED", "    if False:\n        return REFUSED"),
+        ],
     ),
     Mutant(
         "a-failed-gate-may-finish",
         "tests/core/test_final_gate.py::test_a_failing_verdict_or_gate_blocks_final",
-        [(ORC, """if got["gate_result"] not in PASSABLE:""", "if False:")],
+        [(DECIDE, '        "fail": REFUSED,', '        "fail": DONE,')],
     ),
     Mutant(
         "an-old-verdict-counts",
@@ -1127,7 +1239,7 @@ MUTANTS += [
     Mutant(
         "every-graph-needs-a-verdict",
         "tests/core/test_final_gate.py::test_a_graph_without_a_verifier_finishes_freely",
-        [(ORC, """        if not verifiers:\n            return "", NO_VERIFIER\n""", "")],
+        [(ORC, """        if not verifiers:\n            return "", NO_VERIFIER, None\n""", "")],
     ),
     Mutant(  # codex's whole-PR read of PR 5, row 1.2: a graph with no verifier ends done
         "a-graph-with-no-verifier-ends-done",
@@ -1135,8 +1247,8 @@ MUTANTS += [
         [
             (
                 ORC,
-                """        if not verifiers:\n            return "", NO_VERIFIER\n""",
-                """        if not verifiers:\n            return "", None\n""",
+                """        if not verifiers:\n            return "", NO_VERIFIER, None\n""",
+                """        if not verifiers:\n            return "", None, None\n""",
             )
         ],
     ),
@@ -1145,9 +1257,9 @@ MUTANTS += [
         "tests/core/test_budgets.py::test_retries_stop_at_the_token_budget",
         [
             (
-                ORC,
-                '        if over := self._over_budget(run_id):  # before the spend, so failing calls can\'t keep spending\n            return self._finish(run_id, "failed", over)\n',
-                "",
+                DECIDE,
+                '"AND (? IS NULL OR tokens<?) AND (? IS NULL OR gpu_hours<?)"',
+                '"AND (? IS NULL OR ? IS NOT NULL) AND (? IS NULL OR ? IS NOT NULL)"',
             )
         ],
     ),
@@ -1314,9 +1426,9 @@ MUTANTS += [
         "tests/core/test_final_gate.py::test_a_verdict_that_does_not_say_whether_a_gate_ran_blocks_final",
         [
             (
-                ORC,
-                """if got["gate_result"] not in PASSABLE:""",
-                """if got["gate_result"] not in (*PASSABLE, None):""",
+                DECIDE,
+                '    if gate in NO_GATE_RAN:\n        return "none"',
+                '    if gate in (*NO_GATE_RAN, None):\n        return "none"',
             )
         ],
     ),
@@ -1477,12 +1589,24 @@ MUTANTS += [
     Mutant(
         "mbx-call-budget-not-checked",
         "tests/core/test_mailbox_invariants.py::test_the_call_budget_stops_the_next_call",
-        [(ORC, 'if run["calls"] >= self.limits.max_calls:', "if False:")],
+        [
+            (
+                DECIDE,
+                '"UPDATE runs SET calls=calls+1 WHERE id=? AND calls<? "',
+                '"UPDATE runs SET calls=calls+1 WHERE id=? AND ?>-1 "',
+            )
+        ],
     ),
     Mutant(
         "mbx-spend-budget-not-checked-before-the-call",
         "tests/core/test_mailbox_invariants.py::test_a_spending_budget_is_checked_before_the_call",
-        [(ORC, "if over := self._over_budget(run_id):  # before the spend", "if over := None:  # before the spend")],
+        [
+            (
+                DECIDE,
+                '"AND (? IS NULL OR tokens<?) AND (? IS NULL OR gpu_hours<?)"',
+                '"AND (? IS NULL OR ? IS NOT NULL) AND (? IS NULL OR ? IS NOT NULL)"',
+            )
+        ],
     ),
     Mutant(
         "dead-letter-touches-a-paused-run",
@@ -2310,7 +2434,7 @@ MUTANTS += [
     Mutant(  # gate isolation 2.2: the verifier runs its gate on the host whatever sandbox it was given
         "the-verifier-bypasses-its-sandbox",
         "tests/runners/test_sandbox.py::test_the_verifier_runs_its_gate_through_its_sandbox",
-        [(HANDOFF_, "r = self.sandbox.run(", "r = HostSandbox().run(")],
+        [(HANDOFF_, "r = self.sandbox.run(self.test_command,", "r = HostSandbox().run(self.test_command,")],
     ),
     # run-ends 2.1: a run that went quiet because a node was dead-lettered says so
     Mutant(
@@ -3706,9 +3830,9 @@ MUTANTS += [
         "tests/core/test_gate_isolation.py::test_a_plain_pass_in_the_record_counts_as_not_isolated",
         [
             (
-                ORC,
-                "        if gate == GATE_ISOLATED_PASS:\n            return None",
-                '        if gate in (GATE_ISOLATED_PASS, "pass"):\n            return None',
+                DECIDE,
+                '    if gate == GATE_ISOLATED_PASS:\n        return "isolated"',
+                '    if gate in (GATE_ISOLATED_PASS, "pass"):\n        return "isolated"',
             )
         ],
     ),

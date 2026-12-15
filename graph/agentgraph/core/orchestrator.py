@@ -180,7 +180,8 @@ PASSING = ("pass", GATE_ISOLATED_PASS, GATE_NOT_ISOLATED, GATE_DOGFOOD)  # a run
 
 
 def check_graph(nodes: list[Node], limits: Limits) -> None:
-    """Load-time validation: unique names, known edges, and the vendor gate (design D9)."""
+    """Load-time validation: unique names, known edges, permissions. No vendor gate: the run's verdict is
+    the proof checkers' (proof verification), so any agent's vendor is recorded and decides nothing."""
     if limits.dogfood and not limits.allow_full:
         raise ValueError(
             "dogfood (accepting a gate that is not isolated) is only for agentgraph's own dogfood behind --allow-full"

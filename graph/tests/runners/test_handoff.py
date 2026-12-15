@@ -112,7 +112,9 @@ def test_verifier_runs_in_a_read_only_checkout_of_the_handed_off_sha(repo):
         inp(arts), RunContext("r1", "ver", 1, str(repo), state_dir=str(repo.parent / "state"))
     )
     assert seen == {"head": sha, "text": "W = 3\n", "writable": False}
-    assert res.meta["sha"] == sha and res.meta["verdict"] == "pass"
+    assert (
+        res.meta["sha"] == sha and res.meta["verdict"] == "failed"
+    )  # no proof checkers given: the agent's pass decides nothing
 
 
 @pytest.mark.parametrize(
@@ -150,7 +152,7 @@ def test_wrappers_share_the_cancel_event(repo):
 
 
 def test_wrappers_keep_the_safety_gates():
-    """The vendor gate and the full-permission opt-in read these attributes off the runner."""
+    """The full-permission opt-in reads these attributes off the runner; the vendor is recorded and decides nothing."""
     impl = ImplementerHandoff(Inner(), "c3")
     ver = VerifierHandoff(Inner(), change_id="main")
     assert (impl.name, impl.vendor, impl.permission) == ("inner-cli", "acme", "edit")
@@ -159,9 +161,7 @@ def test_wrappers_keep_the_safety_gates():
         Node("impl", impl, "I", ["ver"], role="implementer"),
         Node("ver", ver, "V", ["impl"], role="verifier", can_finish=True),
     ]
-    with pytest.raises(ValueError, match="vendor"):
-        check_graph(nodes, Limits())
-    check_graph(nodes, Limits(allow_same_vendor=True))
+    check_graph(nodes, Limits())  # one vendor throughout: the prover's verdict is the checkers', so it may
 
     full = Inner()
     full.permission = "full"
@@ -169,14 +169,17 @@ def test_wrappers_keep_the_safety_gates():
         check_graph([Node("impl", ImplementerHandoff(full, "c4"), "I", can_finish=True)], Limits())
 
 
-def test_a_verdict_that_is_neither_pass_nor_fail_is_recorded_as_unclear(repo):
+def test_the_agents_verdict_is_kept_as_its_review_and_decides_nothing(repo):
     sha = git(repo, "rev-parse", "HEAD")
-    inner = Inner(action={"artifacts": [{"key": VERDICT, "content": "looks fine to me"}]})
+    inner = Inner(action={"artifacts": [{"key": VERDICT, "content": "pass: looks fine to me"}]})
     res = VerifierHandoff(inner, change_id="main").run(
         inp({HANDOFF: json.dumps({"branch": "main", "sha": sha})}),
         RunContext("r1", "ver", 1, str(repo), state_dir=str(repo.parent / "state")),
     )
-    assert res.meta["verdict"] == "unclear"
+    assert res.meta["verdict"] == "failed"
+    shown = [a["content"] for a in res.action["artifacts"] if a["key"] == VERDICT]
+    assert len(shown) == 1 and shown[0].startswith(f"failed (agentgraph's proof checkers on {sha[:12]})")
+    assert shown[0].endswith("(decides nothing): pass: looks fine to me")
 
 
 def test_env_has_no_personal_identity_leak(repo, monkeypatch):
@@ -368,13 +371,21 @@ def test_the_verifier_accepts_the_branch_head(repo):
     assert res.meta["sha"] == head
 
 
-def test_the_vendor_gate_takes_the_role_from_the_runner():
-    """Review risk 8: the gate keyed on the node's `role` label, so an unlabelled verifier skipped it."""
-    impl = Node("impl", ImplementerHandoff(Inner(), "c1"), "")  # no role labels at all
+def test_the_prover_is_found_by_its_runner_not_its_label(tmp_path):
+    """Review risk 8, kept for the prover: the final gate keyed on the node's `role` label, so an unlabelled
+    verifier was never asked for. It is found by its runner's role: an unlabelled prover still holds the end."""
+    from agentgraph.core import Orchestrator
+    from agentgraph.core.orchestrator import NO_VERIFIER
+    from tests.core.conftest import StepClock, fast_limits
+
+    coord = Node("c", Inner(), "", ["ver"], can_finish=True)  # no role labels at all
     ver = Node("ver", VerifierHandoff(Inner(), change_id="main"), "")
-    with pytest.raises(ValueError, match="different vendor"):
-        check_graph([impl, ver], Limits())
-    check_graph([impl, ver], Limits(allow_same_vendor=True))
+    orc = Orchestrator([coord, ver], str(tmp_path / "m.db"), fast_limits(clock=StepClock()))
+    try:
+        why, end, _ = orc._unverified(coord, "r1", {}, {})
+    finally:
+        orc.close()
+    assert why and end != NO_VERIFIER, (why, end)
 
 
 def test_the_gate_cannot_change_what_the_agent_reviews(repo):
@@ -604,7 +615,7 @@ def test_the_gate_output_reaches_the_verifier_as_data_with_the_exit_code_from_co
     assert shown.splitlines().index("exit 0") > label  # the forged line sits inside the labelled output
 
 
-def test_an_implementer_and_verifier_graph_with_a_python_gate_runs_end_to_end(repo, tmp_path):
+def test_an_implementer_and_verifier_graph_with_a_python_gate_runs_end_to_end(repo, tmp_path, monkeypatch):
     """Runner hardening 1.5: the dogfood rehearsal skips on Windows (its gate runs through `sh`). This is the same
     handoff through the orchestrator, with a Python test command, so it runs on every OS."""
     import sys
@@ -617,7 +628,12 @@ def test_an_implementer_and_verifier_graph_with_a_python_gate_runs_end_to_end(re
         (wd / "model.py").write_text("W = 2\n")
 
     class Checker(Inner):
-        vendor = "other"  # the vendor gate: a different vendor from the implementer
+        vendor = "other"  # recorded only: the prover's verdict is the checkers'
+
+    # the proof checkers (TLC, Dafny) are not here: stand in for their report, so the gate path runs as it would
+    proved = []
+    monkeypatch.setattr(VerifierHandoff, "proves", property(lambda self: True))
+    monkeypatch.setattr(VerifierHandoff, "_prove", lambda self, path, ctx: proved.append(path) or ("proved", {}))
 
     implementer = ImplementerHandoff(Inner(write, {"send": [{"to": "verifier", "content": "check it"}]}), "feat")
     verifier = VerifierHandoff(
@@ -636,7 +652,8 @@ def test_an_implementer_and_verifier_graph_with_a_python_gate_runs_end_to_end(re
         # the gate passed, but it is not isolated (F2), so the run waits for the human gate (item E)
         assert (row["status"], row["result"]) == ("awaiting_acceptance", None)
         rec = orc.records.db.execute("SELECT gate_result, verdict FROM run_records WHERE agent='verifier'").fetchone()
-        assert tuple(rec) == ("inconclusive (gate not isolated)", "pass")
+        assert tuple(rec) == ("inconclusive (gate not isolated)", "proved")
+        assert len(proved) == 1 and proved[0] is not None  # the checkers ran once, on a checkout
     finally:
         orc.close()
 

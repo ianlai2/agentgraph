@@ -33,21 +33,18 @@ def test_prepare_makes_a_fresh_repo_and_refuses_an_existing_dir(tmp_path):
         prepare(repo)
 
 
-SAME_VENDOR_FAILS = {"verdict_recorded", "verdict_agrees_with_test_gate"}
-
-
 @pytest.mark.parametrize(
-    ("graph", "outcomes", "same_vendor"),
+    ("graph", "prefix", "same_vendor", "outcome"),
     [
-        ("rehearsal", ["ok", "ok", "ok", "ok"], True),
-        ("rehearsal_of_run_1", ["edge_violation", "ok", "ok", "ok", "ok"], True),
-        ("rehearsal_cross_vendor", ["ok", "ok", "ok", "ok"], False),
+        ("rehearsal", [], True, "dead_lettered"),
+        ("rehearsal_of_run_1", ["edge_violation"], True, "failed"),
+        ("rehearsal_cross_vendor", [], False, "dead_lettered"),
     ],
 )
-def test_rehearsal_of_the_real_run(tmp_path, graph, outcomes, same_vendor):
-    """The real runs pinned every agent to one vendor's model: replayed today, the verifier's pass is capped
-    and the run ends inconclusive, never done. With the verifier on another vendor's model its gate still is
-    not isolated (F2), so the run waits for the human gate, which verify-graph never answers (item E)."""
+def test_rehearsal_of_the_real_run(tmp_path, graph, prefix, same_vendor, outcome):
+    """The real runs, replayed today: the toy graph gives its prover no proof checkers, so the run's verdict is
+    `failed` whatever the agent wrote and whatever its vendor; the coordinator's final is refused until the run
+    dead-letters, or spends its calls (run 1's opening spent one on a refused send). Never `done`."""
     repo = prepare(tmp_path / "toy")
     base = git(repo, "rev-parse", "main")
     out, raw = tmp_path / "ev.json", tmp_path / "raw"
@@ -58,34 +55,36 @@ def test_rehearsal_of_the_real_run(tmp_path, graph, outcomes, same_vendor):
         "--raw-dir", str(raw), "--out", str(out),
     ] + (["--allow-same-vendor"] if same_vendor else [])  # fmt: skip
     p = subprocess.run(argv, cwd=tmp_path, capture_output=True, text=True, timeout=150)
-    assert p.returncode == 1, p.stdout + p.stderr  # never `done` until a gate is isolated
+    assert p.returncode == 1, p.stdout + p.stderr  # never `done` without the checkers' `proved`
     ev = json.loads(out.read_text(encoding="utf-8"))
     checks = {c["name"]: c["ok"] for c in ev["checks"]}
     names = [
         "run_done", "one_record_per_call", "nobody_answered_for_the_human", "tests_pass",
-        "verifier_saw_the_handoff_sha", "verdict_recorded", "verdict_agrees_with_test_gate",
+        "verifier_saw_the_handoff_sha", "verdict_recorded", "verdict_proved",
     ]  # fmt: skip
-    assert checks == {n: n != "run_done" and not (same_vendor and n in SAME_VENDOR_FAILS) for n in names}
+    assert checks == {n: n not in ("run_done", "verdict_proved") for n in names}
     run = ev["run"]
-    agents = ["coordinator", "implementer", "verifier", "coordinator"]
-    assert [r["agent"] for r in run["records"]] == ["coordinator"] * (len(outcomes) - 4) + agents
-    assert [r["outcome"] for r in run["records"]] == outcomes
-    if len(outcomes) > 4:  # the refused send names the edge, and the retry is told why
+    got = [(r["agent"], r["outcome"]) for r in run["records"]]
+    head = [("coordinator", o) for o in prefix] + [("coordinator", "ok"), ("implementer", "ok"), ("verifier", "ok")]
+    assert got == head + [("coordinator", "invalid_action")] * (8 - len(head))
+    if prefix:  # the refused send names the edge, and the retry is told why
         assert "may not message 'verifier'" in run["records"][0]["detail"]
     handoff = json.loads(run["artifacts"]["handoff"]["content"])
     assert handoff["branch"] == "toy-change"
-    ver = run["records"][-2]
-    verdict = "inconclusive (same vendor)" if same_vendor else "pass"
+    ver = run["records"][len(head) - 1]
     assert (ver["sha"], ver["gate_result"], ver["verdict"]) == (
         handoff["sha"],
         "inconclusive (gate not isolated)",
-        verdict,
+        "failed",
     )
-    assert run["outcome"] == ("inconclusive" if same_vendor else "awaiting_acceptance")
-    assert run["artifacts"]["verdict"]["content"].startswith(verdict)
+    assert "the latest verdict is 'failed', not 'proved'" in run["records"][-1]["detail"]
+    assert run["outcome"] == outcome
+    shown = run["artifacts"]["verdict"]["content"]
+    assert shown.startswith("failed (agentgraph's proof checkers on ")
+    assert "review (decides nothing): pass: gate green" in shown  # the agent's pass, kept as its review
     assert "def r2_score" in git(repo, "show", f"{handoff['sha']}:model.py")
     assert git(repo, "rev-parse", "main") == base, "the main checkout is untouched"
-    assert len(list(raw.iterdir())) == len(outcomes)
+    assert len(list(raw.iterdir())) == 8
     assert all(r["same_vendor_override"] == int(same_vendor) for r in run["records"])
 
 

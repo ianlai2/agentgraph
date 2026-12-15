@@ -102,7 +102,7 @@ jobs:
             while IFS= read -r f; do
               [ -z "$f" ] && continue
               case "$f" in
-                graph/*|features/*|AGENTS.md|CLAUDE.md|GEMINI.md|.claude/*|.agents/*|.gemini/*) code=true ;;
+                graph/*|proofs/*|features/*|AGENTS.md|CLAUDE.md|GEMINI.md|.claude/*|.agents/*|.gemini/*) code=true ;;
                 openspec/*|*.md) ;;
                 *) code=true ;;
               esac
@@ -239,6 +239,58 @@ jobs:
       - uses: actions/checkout@v4
       - name: build and smoke-test the image
         run: graph/scripts/docker_smoke.sh
+
+  proofs:
+    # Proof verification (docs/proof-verification-spec.md): the TLA+ models under TLC and the Dafny proofs, with
+    # both checkers pinned by hash, then the rules the run's verdict is read by. Red until every property is
+    # proved and the owner has accepted the statements under "## Spec review" in the PR body (read at push time:
+    # an accept added later counts from the next push).
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    timeout-minutes: 20  # at least twice 2.0 min: its two checking steps took under 1 min locally; not yet measured on CI
+    env:
+      TLA2TOOLS_URL: https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar
+      TLA2TOOLS_SHA256: 23fd7a13617b05a86f2ed3de0d86776968fa1f4096bbff2f5db98190728d091d
+      DAFNY_URL: https://github.com/dafny-lang/dafny/releases/download/v4.9.1/dafny-4.9.1-x64-ubuntu-20.04.zip
+      DAFNY_SHA256: 697ee703b39414b3904dc8c132e51481982f52205c1658f3374d313a284d43eb
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # the statements are compared with the PR base
+      - name: set up Java for TLC
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: graph/uv.lock
+      - name: fetch the pinned checkers
+        run: |
+          tools="$RUNNER_TEMP/checkers"
+          mkdir -p "$tools"
+          curl -fsSL -o "$tools/tla2tools.jar" "$TLA2TOOLS_URL"
+          echo "$TLA2TOOLS_SHA256  $tools/tla2tools.jar" | sha256sum -c -
+          curl -fsSL -o "$tools/dafny.zip" "$DAFNY_URL"
+          echo "$DAFNY_SHA256  $tools/dafny.zip" | sha256sum -c -
+          unzip -q "$tools/dafny.zip" -d "$tools"
+          echo "TLA2TOOLS_JAR=$tools/tla2tools.jar" >> "$GITHUB_ENV"
+          echo "DAFNY=$tools/dafny/dafny" >> "$GITHUB_ENV"
+      - name: the code agrees with the proved functions
+        run: uv run --project graph pytest -p no:cacheprovider proofs/tests
+      - name: check the proofs
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          printf '%s' "$PR_BODY" > "$RUNNER_TEMP/pr-body.md"
+          python3 graph/scripts/check_proofs.py --root . --json --base "$PR_BASE" --review "$RUNNER_TEMP/pr-body.md" | tee "$RUNNER_TEMP/proofs.json"
 
   repo-tests:
     # The runner stack's repo tests (AGENTS.md rules, features/ map, skill copies), with graph's own

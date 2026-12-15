@@ -29,7 +29,7 @@ FILE_MESSAGE = "Follow the instructions in the attached file."
 
 # The vendor whose model answers comes from the pinned model, never from the CLI that drives it (the user's
 # item 9): opencode drives any vendor's models, and two vendors' CLIs can drive one vendor's models. It fails
-# closed: a wrong "different vendor" would silently defeat the vendor gate, a wrong "unknown" only refuses.
+# closed to "unknown". The vendor is recorded with each call and decides nothing since proof verification.
 MODEL_FAMILIES = (
     (re.compile(r"^(claude|opus|sonnet|haiku|fable)(-|$)"), "anthropic"),
     (re.compile(r"^(gpt|chatgpt|codex)-|^o[1-9](-|$)"), "openai"),

@@ -17,7 +17,7 @@ from hypothesis import strategies as st
 from agentgraph.core import Node, RunResult
 from agentgraph.core.orchestrator import GateEntry
 
-from .conftest import FnRunner, act, drive, records
+from .conftest import FnRunner, StepClock, act, drive, records
 
 
 def handoff(sha: str) -> str:
@@ -351,8 +351,15 @@ def test_a_final_is_not_applied_once_its_handoff_was_replaced(make_orc):
     call waited for its heartbeat before the action was applied, and a new handoff landing in that window
     left the run `done` on a verdict for the old commit. The transaction that applies the final reads the
     handoff again: the final is not applied, and its retry is refused for the commit it no longer names."""
-    orc = graph(make_orc, verifier("proved"), finish_when_told)
-    validate = orc._validate
+    impl = FnRunner(lambda inp, ctx: act(send=[("v", "verify")], artifacts={"handoff": handoff("a" * 40)}))
+    nodes = [
+        Node("c", FnRunner(finish_when_told), "", ["i"], can_finish=True),
+        Node("i", impl, "", ["v"]),
+        Node("v", verifier("proved"), "", ["c"]),
+    ]
+    clock = StepClock()
+    orc = make_orc(nodes, clock=clock)
+    validate, apply = orc._validate, orc._apply
 
     def then_a_new_handoff_lands(node, action, run_id, meta=None):
         checked = validate(node, action, run_id, meta)
@@ -362,7 +369,14 @@ def test_a_final_is_not_applied_once_its_handoff_was_replaced(make_orc):
             )
         return checked
 
+    def decided(*args, **kwargs):
+        got = apply(*args, **kwargs)
+        if got[0] == "handoff_moved":
+            clock.tick = 1000.0  # decided: from here time runs, so the refused retries dead-letter and the run ends
+        return got
+
     orc._validate = then_a_new_handoff_lands  # type: ignore[method-assign]
+    orc._apply = decided  # type: ignore[method-assign]
     row = drive(orc, "g", "c")
     assert row["status"] != "done"
     outcomes = [(r["agent"], r["outcome"]) for r in records(orc, row["id"])]

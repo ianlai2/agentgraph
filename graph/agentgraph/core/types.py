@@ -192,8 +192,8 @@ class Runner(Protocol):
 
     @property
     def vendor(self) -> str | None:
-        """The vendor of the model that answers; None when it cannot be told (the vendor gate then refuses an
-        implementer or checker). Read-only here, so a runner may declare it `str` or `str | None`."""
+        """The vendor of the model that answers; None when it cannot be told. Recorded, and decides nothing
+        (proof verification). Read-only here, so a runner may declare it `str` or `str | None`."""
         ...
 
     def run(self, inp: AgentInput, ctx: RunContext) -> RunResult: ...
@@ -227,7 +227,7 @@ class Limits:
     lease_seconds: float = 120  # renewed by the heartbeat every lease/3 while a runner works
     poll_seconds: float = 1.0  # fallback poll for cross-process senders
     stall_seconds: float = 5.0  # idle time before a run is declared stalled
-    allow_same_vendor: bool = False  # vendor-gate override (design D9)
+    allow_same_vendor: bool = False  # recorded only: the vendor gate (design D9) is gone, proofs decide
     allow_full: bool = False  # permits permission="full" nodes
     allow_unprobed: bool = False  # permits edit/full on a CLI whose flags have no probe evidence
     dogfood: bool = False  # agentgraph's own dogfood: a gate not isolated is accepted as such (needs allow_full)

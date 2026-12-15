@@ -174,19 +174,33 @@ def _record(fn):
         _LOG = None
 
 
+class _Prover(VerifierHandoff):
+    """The prover as it runs, its checker started through the gate's sandbox so what that reads is listed; with
+    no TLC or Dafny here the checker reports `failed`, and only its verdict is stood in for, so the run reaches
+    the human gate as one the checkers proved would."""
+
+    def _prove(self, path, ctx):
+        verdict, said = super()._prove(path, ctx)
+        assert path is not None and verdict == "failed", (verdict, said)  # the real checker ran, and ran short
+        return "proved", said
+
+
 def _handoff_run(repo: Path, tmp_path: Path, sandbox=None):
-    """Implementer -> verifier with a test gate -> final; returns (what was read, the implementer's workdir)."""
+    """Implementer -> prover with a test gate -> final; returns (what was read, the implementer's workdir)."""
 
     def write(wd: Path):
         (wd / "check.py").write_text("import model\nassert model.W == 2\n")
         (wd / "model.py").write_text("W = 2\n")
 
     inner = Agent("acme", write, {"send": [{"to": "verifier", "content": "check it"}]})
-    verifier = VerifierHandoff(
+    checkers = tmp_path / "checkers"  # none there: outside every root, and the checker fails closed on it
+    verifier = _Prover(
         Agent("other", action={"artifacts": [{"key": VERDICT, "content": "pass: W is 2"}], "final": "verified"}),
         test_command=[sys.executable, "check.py"],
         change_id="feat",
         sandbox=sandbox,
+        tla_jar=str(checkers / "tla2tools.jar"),
+        dafny=str(checkers / "dafny"),
     )
     nodes = [
         Node("implementer", ImplementerHandoff(inner, "feat"), "", ["verifier"], workdir=str(repo), permission="edit"),

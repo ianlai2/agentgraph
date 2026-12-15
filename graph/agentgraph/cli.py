@@ -380,8 +380,8 @@ def parser() -> argparse.ArgumentParser:
         p.add_argument(
             "--allow-same-vendor",
             action="store_true",
-            help="let a verifier, judge or auditor share its implementer's vendor; its pass then counts only "
-            "as 'inconclusive (same vendor)' and the run ends inconclusive",
+            help="recorded only: the vendor gate is gone, and a run's verdict is the proof checkers' "
+            "(docs/proof-verification-spec.md), whatever any agent's vendor",
         )
         p.add_argument("--allow-full", action="store_true", help="permit agents with full permission")
         p.add_argument(

@@ -76,21 +76,21 @@ get an allowlisted environment). Choose each agent's CLI and model with
 `planner=claude-cli:opus,coder=codex-cli:<model>,researcher=gemini-cli:<model>`.
 A missing CLI fails at start, naming the agent. The vendor of an agent is the vendor
 of its pinned model, never of the CLI that drives it: `opencode-cli:openai/gpt-5` is
-OpenAI. An implementer, verifier, judge or auditor with no pinned model, or a model
-agentgraph cannot place, is refused. A verifier, judge or auditor on the same vendor as
-the implementer is refused unless you pass `--allow-same-vendor`, and even then its
-passing verdict counts only as `inconclusive (same vendor)`: the run ends
-`inconclusive`, never `done`. The
+OpenAI. The vendor is recorded with each call and decides nothing: a run's verdict
+is not any agent's. The verifier is the prover: agentgraph runs the proof checkers
+(TLC and Dafny, `scripts/check_proofs.py`) itself, read-only, on the handed-off
+commit, and the run ends `done` only on their `proved` and a test gate proven
+isolated (`docs/proof-verification-spec.md` at the repo root). Give the verifier
+its checkers with `VerifierHandoff(..., tla_jar=..., dafny=...)`; without them its
+verdict is `failed`. `--allow-same-vendor` is still taken, and only recorded. The
 `full` permission (no sandbox) needs `--allow-full`. So does any agent that runs
 code an agent wrote, as you and with no sandbox: an `edit` agent given a test command,
-or a verifier with a test gate. The example graphs have both, so they need it.
+or a verifier with a test gate or proof checkers. The example graphs have both, so they need it.
 Only `claude`'s permission flags have been checked against the real CLI
 (`scripts/containment_probe.py`). Codex, Gemini and OpenCode do not run at all
 unless you pass `--allow-unprobed`, not even `read-only`: their own sandbox and
-approval modes are all that confine them, and nobody has tested those here. A
-verifier must use a different vendor from the implementer, so in practice every
-graph with a verifier needs `--allow-unprobed`. Only with it does Gemini get
-`--skip-trust`.
+approval modes are all that confine them, and nobody has tested those here. Only
+with it does Gemini get `--skip-trust`.
 The probe covered claude 2.1.303 and 2.1.340; any other claude version, or one whose
 `--version` can't be read, is treated the same way. A runner you write yourself must
 declare `unprobed` and `runs_agent_code`, or it is treated as both.

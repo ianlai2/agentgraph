@@ -39,14 +39,11 @@ sys.path.insert(0, str(GRAPH))
 from agentgraph.cli import GRAPHS, load_graph  # noqa: E402
 from agentgraph.core import HUMAN, Limits, Orchestrator, check_graph  # noqa: E402
 from agentgraph.core.control import ACCEPTED  # noqa: E402
-from agentgraph.core.orchestrator import (  # noqa: E402
-    DOGFOOD_END,
-    GATE_DOGFOOD,
-    GATE_ISOLATED_PASS,
-    GATE_NOT_ISOLATED,
-)
+from agentgraph.core.decide import FAILED, PROVED, UNREVIEWED  # noqa: E402
+from agentgraph.core.orchestrator import DOGFOOD_END  # noqa: E402
 
-GATE_PASSED = ("pass", GATE_ISOLATED_PASS, GATE_NOT_ISOLATED, GATE_DOGFOOD)  # the gate exited 0
+PROOF_VERDICTS = (PROVED, FAILED, UNREVIEWED)
+
 from agentgraph.runners.cli_specs import SPECS  # noqa: E402
 from agentgraph.runners.env import child_env  # noqa: E402
 
@@ -195,21 +192,9 @@ def checks(doc: dict) -> list[dict]:
         out.append(
             ("verifier_saw_the_handoff_sha", bool(sha) and last.get("sha") == sha, f"{sha} vs {last.get('sha')}")
         )
-        out.append(("verdict_recorded", last.get("verdict") in ("pass", "fail"), str(last.get("verdict"))))
-        if last.get("gate_result"):
-            # a gate that is not isolated passed all the same: the verdict agrees with what it did, and the
-            # detail keeps what it counts as
-            gate = last.get("gate_result")
-            agree = (last.get("verdict") == "pass" and gate in GATE_PASSED) or (
-                last.get("verdict") == "fail" and gate == "fail"
-            )
-            out.append(
-                (
-                    "verdict_agrees_with_test_gate",
-                    agree,
-                    f"verdict {last.get('verdict')}, gate {last.get('gate_result')}",
-                )
-            )
+        # the verdict is the proof checkers' (proved, failed or unreviewed); only `proved` lets a run end done
+        out.append(("verdict_recorded", last.get("verdict") in PROOF_VERDICTS, str(last.get("verdict"))))
+        out.append(("verdict_proved", last.get("verdict") == PROVED, f"verdict {last.get('verdict')}"))
     return [{"name": n, "ok": bool(ok), "detail": d} for n, ok, d in out]
 
 

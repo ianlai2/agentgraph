@@ -385,9 +385,8 @@ def _map_rows(root: Path, rows, models: dict[tuple[str, str], Model], lemmas: se
             rep.problems.append(f"PROPERTIES.md: {pid!r} is not a P-id")
             continue
         code = row.get("code", "")
-        if not code.lower().startswith("none"):  # "none (...)": a rule no product code carries, said so
-            if not _items(code):
-                rep.problems.append(f"{pid}: names no code")
+        if not code.lower().startswith("none") and not _items(code):  # "none (...)": said so, no code carries it
+            rep.problems.append(f"{pid}: names no code")
         for path in [] if code.lower().startswith("none") else _items(code):
             f = root / path
             if not f.is_file():
@@ -434,7 +433,7 @@ def _map_rows(root: Path, rows, models: dict[tuple[str, str], Model], lemmas: se
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="check_proofs", description=__doc__.split("\n\n")[0])
+    ap = argparse.ArgumentParser(prog="check_proofs", description=(__doc__ or "").split("\n\n")[0])
     ap.add_argument("--root", default=".", help="the checkout whose proofs/ to check (default: .)")
     ap.add_argument("--json", action="store_true", help="print the report as JSON")
     ap.add_argument("--tla-jar", default=os.environ.get("TLA2TOOLS_JAR"))

@@ -220,8 +220,9 @@ def test_a_run_that_ended_without_a_test_gate_has_no_pass_mark(store, ntfy):
 
 
 def test_a_run_that_ended_on_a_same_vendor_verdict_is_published_without_a_pass_mark(store, ntfy):
-    """Vendor from the model (C): a run whose last verdict came from a same-vendor checker ends `inconclusive`.
-    It is still published, at the priority of a run that needs a look, and never reads as a pass."""
+    """Vendor from the model (C): a run whose last verdict came from a same-vendor checker ended `inconclusive`
+    before proof verification. A mailbox kept from then still has such runs: each is published, at the
+    priority of a run that needs a look, and never reads as a pass."""
     url, got = ntfy
     rid = Control(store).start_run("ship it", "planner")
     log = lambda: store.log(rid, "orchestrator", "inconclusive", "[inconclusive: same vendor] shipped")  # noqa: E731
