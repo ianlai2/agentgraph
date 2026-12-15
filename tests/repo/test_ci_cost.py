@@ -208,7 +208,11 @@ SHARD_FORMS = {"${{ matrix.os == 'windows-latest' && 'fast' || 'all' }}": {"wind
 def listed(shard: str) -> frozenset[str]:
     """The test ids check.sh runs with this GRAPH_SHARD."""
     env = {**os.environ, "GRAPH_LIST_TESTS": "1", "GRAPH_SHARD": shard}
-    res = subprocess.run([str(ROOT / "graph" / "scripts" / "check.sh")], env=env, capture_output=True, text=True,
+    # through the bash on PATH, as CI's steps run it: Windows cannot start a shell script as a program, and its
+    # System32 bash (WSL), which a bare "bash" finds first there, is not the step's (judges-windows, PR 13)
+    bash = shutil.which("bash")
+    assert bash, "no bash on PATH to run check.sh with"
+    res = subprocess.run([bash, str(ROOT / "graph" / "scripts" / "check.sh")], env=env, capture_output=True, text=True,
                          encoding="utf-8", errors="replace")
     assert res.returncode == 0, f"check.sh could not list shard {shard!r}"
     return frozenset(line for line in res.stdout.splitlines() if line.startswith("tests/") and "::" in line)
