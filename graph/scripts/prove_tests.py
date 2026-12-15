@@ -550,6 +550,20 @@ MUTANTS = [
             (PROOFS_, '"-deadlock", "-noGenerateSpecTE"]', '"-deadlock"]'),
         ],
     ),
+    Mutant(
+        "tlc-runs-two-workers",
+        "tests/runners/test_proofs.py::test_tlc_runs_without_trace_specs_in_a_meta_folder_of_its_own",
+        [
+            (PROOFS_, '"tlc2.TLC", "-workers", "1"', '"tlc2.TLC", "-workers", "2"'),
+        ],
+    ),
+    Mutant(
+        "an-old-tlc-refusing-the-flag-is-not-run",
+        "tests/runners/test_proofs.py::test_a_tlc_that_writes_trace_specs_only_when_asked_runs_without_the_flag",
+        [
+            (PROOFS_, 'if "unrecognized option: -noGenerateSpecTE" in res.stdout + res.stderr:', "if False:"),
+        ],
+    ),
 ]
 
 MUTANTS += [

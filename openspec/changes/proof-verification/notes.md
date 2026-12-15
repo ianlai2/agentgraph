@@ -10,6 +10,7 @@
 | P4 | 2026-12-15 | Task 1.4, the spec | [unverified-template] | The first draft said the template had no copy of the spec and wrote the rules from the task; the template's copy had landed. It is now copied word for word, the checker conforms to it, and design.md names each deviation. |
 | P5 | 2026-12-15 | Task 4.1, the merged stack under the judges | [closed-list] | The judges' list of file classes had no `proofs/`; the existing check over every tracked file caught it before any push (`tests/repo/test_pr_body.py::test_every_tracked_file_is_classified`), which is the higher-layer check for this class, so none is added. `proofs/` is now a judging input. |
 | P6 | 2026-12-15 | Task 4.1, the judges' mutants | [merged-history] (new) | The mutant `row5-claims-read-a-stack-commit` planted d52188d as a commit outside the branch; merging the stack made it an ancestor and the mutant survived. It now plants PR 10's head, which this branch does not merge. |
+| P7 | 2026-12-15 | Task 4.1, the CI pin | [rolling-pin] (new) | The `proofs` job pinned the `v1.8.0` tla2tools.jar by hash, but that asset is rebuilt nightly (its manifest named a build of the same day), so the job would fail on the next build. It pins the fixed v1.7.4 release; the checker runs that TLC (one worker, the trace-spec flag only where it is known), each with a test and a mutant (`tlc-runs-two-workers`, `an-old-tlc-refusing-the-flag-is-not-run`). |
 
 ## 2026-12-15, the change (one session)
 

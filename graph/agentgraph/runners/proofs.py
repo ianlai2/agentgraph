@@ -312,13 +312,21 @@ def scan(root: Path, rep: Report) -> None:
 
 
 def run_tlc(work: Path, module: str, *, java: str, jar: str, timeout: float, meta: Path, cont: bool) -> str:
-    cmd = [java, "-XX:+UseParallelGC", "-cp", jar, "tlc2.TLC", "-workers", "2", "-deadlock", "-noGenerateSpecTE"]
+    # one worker: TLC 1.7.4 with -continue and two workers sometimes throws while evaluating a violated invariant
+    # (exit 255, ArrayIndexOutOfBoundsException), and the models are small
+    cmd = [java, "-XX:+UseParallelGC", "-cp", jar, "tlc2.TLC", "-workers", "1", "-deadlock", "-noGenerateSpecTE"]
     cmd += ["-continue"] if cont else []
     cmd += ["-cleanup", "-metadir", str(meta), "-config", f"{module}.cfg", module]
     try:
         res = subprocess.run(
             cmd, cwd=work, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout
         )
+        if "unrecognized option: -noGenerateSpecTE" in res.stdout + res.stderr:
+            # TLC 1.7.4, the release CI pins, writes a trace spec only on -generateSpecTE: run it without the flag
+            cmd.remove("-noGenerateSpecTE")
+            res = subprocess.run(
+                cmd, cwd=work, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout
+            )
     except subprocess.TimeoutExpired:
         return f"\0timeout after {timeout:g} s"
     except OSError as e:

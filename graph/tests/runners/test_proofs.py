@@ -495,6 +495,36 @@ def test_tlc_runs_without_trace_specs_in_a_meta_folder_of_its_own(tmp_path, monk
     assert {"-noGenerateSpecTE", "-cleanup", "-deadlock", "-continue"} <= set(cmd)
     assert cmd[cmd.index("-metadir") + 1] == str(tmp_path / "meta") and cmd[-1] == "M"
     assert cmd[cmd.index("-config") + 1] == "M.cfg"
+    assert cmd[cmd.index("-workers") + 1] == "1", "TLC 1.7.4 with -continue and two workers sometimes throws"
+
+
+def test_a_tlc_that_writes_trace_specs_only_when_asked_runs_without_the_flag(tmp_path, monkeypatch):
+    """TLC 1.7.4 (the release CI pins) refuses -noGenerateSpecTE: it writes a trace spec only on -generateSpecTE.
+    That one refusal is run again without the flag; any other refusal is TLC's answer."""
+    cmds = []
+
+    def fake_run(cmd, **kw):
+        cmds.append(cmd)
+        if "-noGenerateSpecTE" in cmd:
+            return subprocess.CompletedProcess(cmd, 1, "Error: Error: unrecognized option: -noGenerateSpecTE\n", "")
+        return subprocess.CompletedProcess(cmd, 0, OK.rsplit("\0", 1)[0], "")
+
+    monkeypatch.setattr(proofs.subprocess, "run", fake_run)
+    out = proofs.run_tlc(tmp_path, "M", java="java", jar="t.jar", timeout=5, meta=tmp_path / "meta", cont=False)
+    assert out.endswith("\0exit 0") and len(cmds) == 2
+    assert "-noGenerateSpecTE" not in cmds[1] and "-generateSpecTE" not in cmds[1]
+    assert cmds[1] == [c for c in cmds[0] if c != "-noGenerateSpecTE"]
+
+    cmds.clear()
+    monkeypatch.setattr(
+        proofs.subprocess,
+        "run",
+        lambda cmd, **kw: (
+            cmds.append(cmd) or subprocess.CompletedProcess(cmd, 1, "Error: unrecognized option: -x\n", "")
+        ),
+    )
+    out = proofs.run_tlc(tmp_path, "M", java="java", jar="t.jar", timeout=5, meta=tmp_path / "meta", cont=False)
+    assert out.endswith("\0exit 1") and len(cmds) == 1
 
 
 # The prover node
