@@ -1,10 +1,12 @@
 name: ci
 # report-from-base: the judging scripts' tests, the report workflow's guard and the workflow lint, and the
-# OpenSpec change, on Linux and (the judges) Windows. The runner work, with its own jobs, comes on top of this.
+# OpenSpec change, on Linux and (the judges) Windows; then the runner stack's jobs, each in bash at job level (the
+# judge reads no workflow-level `defaults`), and its cost rules (see the runner stack's ci.yml).
 on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened]
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -68,3 +70,195 @@ jobs:
           node-version: "22"
       - name: validate changes and specs
         run: npx -y @fission-ai/openspec@2.3.0 validate --all --strict --no-interactive
+
+  changes:
+    # Decides whether code changed.
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.decide.outputs.code }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: decide whether code changed
+        id: decide
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          # What changed: for a pull request, everything since its base, on every event (C61: the range of
+          # the last push alone let a docs-only push, which cancels the code push's run, leave the head with
+          # no code run). A push to main always runs the code jobs, for the same reason.
+          code=true
+          if [ "$EVENT" = pull_request ] && [ -n "$PR_BASE" ] && git cat-file -e "$PR_BASE^{commit}" 2>/dev/null; then
+            files=$(git diff --name-only "$PR_BASE" "$HEAD")
+            echo "changed:"; echo "$files"
+            code=false
+            while IFS= read -r f; do
+              [ -z "$f" ] && continue
+              case "$f" in
+                graph/*|features/*|AGENTS.md|CLAUDE.md|GEMINI.md|.claude/*|.agents/*|.gemini/*) code=true ;;
+                openspec/*|*.md) ;;
+                *) code=true ;;
+              esac
+            done <<< "$files"
+          fi
+          echo "code=$code"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+
+  graph:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    # Twice the longest measured time, per system (run-ends 3.5): Windows 4.2 min, Linux 10.4 min. Raised for
+    # the harness sweep, which runs each mutant's target unchanged first (about twice the mutant time),
+    # before a run has measured it. Measured at the stack's heads: Linux 15.2 min, Windows 5.9 min, so
+    # Windows gets 15, not 12, which left 0.2 min above twice its time.
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 15 || 35 }}
+    env:
+      # Speed item 3: on Windows the slowest test files (graph/scripts/slow_tests.txt) run in graph-slow, beside
+      # this job, not after its other tests; Linux runs every test here.
+      GRAPH_SHARD: ${{ matrix.os == 'windows-latest' && 'fast' || 'all' }}
+      PROVE_CACHE: ${{ github.workspace }}/.prove-cache
+      # F72: each mutant not killed leaves its target's whole output and exit status here, kept on failure
+      PROVE_EVIDENCE: ${{ github.workspace }}/.prove-evidence
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: graph/uv.lock
+      - uses: actions/cache@v4
+        with:
+          # Speed items 1 and 2: each mutant's last time (the longest run first) and its Hypothesis examples
+          path: .prove-cache
+          key: prove-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: prove-${{ runner.os }}-
+      - name: install
+        working-directory: graph
+        run: uv sync --locked
+      - name: checks (ruff, format, pyright, import-linter, pytest, mutants)
+        run: graph/scripts/check.sh
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: mutant-evidence-${{ matrix.os }}
+          path: .prove-evidence
+          if-no-files-found: ignore
+          retention-days: 30
+
+  graph-slow:
+    # Speed item 3: the Windows leg's slowest test files, run beside the graph job's other Windows tests.
+    name: graph (windows-latest, slow tests)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    timeout-minutes: 12  # at least twice its longest measured time, 5.8 min (run-ends 3.5, re-measured)
+    env:
+      GRAPH_SHARD: slow
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: graph/uv.lock
+      - name: install
+        working-directory: graph
+        run: uv sync --locked
+      - name: checks (slow tests)
+        run: graph/scripts/check.sh
+
+  vendored:
+    # Proves the vendoring claim: graph/ copied alone into an empty directory passes its own checks.
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    timeout-minutes: 35  # at least twice its longest measured time, 15.1 min (the stack's heads, with the harness sweep)
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: graph/uv.lock
+      - uses: actions/cache@v4
+        with:
+          path: .prove-cache
+          key: prove-vendored-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: prove-vendored-
+      - name: copy graph/ alone
+        run: |
+          dest="$RUNNER_TEMP/vendored"
+          mkdir -p "$dest"
+          cp -r graph "$dest/graph"
+          echo "VENDORED=$dest/graph" >> "$GITHUB_ENV"
+      - name: checks in the copy
+        run: |
+          cd "$VENDORED"
+          git init -q .   # a vendoring repo has its own git; graph/ must not need ours
+          uv sync --locked
+          PROVE_CACHE="$GITHUB_WORKSPACE/.prove-cache" PROVE_EVIDENCE="$GITHUB_WORKSPACE/.prove-evidence" scripts/check.sh
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: mutant-evidence-vendored
+          path: .prove-evidence
+          if-no-files-found: ignore
+          retention-days: 30
+
+  docker:
+    # Task 6.3: the deploy image builds, answers /healthz, has the graph CLI, and stops cleanly.
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: build and smoke-test the image
+        run: graph/scripts/docker_smoke.sh
+
+  repo-tests:
+    # The runner stack's repo tests (AGENTS.md rules, features/ map, skill copies), with graph's own
+    # dependencies; every push, documentation-only ones included. OpenSpec validates in `openspec`.
+    needs: changes
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # the wait-budget ratchet reads the budget at the base commit
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: graph/uv.lock
+      - name: repo-level tests (AGENTS.md, features/, skills)
+        env:
+          WAIT_BUDGET_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: if [ -d tests/repo ]; then uv run --project graph --with pyyaml==6.0.2 pytest tests/repo; else echo "no repo tests yet"; fi

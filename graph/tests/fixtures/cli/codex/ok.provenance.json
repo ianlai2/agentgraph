@@ -1,0 +1,6 @@
+{
+ "provenance": "documented",
+ "cli": "codex",
+ "captured": "2026-12-09",
+ "result": "exec --json event stream and -o last message, shape from codex docs; not live verified (codex not authenticated)"
+}

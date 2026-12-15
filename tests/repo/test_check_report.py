@@ -639,10 +639,13 @@ def test_the_minimum_is_this_branchs_whole_ci_and_the_job_list_holds_it(tmp_path
     workflow grammar reads it (here the judges on Linux and on Windows, the live check of the checklist copy,
     and OpenSpec). The job list a run is checked against refuses a ci.yml below it, so neither the report nor a
     claim can be backed by such a run."""
-    assert check_report.read_workflow(_CI_NOW)["jobs"] == check_report.MINIMUM, "the minimum is this branch's CI"
+    jobs = check_report.read_workflow(_CI_NOW)["jobs"]
+    # with the runner stack merged in, the minimum is report-from-base's whole CI, each job exactly, beside the
+    # stack's own jobs (raising the minimum to them counts once it is on the default branch)
+    assert {k: jobs[k] for k in check_report.MINIMUM if k in jobs} == check_report.MINIMUM, "the minimum is in this branch's CI"
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     good = _commit(tmp_path, _CI_NOW)
-    assert set(check_report.jobs_at(good, repo=str(tmp_path))) == {"judges", "judges-windows", "canonical", "openspec"}
+    assert {"judges", "judges-windows", "canonical", "openspec"} <= set(check_report.jobs_at(good, repo=str(tmp_path)))
     weak = _commit(tmp_path, _WEAKER["one echo step in place of the CI"])
     with pytest.raises(check_report.WorkflowError, match="minimum"):
         check_report.jobs_at(weak, repo=str(tmp_path))

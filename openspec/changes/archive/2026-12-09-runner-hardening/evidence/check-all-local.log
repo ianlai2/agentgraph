@@ -1,0 +1,275 @@
+# check-all at b9754a3 (runner-hardening, archived), Linux, run locally: GitHub Actions was not running
+::group::uv run ruff check .
+All checks passed!
+::endgroup::
+::group::uv run ruff format --check .
+93 files already formatted
+::endgroup::
+::group::uv run pyright
+0 errors, 0 warnings, 0 informations
+::endgroup::
+::group::uv run lint-imports
+
+╔══╗─────────▶╔╗ ╔╗      ╔╗◀───┐
+╚╣╠╝◀─────┐  ╔╝╚╗║║────▶╔╝╚╗   │
+ ║║   ╔══╦══╦╩╗╔╝║║  ╔╦═╩╗╔╝╔═╦══╗
+ ║║╔══╣╔╗║╔╗║╔╣║ ║║ ╔╬╣╔╗║║ ║│║╔═╝
+╔╣╠╣║║║╚╝║╚╝║║║╚╗║╚═╝║║║║║╚╗║═╣║
+╚══╩╩╩╣╔═╩══╩╝╚═╝╚═══╩╩╝╚╩═╩╩═╩╝
+  └──▶║║                    ▲ 
+      ╚╝────────────────────┘
+
+
+---------
+Contracts
+---------
+
+Analyzed 28 files, 55 dependencies.
+-----------------------------------
+
+core is stdlib-only and knows nothing of runners, console, cli, notify or serve KEPT
+
+Contracts: 1 kept, 0 broken.
+::endgroup::
+::group::uv run pytest
+........................................................................ [ 17%]
+........................................................................ [ 35%]
+..............s...s...s...s............................................. [ 52%]
+....................................................................s... [ 70%]
+........................................................................ [ 88%]
+.................................................                        [100%]
+404 passed, 5 skipped in 107.28s (0:01:47)
+::endgroup::
+::group::uv run python scripts/prove_tests.py
+killed    edges-not-checked                tests/core/test_edges.py::test_message_to_non_neighbour_is_rejected
+killed    anyone-may-finish                tests/core/test_edges.py::test_non_finisher_cannot_finish
+killed    no-heartbeat                     tests/core/test_leases.py::test_long_run_keeps_its_lease_and_runs_once
+killed    expired-lease-never-reclaimed    tests/core/test_leases.py::test_crashed_workers_messages_are_retried
+killed    no-fencing                       tests/core/test_leases.py::test_stale_worker_cannot_complete_reclaimed_work
+killed    lost-lease-not-noticed           tests/core/test_leases.py::test_lost_lease_cancels_the_runner
+killed    no-backoff                       tests/core/test_retry.py::test_retry_waits_with_exponential_backoff
+killed    never-dead-letter                tests/core/test_retry.py::test_retries_exhausted_dead_letters
+killed    ignore-call-budget               tests/core/test_budgets.py::test_call_budget
+killed    ignore-hop-budget                tests/core/test_budgets.py::test_hop_budget
+killed    ignore-token-budget              tests/core/test_budgets.py::test_token_budget
+killed    ignore-gpu-budget                tests/core/test_budgets.py::test_gpu_hours_budget
+killed    no-stall-detection               tests/core/test_stall.py::test_run_stalls_after_dead_lettering
+killed    human-wait-counts-as-stall       tests/core/test_stall.py::test_waiting_on_the_human_is_not_a_stall
+killed    duplicate-questions-allowed      tests/core/test_idempotency.py::test_duplicate_question_suppressed
+killed    pause-ignored                    tests/core/test_control.py::test_pause_holds_work_until_resume
+killed    stalled-run-not-revived          tests/core/test_control.py::test_instruction_revives_a_stalled_run
+killed    answer-leaves-question-open      tests/core/test_control.py::test_answer_clears_the_question
+killed    cancel-does-not-discard          tests/core/test_cancel.py::test_action_after_cancel_is_discarded
+killed    invalid-output-misclassified     tests/core/test_run_records.py::test_invalid_output_is_classified_and_retried
+killed    records-in-mailbox               tests/core/test_run_records.py::test_records_outlive_the_mailbox
+killed    no-vendor-gate                   tests/core/test_vendor_gate.py::test_same_vendor_verifier_refused
+killed    override-not-recorded            tests/core/test_vendor_gate.py::test_override_allowed_and_recorded
+killed    agents-answer-the-human          tests/core/test_human_gate.py::test_question_to_human_is_never_claimed_by_an_agent
+killed    no-process-group                 tests/runners/test_procs.py::test_timeout_kills_the_tree
+killed    no-output-cap                    tests/runners/test_procs.py::test_output_is_capped_and_decoded
+killed    secrets-inherited                tests/runners/test_env.py::test_secrets_are_not_inherited_even_when_allowlisted
+killed    no-redaction                     tests/runners/test_env.py::test_redaction_of_token_shapes_and_secret_values
+killed    prompt-not-on-stdin              tests/runners/test_headless.py::test_hostile_goal_goes_on_stdin_only
+killed    auth-not-classified              tests/runners/test_headless.py::test_auth_failures_are_classified
+killed    rate-limit-not-classified        tests/runners/test_headless.py::test_rate_limits_are_classified
+killed    sessions-not-kept                tests/runners/test_resume.py::test_second_claude_invocation_resumes
+killed    session-ids-not-validated        tests/runners/test_cli_specs.py::test_malformed_session_id_starts_fresh
+killed    full-without-opt-in              tests/runners/test_permissions.py::test_full_without_opt_in_is_refused
+killed    missing-cli-not-caught           tests/runners/test_specs.py::test_missing_cli_fails_naming_agent_and_cli
+killed    gpu-budget-only-after-the-job    tests/runners/test_job.py::test_gpu_budget_reached_mid_job_kills_it
+killed    orphans-left-running             tests/runners/test_job.py::test_orphan_is_killed_before_the_retry_starts
+killed    verifier-checkout-writable       tests/runners/test_worktree.py::test_verifier_sees_exactly_the_handed_off_sha
+killed    verifier-gets-wrong-sha          tests/runners/test_worktree.py::test_verifier_sees_exactly_the_handed_off_sha
+killed    cleanup-removes-everything       tests/runners/test_worktree.py::test_cleanup_removes_only_what_the_graph_created
+killed    dry-run-start-writes             tests/cli/test_dry_run.py::test_dry_run_start_writes_nothing
+killed    dry-run-steering-writes          tests/cli/test_dry_run.py::test_dry_run_steering_writes_nothing
+killed    dry-run-argv-not-the-workers     tests/cli/test_dry_run.py::test_dry_run_prints_the_same_argv_the_worker_uses
+killed    unknown-entry-accepted           tests/cli/test_commands.py::test_unknown_entry_is_refused
+killed    status-creates-the-db            tests/cli/test_status.py::test_status_without_a_database
+killed    serve-without-workers            tests/cli/test_serve.py::test_serve_runs_workers_console_and_stops_cleanly
+killed    serve-ignores-sigint             tests/cli/test_serve.py::test_serve_runs_workers_console_and_stops_cleanly
+killed    console-reads-without-token      tests/test_console_api.py::test_api_needs_the_token
+killed    console-accepts-form-posts       tests/test_console_api.py::test_api_needs_the_token
+killed    unknown-agent-accepted           tests/test_console_api.py::test_unknown_agent_is_refused
+killed    notify-scans-past-its-mark       tests/test_notify.py::test_an_event_written_during_a_poll_is_reported_exactly_once
+killed    notify-replays-on-restart        tests/test_notify.py::test_restart_does_not_replay_old_notifications
+killed    dockerfile-copies-missing-path   tests/test_deploy.py::test_every_path_the_dockerfile_copies_exists
+killed    headless-session-not-recorded    tests/runners/test_contract.py::test_scripted_and_headless_interchangeable
+killed    legacy-spec-gets-a-generic-error tests/test_migration.py::test_old_spec_names_the_new_form
+killed    path-checked-before-spec-form    tests/test_migration.py::test_old_models_env_fails_at_graph_load
+killed    verify-drives-past-a-question    tests/test_verify_graph.py::test_a_question_for_the_human_stops_the_drive_unanswered
+killed    verify-ignores-failing-tests     tests/test_verify_graph.py::test_failing_tests_fail_the_verification
+killed    verify-leaves-the-mailbox        tests/test_verify_graph.py::test_the_mailbox_is_removed_unless_kept
+killed    graph-chatter-corrupts-json      tests/cli/test_dry_run.py::test_dry_run_json_is_pure_json_and_the_flag_works_after_the_command
+killed    shutdown-drops-the-in-flight-record tests/core/test_run_records.py::test_a_call_in_flight_at_shutdown_is_still_recorded
+killed    start-traceback-on-unknown-agent tests/cli/test_commands.py::test_start_against_a_database_of_another_graph
+killed    custom-graph-gets-demo-limits    tests/cli/test_serve.py::test_a_custom_graph_gets_live_limits_not_the_demos
+killed    demo-never-retries               tests/test_demo_scripted.py::test_the_demo_shows_a_retry_and_always_finishes
+killed    handoff-commits-as-the-caller    tests/runners/test_handoff.py::test_env_has_no_personal_identity_leak
+killed    verifier-checks-out-head-not-the-sha tests/runners/test_handoff.py::test_verifier_runs_in_a_read_only_checkout_of_the_handed_off_sha
+killed    verifier-trusts-a-garbled-handoff tests/runners/test_handoff.py::test_verifier_refuses_a_bad_handoff_before_checking_anything_out
+killed    gate-result-from-the-agent       tests/runners/test_handoff.py::test_verifier_runs_the_test_gate_itself_and_shows_the_agent
+killed    wrapper-hides-the-vendor         tests/runners/test_handoff.py::test_wrappers_keep_the_safety_gates
+killed    raw-output-unredacted            tests/runners/test_headless.py::test_raw_output_is_kept_redacted_when_asked
+killed    toy-graph-without-handoff        tests/runners/test_toy_graph.py::test_rehearsal_of_the_real_run
+killed    send-to-a-node-without-its-input tests/core/test_preconditions.py::test_a_send_to_a_node_whose_input_is_missing_is_rejected_by_name
+killed    precondition-ignores-missing-fields tests/core/test_preconditions.py::test_a_send_to_a_node_whose_input_is_missing_is_rejected_by_name
+killed    node-invoked-without-its-input   tests/core/test_preconditions.py::test_a_node_is_never_invoked_without_its_input_and_no_call_is_spent
+killed    missing-input-retried-before-the-call tests/core/test_preconditions.py::test_a_node_is_never_invoked_without_its_input_and_no_call_is_spent
+killed    missing-input-retried-after-the-call tests/core/test_preconditions.py::test_a_runner_that_finds_its_input_missing_is_not_retried
+killed    retry-not-told-why               tests/core/test_preconditions.py::test_a_retry_is_told_why_the_previous_attempt_was_rejected
+killed    prompt-hides-the-retry-error     tests/core/test_preconditions.py::test_a_retry_is_told_why_the_previous_attempt_was_rejected
+killed    verifier-declares-no-input       tests/runners/test_handoff.py::test_the_verifier_declares_the_handoff_it_needs
+killed    missing-handoff-is-retryable     tests/runners/test_handoff.py::test_verifier_refuses_a_bad_handoff_before_checking_anything_out
+killed    verifier-prompt-hides-the-gate   tests/runners/test_handoff.py::test_verifier_runs_the_test_gate_itself_and_shows_the_agent
+killed    role-prompt-dependencies-not-inlined tests/runners/test_toy_graph.py::test_every_role_sees_in_full_the_artifacts_its_decision_depends_on
+killed    serve-ignores-the-call-budget    tests/cli/test_serve.py::test_serve_takes_a_call_budget
+killed    dogfood-runs-without-a-clone     tests/runners/test_dogfood_graph.py::test_the_dogfood_graph_needs_a_clone
+killed    dogfood-gate-runs-the-wrong-test tests/runners/test_dogfood_graph.py::test_rehearsal_of_the_dogfood_run
+killed    readme-example-drops-the-result  tests/test_readme_graph.py::test_readme_example_runs_and_ends_done
+killed    stop-during-cleanup-drops-the-record tests/core/test_run_records.py::test_a_stop_during_call_cleanup_still_records_the_call
+killed    stop-after-apply-drops-the-final tests/core/test_run_records.py::test_a_stop_during_call_cleanup_still_records_the_call
+killed    coordinator-can-wake-the-verifier tests/runners/test_toy_graph.py::test_only_the_implementer_can_wake_the_verifier
+killed    mbx-completion-ignores-fencing   tests/core/test_mailbox_invariants.py::TestMailboxInvariants
+killed    mbx-claim-ignores-run-status     tests/core/test_mailbox_invariants.py::TestMailboxInvariants
+killed    mbx-claim-takes-live-leases      tests/core/test_mailbox_invariants.py::TestMailboxInvariants
+killed    mbx-stale-failure-dead-letters   tests/core/test_mailbox_invariants.py::TestMailboxInvariants
+killed    mbx-dead-letter-one-attempt-early tests/core/test_mailbox_invariants.py::TestMailboxInvariants
+killed    mbx-cancel-leaves-leased-messages tests/core/test_mailbox_invariants.py::TestMailboxInvariants
+killed    mbx-duplicate-send-counts-a-hop  tests/core/test_mailbox_invariants.py::TestMailboxInvariants
+killed    orphan-unverifiable-counts-as-verified tests/runners/test_job.py::test_unverifiable_orphan_is_left_alone
+killed    orphan-ignores-start-time        tests/runners/test_job.py::test_orphan_with_another_start_time_is_not_killed
+killed    claude-unscoped-read             tests/runners/test_containment.py::test_no_allow_rule_without_a_scope
+killed    claude-unscoped-edit-and-git     tests/runners/test_containment.py::test_no_allow_rule_without_a_scope
+killed    claude-loads-project-settings    tests/runners/test_containment.py::test_claude_children_load_no_settings_files_and_ask_nothing
+killed    claude-edit-accepts-edits        tests/runners/test_containment.py::test_claude_children_load_no_settings_files_and_ask_nothing
+killed    claude-edit-gets-shell-without-a-test tests/runners/test_containment.py::test_a_test_command_is_the_only_shell_an_edit_agent_gets
+killed    scope-check-accepts-bare-tools   tests/runners/test_containment.py::test_the_scope_check_catches_the_phase_1_rules
+killed    full-is-restricted-too           tests/runners/test_containment.py::test_full_is_not_restricted
+killed    verifier-keeps-agent-config      tests/runners/test_handoff.py::test_a_verifier_checkout_has_no_agent_tool_configuration
+killed    strip-only-at-the-top            tests/runners/test_handoff.py::test_a_verifier_checkout_has_no_agent_tool_configuration
+killed    stripped-paths-not-recorded      tests/runners/test_handoff.py::test_a_verifier_checkout_has_no_agent_tool_configuration
+killed    agent-code-needs-no-opt-in       tests/runners/test_permissions.py::test_running_agent_written_code_needs_the_opt_in
+killed    edit-with-tests-is-not-agent-code tests/runners/test_permissions.py::test_running_agent_written_code_needs_the_opt_in
+killed    test-gate-is-not-agent-code      tests/runners/test_permissions.py::test_running_agent_written_code_needs_the_opt_in
+killed    every-edit-agent-is-agent-code   tests/runners/test_permissions.py::test_an_edit_agent_without_a_test_command_needs_no_opt_in
+killed    gate-sees-the-real-home          tests/runners/test_handoff.py::test_the_test_gate_runs_with_a_throwaway_home
+killed    gate-keeps-homedrive             tests/runners/test_handoff.py::test_the_test_gate_runs_with_a_throwaway_home
+killed    gate-misses-cli-config-dirs      tests/runners/test_handoff.py::test_the_test_gate_runs_with_a_throwaway_home
+killed    anyone-may-write-the-handoff     tests/core/test_reserved_artifacts.py::test_only_the_producer_may_write_a_reserved_artifact
+killed    every-key-is-reserved            tests/core/test_reserved_artifacts.py::test_a_key_nobody_produces_stays_open
+killed    implementer-does-not-produce-the-handoff tests/core/test_reserved_artifacts.py::test_only_the_producer_may_write_a_reserved_artifact
+killed    verifier-ignores-the-branch-head tests/runners/test_handoff.py::test_the_verifier_checks_the_handoff_against_the_branch_head
+killed    verifier-accepts-any-branch      tests/runners/test_handoff.py::test_the_verifier_checks_the_handoff_against_the_branch_head
+killed    verifier-accepts-a-stale-sha     tests/runners/test_handoff.py::test_the_verifier_checks_the_handoff_against_the_branch_head
+killed    version-probe-gets-the-whole-environment tests/runners/test_version_probe.py::test_check_cli_probes_with_the_child_environment
+killed    doctor-probe-gets-the-whole-environment tests/runners/test_version_probe.py::test_verify_graphs_doctor_probes_with_the_child_environment
+killed    ping-skips-declared-inputs       tests/core/test_preconditions.py::test_a_ping_to_a_node_whose_input_is_missing_is_refused
+killed    declared-inputs-not-stored       tests/core/test_preconditions.py::test_a_ping_to_a_node_whose_input_is_missing_is_refused
+killed    a-steer-answers-every-question   tests/core/test_preconditions.py::test_a_steer_answers_only_the_agent_it_is_sent_to
+killed    vendor-gate-reads-the-label      tests/runners/test_handoff.py::test_the_vendor_gate_takes_the_role_from_the_runner
+killed    final-needs-no-verdict           tests/core/test_final_gate.py::test_final_before_any_verdict_is_rejected
+killed    a-fail-verdict-may-finish        tests/core/test_final_gate.py::test_a_failing_verdict_or_gate_blocks_final
+killed    a-failed-gate-may-finish         tests/core/test_final_gate.py::test_a_failing_verdict_or_gate_blocks_final
+killed    an-old-verdict-counts            tests/core/test_final_gate.py::test_a_verdict_on_an_older_handoff_does_not_count
+killed    a-rejected-calls-verdict-counts  tests/core/test_final_gate.py::test_a_verdict_from_a_rejected_call_does_not_count
+killed    every-graph-needs-a-verdict      tests/core/test_final_gate.py::test_a_graph_without_a_verifier_finishes_freely
+killed    budget-checked-only-after-success tests/core/test_budgets.py::test_retries_stop_at_the_token_budget
+killed    gate-shares-the-agents-checkout  tests/runners/test_handoff.py::test_the_gate_cannot_change_what_the_agent_reviews
+killed    mailbox-allowed-in-a-workdir     tests/core/test_preconditions.py::test_the_mailbox_may_not_sit_inside_an_agents_working_directory
+killed    mailbox-allowed-in-a-workdir-subdir tests/core/test_preconditions.py::test_the_mailbox_may_not_sit_inside_an_agents_working_directory
+killed    console-token-not-redacted       tests/runners/test_env.py::test_the_console_token_is_redacted
+killed    gate-keeps-other-xdg-vars        tests/runners/test_handoff.py::test_the_gate_drops_every_other_xdg_variable
+killed    gemini-edit-runs-yolo            tests/runners/test_containment.py::test_no_contained_runner_bypasses_its_sandbox_or_allows_unscoped_tools
+killed    codex-edit-leaves-the-sandbox    tests/runners/test_containment.py::test_no_contained_runner_bypasses_its_sandbox_or_allows_unscoped_tools
+killed    unprobed-cli-may-edit            tests/runners/test_permissions.py::test_an_unprobed_cli_is_refused_at_every_level
+killed    a-wrapper-hides-an-unprobed-cli  tests/runners/test_permissions.py::test_an_unprobed_cli_is_refused_at_every_level
+killed    unprobed-cli-may-read            tests/runners/test_permissions.py::test_an_unprobed_cli_is_refused_at_every_level
+killed    gemini-always-trusts-its-folder  tests/runners/test_cli_specs.py::test_gemini_trusts_its_folder_only_with_the_unprobed_opt_in
+killed    build-accepts-any-test-command   tests/runners/test_containment.py::test_a_test_command_that_widens_its_shell_rule_is_refused_when_built
+killed    inline-interpreter-code-allowed  tests/runners/test_containment.py::test_a_test_command_that_widens_its_shell_rule_is_refused_when_built
+killed    program-name-not-normalised      tests/runners/test_containment.py::test_a_test_command_that_widens_its_shell_rule_is_refused_when_built
+killed    inline-check-refuses-python-m    tests/runners/test_containment.py::test_an_ordinary_test_command_still_builds
+killed    codex-resume-leaves-the-sandbox  tests/runners/test_containment.py::test_no_contained_runner_bypasses_its_sandbox_or_allows_unscoped_tools
+killed    handoff-git-runs-repo-hooks      tests/runners/test_handoff.py::test_the_handoff_commit_runs_no_repo_hook_or_fsmonitor
+killed    worktree-git-runs-repo-hooks     tests/runners/test_handoff.py::test_the_handoff_commit_runs_no_repo_hook_or_fsmonitor
+killed    instructions-reach-the-verifier  tests/runners/test_handoff.py::test_instruction_files_are_stripped_for_the_agent_but_not_the_gate
+killed    strip-is-case-sensitive          tests/runners/test_handoff.py::test_instruction_files_are_stripped_for_the_agent_but_not_the_gate
+killed    strip-dirs-case-sensitive        tests/runners/test_handoff.py::test_instruction_files_are_stripped_for_the_agent_but_not_the_gate
+killed    the-gate-loses-agents-md         tests/runners/test_handoff.py::test_instruction_files_are_stripped_for_the_agent_but_not_the_gate
+killed    a-null-gate-may-finish           tests/core/test_final_gate.py::test_a_verdict_that_does_not_say_whether_a_gate_ran_blocks_final
+killed    no-gate-finish-not-logged        tests/core/test_final_gate.py::test_a_run_may_end_without_a_test_gate_and_says_so
+killed    verifier-shown-a-forged-gate     tests/runners/test_handoff.py::test_without_a_test_command_the_verifier_sees_no_gate_and_records_inconclusive
+killed    no-gate-left-null                tests/runners/test_handoff.py::test_without_a_test_command_the_verifier_sees_no_gate_and_records_inconclusive
+killed    gate-not-reserved                tests/runners/test_handoff.py::test_without_a_test_command_the_verifier_sees_no_gate_and_records_inconclusive
+killed    job-record-back-in-the-workdir   tests/runners/test_job.py::test_the_orphan_record_is_kept_out_of_the_jobs_working_directory
+killed    job-runs-without-a-state-dir     tests/runners/test_job.py::test_the_orphan_record_is_kept_out_of_the_jobs_working_directory
+killed    orchestrator-gives-jobs-no-state-dir tests/runners/test_job.py::test_successful_job_reports_metrics
+killed    verifier-change-id-optional      tests/runners/test_handoff.py::test_a_verifier_must_name_the_change_it_verifies
+killed    handoff-trusts-the-git-pointer   tests/runners/test_handoff.py::test_the_handoff_refuses_a_repointed_git_file
+killed    pointer-check-accepts-any-target tests/runners/test_handoff.py::test_the_handoff_refuses_a_repointed_git_file
+killed    undeclared-runner-is-probed      tests/runners/test_permissions.py::test_a_runner_that_declares_nothing_gets_the_unsafe_answer
+killed    undeclared-runner-runs-no-agent-code tests/runners/test_permissions.py::test_a_runner_that_declares_nothing_gets_the_unsafe_answer
+killed    wrapper-trusts-an-undeclared-inner tests/runners/test_permissions.py::test_a_runner_that_declares_nothing_gets_the_unsafe_answer
+killed    any-claude-version-counts-as-probed tests/runners/test_permissions.py::test_a_claude_version_nobody_probed_is_refused
+killed    mbx-claim-has-no-attempts-cap    tests/core/test_mailbox_invariants.py::TestMailboxInvariants
+killed    claim-cap-not-dead-lettered      tests/core/test_retry.py::test_an_expired_lease_on_the_last_attempt_is_dead_lettered_not_reclaimed
+killed    heartbeat-error-swallowed        tests/core/test_leases.py::test_a_heartbeat_that_fails_cancels_the_runner_as_lease_lost
+killed    stopped-runner-result-applied    tests/core/test_leases.py::test_a_heartbeat_that_fails_cancels_the_runner_as_lease_lost
+killed    mbx-reclaim-keeps-the-token      tests/core/test_mailbox_invariants.py::TestMailboxInvariants
+killed    mbx-call-budget-not-checked      tests/core/test_mailbox_invariants.py::test_the_call_budget_stops_the_next_call
+killed    mbx-spend-budget-not-checked-before-the-call tests/core/test_mailbox_invariants.py::test_a_spending_budget_is_checked_before_the_call
+killed    dead-letter-touches-a-paused-run tests/core/test_retry.py::test_a_paused_runs_expired_last_lease_waits_for_the_resume
+killed    heartbeat-logs-before-it-cancels tests/core/test_leases.py::test_a_heartbeat_whose_error_log_also_fails_still_cancels_the_runner
+killed    heartbeat-cancels-on-one-failure tests/core/test_leases.py::test_one_failed_renewal_while_the_lease_is_still_valid_does_not_cancel
+killed    mbx-restart-gives-back-the-crashed-attempt tests/core/test_mailbox_invariants.py::test_a_completion_from_before_a_restart_is_applied_at_most_once
+killed    mbx-last-attempt-requeued-not-dead tests/core/test_mailbox_invariants.py::test_an_expired_last_attempt_is_dead_after_one_claim_pass
+killed    heartbeat-reads-the-clock-before-the-renewal tests/core/test_leases.py::test_a_renewal_that_blocks_past_the_lease_and_then_fails_cancels
+killed    heartbeat-renews-on-the-event-loop tests/core/test_leases.py::test_the_renewal_runs_off_the_event_loop
+killed    a-lost-log-line-is-silent        tests/core/test_leases.py::test_a_heartbeat_whose_error_log_also_fails_still_cancels_the_runner
+killed    mbx-a-paused-run-can-be-paused-again tests/core/test_mailbox_invariants.py::test_a_paused_run_cannot_be_paused_again
+killed    gate-output-shown-unlabelled     tests/runners/test_handoff.py::test_the_gate_output_reaches_the_verifier_as_data_with_the_exit_code_from_code
+killed    scope-lint-reads-two-words       tests/runners/test_containment.py::test_a_test_command_that_widens_its_shell_rule_is_refused_when_built
+killed    scope-lint-scans-past-the-module tests/runners/test_containment.py::test_an_ordinary_test_command_still_builds
+killed    worktree-registry-in-the-repo    tests/runners/test_worktree.py::test_the_registry_lives_in_the_state_directory_not_the_repo
+killed    cleanup-trusts-the-registry      tests/runners/test_worktree.py::test_cleanup_never_removes_a_path_outside_the_worktrees_dir
+killed    worktree-registry-unlocked       tests/runners/test_worktree.py::test_registry_writes_from_many_threads_are_not_lost
+killed    cmd-shim-reparses-the-workdir    tests/runners/test_headless.py::test_a_cmd_shim_is_refused_a_workdir_cmd_would_reparse
+killed    no-gate-run-reads-as-a-plain-done tests/core/test_final_gate.py::test_a_run_may_end_without_a_test_gate_and_says_so
+killed    runner-exception-stored-unredacted tests/core/test_run_records.py::test_a_runners_exception_text_is_redacted_before_it_is_stored
+killed    git-stderr-unredacted            tests/runners/test_worktree.py::test_git_stderr_is_redacted_in_errors
+killed    handoff-git-stderr-unredacted    tests/runners/test_worktree.py::test_git_stderr_is_redacted_in_errors
+killed    notify-skips-a-failed-send       tests/test_notify.py::test_a_failed_send_is_retried_not_skipped
+killed    notify-sends-agent-text-unredacted tests/test_notify.py::test_agent_text_is_redacted_before_it_leaves
+killed    notify-takes-any-server          tests/test_notify.py::test_a_server_that_is_not_https_is_refused
+killed    notify-marks-an-inconclusive-run-as-passed tests/test_notify.py::test_a_run_that_ended_without_a_test_gate_has_no_pass_mark
+killed    console-token-redacted-only-by-serve tests/runners/test_env.py::test_any_process_running_agents_on_the_database_redacts_the_console_token
+killed    console-token-file-born-readable tests/runners/test_env.py::test_the_token_file_is_private_from_the_moment_it_exists
+killed    short-monitor-token-accepted     tests/runners/test_env.py::test_a_short_monitor_token_is_refused_without_echoing_it
+killed    serve-binds-outside-without-a-token tests/cli/test_serve.py::test_serve_refuses_an_outside_address_without_a_strong_monitor_token
+killed    serve-takes-a-short-token        tests/cli/test_serve.py::test_serve_refuses_an_outside_address_without_a_strong_monitor_token
+killed    serve-prints-the-token           tests/cli/test_serve.py::test_serve_never_prints_the_token
+killed    hop-limit-checked-after-apply    tests/core/test_budgets.py::test_an_action_that_would_pass_the_hop_limit_is_not_applied
+killed    no-per-action-cap                tests/core/test_budgets.py::test_one_action_may_send_and_write_only_so_much
+killed    gpu-pool-not-shared              tests/core/test_budgets.py::test_parallel_calls_share_the_runs_gpu_hours
+killed    close-leaves-the-records-open    tests/core/test_run_records.py::test_close_releases_both_databases
+killed    output-capped-only-when-read     tests/runners/test_procs.py::test_a_child_that_writes_too_much_is_killed_while_it_runs
+killed    run-loop-reaps-before-the-group-kill tests/runners/test_procs.py::test_the_group_is_signalled_only_while_its_leader_is_unreaped
+killed    kill-signals-a-reaped-leaders-group tests/runners/test_procs.py::test_the_group_is_signalled_only_while_its_leader_is_unreaped
+killed    windows-child-runs-before-its-job tests/runners/test_procs.py::test_a_windows_child_runs_only_once_it_is_in_its_job
+killed    windows-child-not-started-suspended tests/runners/test_procs.py::test_a_windows_child_runs_only_once_it_is_in_its_job
+killed    windows-failed-assign-leaves-the-child tests/runners/test_procs.py::test_a_windows_child_runs_only_once_it_is_in_its_job
+killed    orphan-image-not-checked         tests/runners/test_job.py::test_an_orphan_is_checked_and_killed_while_it_is_held
+killed    orphan-without-an-image-killed   tests/runners/test_job.py::test_an_orphan_is_checked_and_killed_while_it_is_held
+killed    orphan-leader-not-stopped        tests/runners/test_job.py::test_a_linux_orphan_leader_is_stopped_before_its_group_is_killed
+killed    metrics-read-whole               tests/runners/test_job.py::test_metrics_are_capped_redacted_and_read_only_from_a_regular_file
+killed    metrics-unredacted               tests/runners/test_job.py::test_metrics_are_capped_redacted_and_read_only_from_a_regular_file
+killed    metrics-follows-links            tests/runners/test_job.py::test_metrics_are_capped_redacted_and_read_only_from_a_regular_file
+killed=224 survived=0 missing=0 error=0 of 224 mutants
+::endgroup::
+all checks passed
+........................................................................ [ 74%]
+.........................                                                [100%]
+97 passed in 0.62s
+check-all passed
+exit=0

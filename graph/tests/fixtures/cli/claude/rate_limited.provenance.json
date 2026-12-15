@@ -1,0 +1,6 @@
+{
+ "provenance": "derived-from-real",
+ "cli": "claude",
+ "source": "ok.json",
+ "result": "is_error with a 429 rate_limit_error result; exit 1"
+}

@@ -1,0 +1,277 @@
+{
+ "schema": 1,
+ "created": "2026-12-09T11:21:37Z",
+ "git_sha": "313ef7bdaa85c0c96fa16d4a4677947f82799f9c",
+ "git_dirty": true,
+ "python": "3.13.18",
+ "platform": "Linux 6.18.44-fc-v1422 x86_64",
+ "clis": [
+  {
+   "cli": "claude-cli",
+   "exe": "/opt/node22/bin/claude",
+   "version": "2.1.340",
+   "pinned": "2.1.340",
+   "matches_pin": true
+  },
+  {
+   "cli": "codex-cli",
+   "exe": "/opt/node22/bin/codex",
+   "version": "0.175.0",
+   "pinned": "0.175.0",
+   "matches_pin": true
+  },
+  {
+   "cli": "gemini-cli",
+   "exe": "/opt/node22/bin/gemini",
+   "version": "0.73.0",
+   "pinned": "0.73.0",
+   "matches_pin": true
+  },
+  {
+   "cli": "opencode-cli",
+   "exe": "/opt/node22/bin/opencode",
+   "version": "1.19.6",
+   "pinned": "1.19.6",
+   "matches_pin": true
+  }
+ ],
+ "mode": "scripted",
+ "allow_full": true,
+ "allow_unprobed": false,
+ "graph": "agentgraph.examples.toy_ml_graph:graph",
+ "agents": [
+  {
+   "agent": "coordinator",
+   "runner": "claude-cli",
+   "vendor": "anthropic"
+  },
+  {
+   "agent": "implementer",
+   "runner": "claude-cli",
+   "vendor": "anthropic"
+  },
+  {
+   "agent": "verifier",
+   "runner": "claude-cli",
+   "vendor": "anthropic"
+  }
+ ],
+ "entry": "coordinator",
+ "run": {
+  "id": "9b901843816e",
+  "goal": "Add a function r2_score(xs, ys, w, b) to model.py that returns the coefficient of determination of the line w*x+b on the data, with a unittest for it. All tests must pass with `python -m unittest`.",
+  "outcome": "done",
+  "status": "done",
+  "result": "Added r2_score(xs, ys, w, b) to model.py with four unit tests, committed as 8be65e28fa503859fe8945c2808465aa1447cd3a on branch toy-change. The verifier passed it: `python -m unittest` ran 6 tests with exit 0, and the new tests' expected values were hand-checked. The empty-input and zero-variance (SS_tot == 0) branches have no tests.",
+  "hops": 4,
+  "calls": 4,
+  "tokens": 96900,
+  "gpu_hours": 0.0,
+  "seconds": 28.7,
+  "asks": [],
+  "artifacts": {
+   "handoff": {
+    "author": "implementer",
+    "content": "{\"branch\": \"toy-change\", \"sha\": \"8be65e28fa503859fe8945c2808465aa1447cd3a\"}"
+   },
+   "verdict": {
+    "author": "verifier",
+    "content": "pass: r2_score in model.py correctly computes 1 - SS_res/SS_tot and raises ValueError on a length mismatch or empty input. The 4 new tests are correct (I hand-checked SS_res=6 and SS_tot=9), and the gate ran 6 tests with exit 0. The empty-input and SS_tot==0 branches have no tests, but that doesn't affect correctness."
+   }
+  },
+  "trace": [
+   {
+    "ts": 1796815300.3609903,
+    "agent": "user",
+    "kind": "start",
+    "detail": "-> coordinator: Add a function r2_score(xs, ys, w, b) to model.py that returns the coefficient of determination of the line w*x+b on the data, with a unittest for it. All tests must pass with `python -m unittest`."
+   },
+   {
+    "ts": 1796815300.3628228,
+    "agent": "coordinator",
+    "kind": "invoke",
+    "detail": "[\"user\"]"
+   },
+   {
+    "ts": 1796815304.7437341,
+    "agent": "coordinator",
+    "kind": "act",
+    "detail": "{\"notes\": \"Sent precise instructions to implementer.\", \"send\": [\"implementer\"], \"artifacts\": []}"
+   },
+   {
+    "ts": 1796815304.7453022,
+    "agent": "implementer",
+    "kind": "invoke",
+    "detail": "[\"coordinator\"]"
+   },
+   {
+    "ts": 1796815321.0283532,
+    "agent": "implementer",
+    "kind": "act",
+    "detail": "{\"notes\": \"Added r2_score to model.py and 4 unittests in test_model.py; python -m unittest ran 6 tests, all OK.\", \"send\": [\"verifier\"], \"artifacts\": [\"handoff\"]}"
+   },
+   {
+    "ts": 1796815321.0297225,
+    "agent": "verifier",
+    "kind": "invoke",
+    "detail": "[\"implementer\"]"
+   },
+   {
+    "ts": 1796815326.7987058,
+    "agent": "verifier",
+    "kind": "act",
+    "detail": "{\"notes\": \"Read model.py and test_model.py, checked the test arithmetic by hand, and confirmed the gate output (6 tests, OK). The verdict is pass.\", \"send\": [\"coordinator\"], \"artifacts\": [\"verdict\"]}"
+   },
+   {
+    "ts": 1796815326.800677,
+    "agent": "coordinator",
+    "kind": "invoke",
+    "detail": "[\"verifier\"]"
+   },
+   {
+    "ts": 1796815329.017361,
+    "agent": "coordinator",
+    "kind": "act",
+    "detail": "{\"notes\": \"Verifier passed; finishing with commit from handoff.\", \"send\": [], \"artifacts\": []}"
+   },
+   {
+    "ts": 1796815329.0183291,
+    "agent": "orchestrator",
+    "kind": "done",
+    "detail": "Added r2_score(xs, ys, w, b) to model.py with four unit tests, committed as 8be65e28fa503859fe8945c2808465aa1447cd3a on branch toy-change. The verifier passed it: `python -m unittest` ran 6 tests with exit 0, and the new tests' expected values were hand-checked. The empty-input and zero-variance (SS_tot == 0) branches have no tests."
+   }
+  ],
+  "records": [
+   {
+    "id": 1,
+    "run_id": "9b901843816e",
+    "agent": "coordinator",
+    "attempt": 1,
+    "ts": 1796815304.7430887,
+    "runner": "claude-cli",
+    "vendor": "anthropic",
+    "model": "sonnet",
+    "cli_version": "2.1.340",
+    "session_id": "83f2176a-6d0a-47da-9a54-acf25ebe8406",
+    "sha": null,
+    "tokens_in": 5837,
+    "tokens_out": 480,
+    "gpu_hours": null,
+    "wall_seconds": 4.378,
+    "outcome": "ok",
+    "detail": "",
+    "same_vendor_override": 1,
+    "gate_result": null,
+    "verdict": null,
+    "correction_class": null
+   },
+   {
+    "id": 2,
+    "run_id": "9b901843816e",
+    "agent": "implementer",
+    "attempt": 1,
+    "ts": 1796815321.027862,
+    "runner": "claude-cli",
+    "vendor": "anthropic",
+    "model": "sonnet",
+    "cli_version": "2.1.340",
+    "session_id": "57851b27-b3e5-4080-bcbe-78f7ebffcfd6",
+    "sha": "8be65e28fa503859fe8945c2808465aa1447cd3a",
+    "tokens_in": 64949,
+    "tokens_out": 2520,
+    "gpu_hours": null,
+    "wall_seconds": 16.281,
+    "outcome": "ok",
+    "detail": "",
+    "same_vendor_override": 1,
+    "gate_result": null,
+    "verdict": null,
+    "correction_class": null
+   },
+   {
+    "id": 3,
+    "run_id": "9b901843816e",
+    "agent": "verifier",
+    "attempt": 1,
+    "ts": 1796815326.7960835,
+    "runner": "claude-cli",
+    "vendor": "anthropic",
+    "model": "sonnet",
+    "cli_version": "2.1.340",
+    "session_id": "c15a9a14-cc05-4553-843a-dd61d8800f43",
+    "sha": "8be65e28fa503859fe8945c2808465aa1447cd3a",
+    "tokens_in": 14677,
+    "tokens_out": 676,
+    "gpu_hours": null,
+    "wall_seconds": 5.764,
+    "outcome": "ok",
+    "detail": "",
+    "same_vendor_override": 1,
+    "gate_result": "pass",
+    "verdict": "pass",
+    "correction_class": null
+   },
+   {
+    "id": 4,
+    "run_id": "9b901843816e",
+    "agent": "coordinator",
+    "attempt": 1,
+    "ts": 1796815329.0164196,
+    "runner": "claude-cli",
+    "vendor": "anthropic",
+    "model": "sonnet",
+    "cli_version": "2.1.340",
+    "session_id": "83f2176a-6d0a-47da-9a54-acf25ebe8406",
+    "sha": null,
+    "tokens_in": 7579,
+    "tokens_out": 182,
+    "gpu_hours": null,
+    "wall_seconds": 2.214,
+    "outcome": "ok",
+    "detail": "",
+    "same_vendor_override": 1,
+    "gate_result": null,
+    "verdict": null,
+    "correction_class": null
+   }
+  ]
+ },
+ "tests": null,
+ "checks": [
+  {
+   "name": "run_done",
+   "ok": true,
+   "detail": "done"
+  },
+  {
+   "name": "one_record_per_call",
+   "ok": true,
+   "detail": "4 records, 4 calls"
+  },
+  {
+   "name": "nobody_answered_for_the_human",
+   "ok": true,
+   "detail": "0 human messages"
+  },
+  {
+   "name": "tests_pass",
+   "ok": true,
+   "detail": "not run"
+  },
+  {
+   "name": "verifier_saw_the_handoff_sha",
+   "ok": true,
+   "detail": "8be65e28fa503859fe8945c2808465aa1447cd3a vs 8be65e28fa503859fe8945c2808465aa1447cd3a"
+  },
+  {
+   "name": "verdict_recorded",
+   "ok": true,
+   "detail": "pass"
+  },
+  {
+   "name": "verdict_agrees_with_test_gate",
+   "ok": true,
+   "detail": "verdict pass, gate pass"
+  }
+ ]
+}

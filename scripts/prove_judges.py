@@ -406,6 +406,12 @@ MUTANTS = [
         frozenset({"UnicodeDecodeError"}),
     ),
     Mutant(
+        "a-tracked-link-stops-the-copy",
+        "tests/repo/test_prove_judges.py::test_a_tracked_link_is_never_followed_or_copied",
+        [(PJ, "        if meta.split()[0] == LINK:\n            continue\n", "")],
+        expect=frozenset({"CopyError"}),  # the stack's symptom: the copy refused its generated skill links
+    ),
+    Mutant(
         "codepage-a-child-read-as-strict-utf8",
         "tests/repo/test_inventory.py::test_every_child_but_git_is_read_with_an_error_policy",
         [("tests/repo/test_empty_input.py", 'encoding="utf-8",\n                             errors="replace", timeout=120)', 'encoding="utf-8",\n                             timeout=120)')],
@@ -506,6 +512,7 @@ MUTANTS = [
 
 
 REGULAR = ("100644", "100755")  # the modes git gives a regular file
+LINK = "120000"  # the mode git gives a link, which the copy leaves out
 # Checklist item 23: the target runs with these variables only, what Python, git and a temp folder need on Linux
 # and Windows; nothing else the harness inherited (a token) reaches it. Its home is an empty folder of its own and
 # git reads no system configuration, so no credential helper or URL rewrite reaches it either (the adversarial
@@ -522,13 +529,18 @@ class CopyError(ValueError):
 
 def _copy(dest: Path, root: Path) -> None:
     """The tracked files, each a regular file copied as itself. The other vendor's second read of PR 11, row 7:
-    a tracked link was followed out of the repository and its target copied in; a link or submodule in the
-    index, or a file that is a link on disk, now stops the harness (no link is followed, none is copied)."""
+    a tracked link was followed out of the repository and its target copied in. A link in the index is now left
+    out of the copy; a submodule, or a file the index calls regular that is a link on disk, stops the harness
+    (no link is followed, none is copied)."""
     staged = subprocess.run(["git", "-C", str(root), "ls-files", "-s", "-z"], capture_output=True, check=True).stdout
     real_root = root.resolve()
     for entry in filter(None, staged.decode("utf-8").split("\0")):
         meta, name = entry.split("\t", 1)
         src = root / name
+        # a link in the index is left out, never followed and never copied (the runner stack tracks its
+        # generated skill links); a file the index calls regular that is a link on disk still stops the copy
+        if meta.split()[0] == LINK:
+            continue
         # class C of the third read: only the modes of a regular file are copied, never a list of modes refused
         if meta.split()[0] not in REGULAR or src.is_symlink():
             raise CopyError(f"{name} is not a regular tracked file (a link or submodule); the harness copies regular files only")

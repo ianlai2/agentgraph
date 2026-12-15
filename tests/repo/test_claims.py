@@ -325,7 +325,11 @@ def test_a_mutant_count_is_backed_only_by_the_jobs_that_run_the_harness():
     """The adversarial self-read of PR 11: any job's log counted, so a job the head added that printed the
     harness's line backed a count while the real harness crashed. Only the jobs whose steps run the harness are
     read (ci.yml at the run's commit); each must have succeeded and printed its count once."""
-    assert cc.harness_jobs((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")) == {"judges": "judges", "judges-windows": "judges"}
+    assert cc.harness_jobs((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")) == {
+        "judges": "judges", "judges-windows": "judges",  # and, with the runner stack merged in, its graph legs
+        "graph (ubuntu-latest)": "graph", "graph (windows-latest)": "graph", "graph (windows-latest, slow tests)": "graph",
+        "vendored": "graph",
+    }
     line = "CI run 1 on d52188d: green, 35 of 35 mutants"
 
     def run_of(jobs: list[dict], logs: dict[int, str]):
